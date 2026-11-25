@@ -1,0 +1,48 @@
+import { describe, expect, test } from "bun:test";
+import { parseEventLine } from "../src/bridge/rex-events.ts";
+
+const lines = (await Bun.file(new URL("./fixtures/rex-events.jsonl", import.meta.url)).text()).split("\n").filter((l) => l.trim());
+
+describe("parseEventLine on real rex events --all --json samples", () => {
+  test("keeps only root-record status changes, removals and block_closed", () => {
+    const parsed = lines.map(parseEventLine);
+    const types = parsed.map((p) => p?.type ?? null);
+    expect(types).toEqual([
+      "status", // working
+      "status", // blocked
+      "status", // done
+      null, // pi-subagents child record (id "subagents/...")
+      "removed",
+      null, // child_exited
+      null, // desktop_notification
+      null, // process_changed
+      null, // block_created
+      "closed",
+      null, null, null, null, // window/client/view/owner events
+      null, null, // client_joined / client_left
+      null, // not json
+    ]);
+  });
+
+  test("unwraps session id, block id and the decoded record", () => {
+    const blocked = lines.map(parseEventLine).find((p) => p?.type === "status" && p.record.state === "blocked");
+    expect(blocked).toMatchObject({
+      type: "status",
+      sessionId: expect.stringMatching(/^session:/),
+      blockId: expect.stringMatching(/^block:/),
+      reason: "report",
+      record: { state: "blocked", kind: "permission", app: "probe", msg: "Apply 3 to add, 1 to change?" },
+    });
+  });
+
+  test("removed carries the ids including the root", () => {
+    const removed = lines.map(parseEventLine).find((p) => p?.type === "removed");
+    expect(removed?.ids).toContain("");
+  });
+
+  test("server events and the documented session_created shape are ignored", () => {
+    const doc = JSON.stringify({ type: "session_created", payload: { session: { session_id: "session:01a1...", label: "work" } } });
+    expect(parseEventLine(doc)).toBeNull();
+    expect(parseEventLine("")).toBeNull();
+  });
+});

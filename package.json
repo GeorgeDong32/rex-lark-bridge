@@ -1,0 +1,26 @@
+{
+  "name": "rex-lark-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rex terminal agent status -> Feishu bridge (one bot per machine, one group per directory)",
+  "bin": {
+    "rex-lark": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "bun run src/cli.ts start",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chat-adapter/state-memory": "4.45.0",
+    "@larksuite/vercel-chat-adapter": "0.3.0",
+    "chat": "4.45.0",
+    "qrcode-terminal": "0.12.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/qrcode-terminal": "0.12.2",
+    "typescript": "7.0.2"
+  }
+}

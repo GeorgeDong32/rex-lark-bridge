@@ -1,0 +1,81 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
+import type { ProgramState } from "./types.ts";
+
+export interface Config {
+  hostLabel: string;
+  domain: "feishu" | "lark";
+  notifyStates: ProgramState[];
+  notifyBlockClosed: boolean;
+  rexBin: string | null;
+  debounceMs: number;
+  tailLines: number;
+  maxLines: number;
+  maxChars: number;
+}
+
+export const ALL_STATES: ProgramState[] = ["blocked", "error", "done"];
+
+export const DEFAULT_CONFIG: Config = {
+  hostLabel: hostname().replace(/\.local$/, ""),
+  domain: "feishu",
+  notifyStates: ["blocked", "error", "done"],
+  notifyBlockClosed: true,
+  rexBin: null,
+  debounceMs: 800,
+  tailLines: 30,
+  maxLines: 40,
+  maxChars: 1200,
+};
+
+export function configDir(): string {
+  return process.env.REX_LARK_HOME ?? join(homedir(), ".config", "rex-lark");
+}
+export function configPath(): string {
+  return join(configDir(), "config.json");
+}
+export function dbPath(): string {
+  return join(configDir(), "state.db");
+}
+
+export function loadConfig(): Config {
+  const file = configPath();
+  if (!existsSync(file)) return { ...DEFAULT_CONFIG };
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<Record<keyof Config, unknown>>;
+  const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+  const states = Array.isArray(raw.notifyStates)
+    ? (raw.notifyStates as string[]).filter((s): s is ProgramState => ALL_STATES.includes(s as ProgramState))
+    : DEFAULT_CONFIG.notifyStates;
+  return {
+    hostLabel: typeof raw.hostLabel === "string" && raw.hostLabel ? raw.hostLabel : DEFAULT_CONFIG.hostLabel,
+    domain: raw.domain === "lark" ? "lark" : "feishu",
+    notifyStates: states,
+    notifyBlockClosed: typeof raw.notifyBlockClosed === "boolean" ? raw.notifyBlockClosed : DEFAULT_CONFIG.notifyBlockClosed,
+    rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
+    debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
+    tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),
+    maxLines: num(raw.maxLines, DEFAULT_CONFIG.maxLines),
+    maxChars: num(raw.maxChars, DEFAULT_CONFIG.maxChars),
+  };
+}
+
+export function saveConfig(patch: Partial<Config>): Config {
+  const next = { ...loadConfig(), ...patch };
+  mkdirSync(configDir(), { recursive: true });
+  writeFileSync(configPath(), JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+  return next;
+}
+
+export interface Credentials {
+  appId: string;
+  appSecret: string;
+}
+
+/** Secrets never touch config.json; the adapter also reads these names directly. */
+export function readCredentials(): Credentials | null {
+  const appId = process.env.LARK_APP_ID;
+  const appSecret = process.env.LARK_APP_SECRET;
+  if (appId && appSecret) return { appId, appSecret };
+  return null;
+}
