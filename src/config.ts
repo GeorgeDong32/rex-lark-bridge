@@ -8,7 +8,7 @@ export interface Config {
   domain: "feishu" | "lark";
   notifyStates: ProgramState[];
   notifyBlockClosed: boolean;
-  /** Base prefix for injected text; `{prefix}` in `inboundTemplate` becomes `【飞书】` or `【飞书·name】`. */
+  /** Base prefix for injected text; `{prefix}` in `inboundTemplate` becomes `【rex-lark 飞书投递】` or `【rex-lark 飞书投递·name】`. */
   inboundPrefix: string;
   /** One line injected into the terminal. `{prefix}`, `{text}`; must stay single-line or the TUI submits it in pieces. */
   inboundTemplate: string;
@@ -28,7 +28,7 @@ export const DEFAULT_CONFIG: Config = {
   // permission prompt does not wait.
   notifyStates: ["blocked"],
   notifyBlockClosed: true,
-  inboundPrefix: "【飞书】",
+  inboundPrefix: "【rex-lark 飞书投递】",
   inboundTemplate: "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
   rexBin: null,
   debounceMs: 800,

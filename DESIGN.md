@@ -9,7 +9,7 @@
 ### 目标（按优先级）
 1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
 2. **状态通知**：被绑定终端进入 `blocked`（默认；`error` / `done` 可配）时，群里收到一张顶层卡片：标题（状态 + 类型）、副标题（工作区 / 终端）、`record.msg`、截屏尾部。
-3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【飞书】` 来源模板，成功后贴 ✅。
+3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 ✅。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
 6. **可单测、可 dry-run**：纯函数与编排有 `bun test`；`start --dry-run` 不连飞书也能跑通出站流水线。
@@ -75,7 +75,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/local-server.ts` | Unix socket `POST /v1/send`，供 `rex-lark reply` / `notify` 把文字交给正在跑的 bridge |
 | `bridge/lark-resources.ts` | 下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`（`im/v1/messages/{id}/resources/{key}`，自带 tenant token 缓存）；本项目唯一一处飞书原生 API |
 | `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → 渲染 → 顶层发送；入站 → 命令或注入；bind id 兑换；agent 消息 |
-| `skill/SKILL.md` | 给 agent 的约定：【飞书】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
+| `skill/SKILL.md` | 给 agent 的约定：【rex-lark 飞书投递】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
 
 ---
 
@@ -104,7 +104,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
 3. 文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
 4. **附件**：消息带 `resources[{type, fileKey, name}]`（adapter 从原始事件解析，图片在文本里只剩 `![image](key)` 占位）→ bridge 调 transport 的 `fetchResources` 下载到 `inbox/`，占位从文本里剥掉，路径拼进文本末尾（`附件 N 个：/path… ，用 read 查看`）；纯图消息文本为"发了 N 个附件"。
-5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【飞书】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【飞书·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
+5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【rex-lark 飞书投递】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【rex-lark 飞书投递·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
 6. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
 7. 按终端串行：`rex send -b <id> -s <session> <text>` → `rex send-key … enter`。
 8. 成功 → `adapter.addReaction(threadId, messageId, "OK")`。
@@ -160,7 +160,7 @@ CREATE TABLE block_state (
   "domain": "feishu",
   "notifyStates": ["blocked"],
   "notifyBlockClosed": true,
-  "inboundPrefix": "【飞书】",
+  "inboundPrefix": "【rex-lark 飞书投递】",
   "inboundTemplate": "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
   "rexBin": null,
   "debounceMs": 800,
@@ -195,7 +195,7 @@ CREATE TABLE block_state (
 
 - watcher 断线：1s → 2s → 5s 退避重启；每次重连后对绑定终端对账（§5.1 第 2 步），bridge 不在线期间发生的 blocked 不会丢。
 - 只有被绑定终端会出卡、只会注入被绑定终端；绑定以群为主键，一群永远只有一个目标。
-- 注入只认 `@bot`；先判命令；存活 + 归属校验；单行化；`【飞书】` 前缀；按终端串行；没有任何按钮。
+- 注入只认 `@bot`；先判命令；存活 + 归属校验；单行化；`【rex-lark 飞书投递】` 前缀；按终端串行；没有任何按钮。
 - Chat SDK `concurrency` 设为 `"concurrent"`：默认 `"drop"` 会在上一条还在处理时把下一条回复直接丢掉。
 - 卡片里桥接器自己拼的文本经 `escapeLarkMarkdown`；agent `reply` 的文本原样透传。
 - 密钥不写文件、不打日志；Unix socket 在用户目录下，仅本用户可连。
