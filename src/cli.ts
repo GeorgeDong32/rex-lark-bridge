@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { dbPath, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
+import { dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
 import { openDb, Bindings } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge, BIND_TTL_MS } from "./bridge/bridge.ts";
@@ -156,6 +156,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       ...creds,
       domain: config.domain,
       userName: process.env.LARK_BOT_USERNAME ?? "rex-lark",
+      inboxDir: inboxDir(),
       log,
     });
   }

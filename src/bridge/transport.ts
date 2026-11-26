@@ -1,4 +1,5 @@
 import type { CardSpec } from "./cards.ts";
+import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
 
 export interface InboundMessage {
   /** `lark:{chatId}:{rootIdOrMessageId}`: replying here nests under the message that triggered us. */
@@ -9,6 +10,8 @@ export interface InboundMessage {
   isMention: boolean;
   authorIsMe: boolean;
   authorName?: string;
+  /** Images and files the message carries (not downloadable on every transport). */
+  resources?: ResourceRef[];
 }
 
 export type InboundHandler = (msg: InboundMessage) => Promise<void>;
@@ -24,4 +27,6 @@ export interface Transport {
   react(threadId: string, messageId: string, emoji: string): Promise<void>;
   /** Every @bot message in the group arrives here (threads are never subscribed, so this is the only inbound path). */
   onMention(handler: InboundHandler): void;
+  /** Download a message's resources to local files; absent when the transport cannot (dry-run). */
+  fetchResources?(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
 }

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, parseThreadId, threadId, workspaceRoot } from "../src/bridge/commands.ts";
+import { stripResourcePlaceholders } from "../src/bridge/lark-resources.ts";
 
 describe("workspaceRoot", () => {
   test("walks up to .git, else the cwd itself", () => {
@@ -20,6 +21,12 @@ describe("thread ids", () => {
     expect(parseThreadId("lark:oc_1:")).toEqual({ chatId: "oc_1", rootId: "" });
     expect(parseThreadId("lark:oc_1")).toBeNull();
     expect(parseThreadId("slack:C1:x")).toBeNull();
+  });
+});
+
+describe("resource placeholders", () => {
+  test("image and file placeholders are removed from the text", () => {
+    expect(stripResourcePlaceholders("看看 ![image](img_k) 这个 <file key=\"f1\" name=\"a.pdf\"/>")).toBe("看看 这个");
   });
 });
 

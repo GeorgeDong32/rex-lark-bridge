@@ -11,6 +11,7 @@ import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
+import { stripResourcePlaceholders, type FetchedResource } from "./lark-resources.ts";
 import { describeStatus } from "./status.ts";
 import type { InboundMessage, Transport } from "./transport.ts";
 
@@ -221,10 +222,18 @@ export class Bridge {
       if (!msg.isMention) return;
       const binding = Bindings.byChat(db, msg.chatId);
       if (!binding) return;
-      const text = normalizeInboundText(msg.text);
-      if (!text) return;
+      const refs = msg.resources ?? [];
+      const text = normalizeInboundText(stripResourcePlaceholders(msg.text));
+      if (!text && !refs.length) return;
       this.lastInbound.set(msg.chatId, { messageId: msg.messageId, at: Date.now() });
-      const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, text));
+      // Images and files are fetched to local paths so the agent can open them with its read tool.
+      const files = refs.length ? ((await this.deps.transport.fetchResources?.(msg.messageId, refs).catch((err: unknown) => {
+        log(`附件下载失败: ${err instanceof Error ? err.message : String(err)}`);
+        return [] as FetchedResource[];
+      })) ?? []) : [];
+      const body = text || (files.length ? `发了 ${files.length} 个附件` : "发了附件，但没能下载");
+      const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
+      const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles));
       if (result.ok) {
         await this.deps.transport.react(msg.threadId, msg.messageId, "OK");
       } else {

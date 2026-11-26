@@ -3,6 +3,7 @@ import { createMemoryState } from "@chat-adapter/state-memory";
 import { createLarkAdapter } from "@larksuite/vercel-chat-adapter";
 import { renderCard } from "./cards.tsx";
 import { parseThreadId, threadId } from "./commands.ts";
+import { createResourceFetcher, type ResourceRef } from "./lark-resources.ts";
 import type { InboundHandler, InboundMessage, Transport } from "./transport.ts";
 
 export interface LarkTransportOptions {
@@ -10,6 +11,7 @@ export interface LarkTransportOptions {
   appSecret: string;
   domain: "feishu" | "lark";
   userName: string;
+  inboxDir: string;
   log: (msg: string) => void;
 }
 
@@ -31,6 +33,12 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
   });
 
   let mention: InboundHandler = async () => {};
+  const resources = createResourceFetcher({ appId: opts.appId, appSecret: opts.appSecret, domain: opts.domain, dir: opts.inboxDir, onError: (m) => opts.log(`附件下载失败: ${m}`) });
+  const resourceRefs = (message: Message): ResourceRef[] | undefined => {
+    const nm = message.raw as { resources?: { type: string; fileKey: string; fileName?: string }[] } | undefined;
+    const refs = (nm?.resources ?? []).filter((r): r is ResourceRef => (r.type === "image" || r.type === "file") && !!r.fileKey);
+    return refs.length ? refs : undefined;
+  };
 
   /** The adapter only resolves names when the channel is given a resolver, which it is not: an unresolved sender arrives as its open_id. */
   const authorNameOf = (message: Message): string | undefined => {
@@ -49,6 +57,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       isMention: message.isMention === true,
       authorIsMe: message.author?.isMe === true,
       authorName: authorNameOf(message),
+      resources: resourceRefs(message),
     };
   };
 
@@ -77,5 +86,6 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     onMention(handler) {
       mention = handler;
     },
+    fetchResources: (messageId, refs) => resources.fetch(messageId, refs),
   };
 }

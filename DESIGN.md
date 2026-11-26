@@ -31,6 +31,7 @@
 | 出站：agent `rex-lark reply` / `notify` → 该群 | 飞书原生 API（建群、拉人、列群） |
 | 绑定：`rex-lark bind` + `@bot bind <id>`、`unbind`、`status` | 跨机中心、多机负载均衡 |
 | 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要、launchd（P2+） |
+| 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（唯一一处飞书原生 API，隔离在 `lark-resources.ts`） | 其它任何飞书原生 API |
 | `start --dry-run`、`rex-lark send` / `bindings` 调试命令 | |
 
 ---
@@ -71,6 +72,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/lark.ts` | Chat SDK + adapter 实现 transport |
 | `bridge/console.ts` | dry-run 实现：打印到 stdout |
 | `bridge/local-server.ts` | Unix socket `POST /v1/send`，供 `rex-lark reply` / `notify` 把文字交给正在跑的 bridge |
+| `bridge/lark-resources.ts` | 下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`（`im/v1/messages/{id}/resources/{key}`，自带 tenant token 缓存）；本项目唯一一处飞书原生 API |
 | `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → 渲染 → 顶层发送；入站 → 命令或注入；bind id 兑换；agent 消息 |
 | `skill/SKILL.md` | 给 agent 的约定：【飞书】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
 
@@ -100,9 +102,10 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 1. 去掉 @ 后第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入。
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
 3. 文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
-4. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【飞书】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【飞书·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
-5. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
-6. 按终端串行：`rex send -b <id> -s <session> <text>` → `rex send-key … enter`。
+4. **附件**：消息带 `resources[{type, fileKey, name}]`（adapter 从原始事件解析，图片在文本里只剩 `![image](key)` 占位）→ bridge 调 transport 的 `fetchResources` 下载到 `inbox/`，占位从文本里剥掉，路径拼进文本末尾（`附件 N 个：/path… ，用 read 查看`）；纯图消息文本为"发了 N 个附件"。
+5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【飞书】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【飞书·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
+6. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
+7. 按终端串行：`rex send -b <id> -s <session> <text>` → `rex send-key … enter`。
 7. 成功 → `adapter.addReaction(threadId, messageId, "OK")`。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）

@@ -34,6 +34,7 @@ interface Harness {
   posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[] };
   sent: string[];
   keys: string[];
+  fetched: { messageId: string; keys: string[] }[];
   emit: (msg: InboundMessage) => Promise<void>;
 }
 
@@ -47,6 +48,10 @@ function recordingTransport(h: Harness): Transport {
     postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
     react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
     onMention: (fn) => void (mention = fn),
+    fetchResources: async (messageId, refs) => {
+      h.fetched.push({ messageId, keys: refs.map((r) => r.fileKey) });
+      return refs.map((r, i) => ({ path: `/tmp/inbox/${messageId}-${i + 1}.png`, kind: r.type }));
+    },
   };
 }
 
@@ -55,6 +60,7 @@ async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Par
     posted: { cards: [], texts: [], reactions: [] },
     sent: [],
     keys: [],
+    fetched: [],
     emit: async () => undefined,
   };
   const cli = fakeCli({
@@ -173,6 +179,23 @@ describe("Bridge inbound", () => {
     expect(h.sent).toEqual(["【飞书】 yes please（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）"]);
     expect(h.keys).toEqual(["enter"]);
     expect(h.posted.reactions).toEqual([`${MSG_THREAD} om_user_1 OK`]);
+    await bridge.stop();
+  });
+
+  test("images are downloaded and their local paths injected instead of the placeholder", async () => {
+    const { h, bridge } = await setup();
+    await h.emit(inbound("![image](img_v3_abc) 看看这张", { resources: [{ type: "image", fileKey: "img_v3_abc" }] }));
+    expect(h.fetched).toEqual([{ messageId: "om_user_1", keys: ["img_v3_abc"] }]);
+    expect(h.sent[0]).toBe(
+      "【飞书】 看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
+    );
+    await bridge.stop();
+  });
+
+  test("an image-only message still carries text", async () => {
+    const { h, bridge } = await setup();
+    await h.emit(inbound("![image](img_k)", { resources: [{ type: "image", fileKey: "img_k" }] }));
+    expect(h.sent[0]).toMatch(/^【飞书】 发了 1 个附件（附件 1 个：\/tmp\/inbox\/om_user_1-1\.png/);
     await bridge.stop();
   });
 

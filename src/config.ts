@@ -49,6 +49,9 @@ export function dbPath(): string {
 export function sockPath(): string {
   return join(configDir(), "bridge.sock");
 }
+export function inboxDir(): string {
+  return join(configDir(), "inbox");
+}
 
 export function loadConfig(): Config {
   const file = configPath();

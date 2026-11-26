@@ -1,0 +1,97 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface ResourceRef {
+  type: "image" | "file";
+  fileKey: string;
+  fileName?: string;
+}
+
+export interface FetchedResource {
+  path: string;
+  kind: "image" | "file";
+}
+
+export interface ResourceFetcher {
+  fetch(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
+}
+
+export interface ResourceFetcherOptions {
+  appId: string;
+  appSecret: string;
+  domain: "feishu" | "lark";
+  dir: string;
+  onError?: (message: string) => void;
+}
+
+const EXT_BY_TYPE: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+};
+
+/**
+ * The one place that talks to Feishu's REST API directly: the Chat SDK adapter exposes which
+ * resources a message carries but offers no way to download them. Everything else stays on the adapter.
+ */
+export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
+  const base = opts.domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
+  let token: { value: string; expiresAt: number } | null = null;
+
+  async function tenantToken(): Promise<string> {
+    if (token && token.expiresAt > Date.now() + 60_000) return token.value;
+    const res = await fetch(`${base}/open-apis/auth/v3/tenant_access_token/internal`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ app_id: opts.appId, app_secret: opts.appSecret }),
+    });
+    const body = (await res.json()) as { code?: number; tenant_access_token?: string; expire?: number };
+    if (!body.tenant_access_token) throw new Error(`取 tenant_access_token 失败：${body.code ?? res.status}`);
+    token = { value: body.tenant_access_token, expiresAt: Date.now() + (body.expire ?? 3600) * 1000 };
+    return token.value;
+  }
+
+  async function download(messageId: string, ref: ResourceRef, index: number): Promise<FetchedResource> {
+    const bearer = await tenantToken();
+    const res = await fetch(`${base}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(ref.fileKey)}?type=${ref.type}`, {
+      headers: { Authorization: `Bearer ${bearer}` },
+    });
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!res.ok || contentType.startsWith("application/json")) {
+      const text = await res.text();
+      throw new Error(`下载 ${ref.type} ${ref.fileKey} 失败：${res.status} ${text.slice(0, 200)}`);
+    }
+    mkdirSync(opts.dir, { recursive: true });
+    const ext = EXT_BY_TYPE[contentType.split(";")[0]!.trim().toLowerCase()] ?? (ref.fileName?.split(".").at(-1) || "bin");
+    const stem = (ref.fileName?.replace(/\.[^.]*$/, "") || ref.fileKey).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60);
+    const path = join(opts.dir, `${messageId}-${index}-${stem}.${ext}`);
+    writeFileSync(path, Buffer.from(await res.arrayBuffer()), { mode: 0o600 });
+    return { path, kind: ref.type };
+  }
+
+  return {
+    async fetch(messageId, resources) {
+      const out: FetchedResource[] = [];
+      for (const [i, ref] of resources.entries()) {
+        try {
+          out.push(await download(messageId, ref, i + 1));
+        } catch (err) {
+          opts.onError?.(err instanceof Error ? err.message : String(err));
+        }
+      }
+      return out;
+    },
+  };
+}
+
+/** Strip the channel's placeholders for resources (`![image](key)`, `<file key=… name=…/>`) from the text. */
+export function stripResourcePlaceholders(text: string): string {
+  return text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/<(?:file|audio|video|img|media)[^>]*\/>/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
