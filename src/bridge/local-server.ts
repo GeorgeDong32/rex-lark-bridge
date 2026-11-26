@@ -6,6 +6,8 @@ import { unlinkSync } from "node:fs";
 
 export interface LocalServerOptions {
   sockPath: string;
+  /** Served on GET /v1/status so `rex-lark status` can tell whether a bridge owns the socket. */
+  status: () => { bindings: number; startedAt: string };
   send: (body: { blockId: string; text: string; kind: "reply" | "notify" }) => Promise<{ ok: true; chatId: string } | { ok: false; reason: string }>;
 }
 
@@ -19,6 +21,7 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
     unix: opts.sockPath,
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/v1/status" && req.method === "GET") return Response.json({ ok: true, pid: process.pid, ...opts.status() });
       if (url.pathname !== "/v1/send") return new Response("not found\n", { status: 404 });
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
       let body: unknown;

@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
-import { dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
+import { existsSync, chmodSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
 import { openDb, Bindings } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge, BIND_TTL_MS } from "./bridge/bridge.ts";
@@ -28,6 +29,9 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       与飞书入站相同的注入路径（含 agent 存活校验），本地调试用
   rex-lark reply "<text>" | notify "<text>"
                                       agent 用：把回答/通知发回本终端绑定的飞书群（经正在跑的 bridge）
+  rex-lark launchd install | uninstall
+                                      装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
+                                      install 把当前 shell 里的 LARK_APP_ID / LARK_APP_SECRET 写进 ~/.config/rex-lark/env.sh（600）
 
 配置：${configPath()}（非敏感）  密钥：环境变量 LARK_APP_ID / LARK_APP_SECRET  状态库：${dbPath()}  socket：${sockPath()}
 `;
@@ -163,7 +167,12 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   const bridge = new Bridge({ db, config, cli, transport, log });
   bridge.bindInbound();
   await transport.start();
-  const server = await startLocalServer({ sockPath: sockPath(), send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind) });
+  const startedAt = new Date().toISOString();
+  const server = await startLocalServer({
+    sockPath: sockPath(),
+    status: () => ({ startedAt, bindings: Bindings.list(db).length }),
+    send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind),
+  });
   log(`${dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${sockPath()}`);
 
   const controller = new AbortController();
@@ -216,6 +225,122 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
   }
 }
 
+/** Ask whoever owns the Unix socket; a refused connection means no bridge is running. */
+async function bridgeStatus(): Promise<string> {
+  try {
+    const res = await fetch("http://rex-lark/v1/status", { unix: sockPath(), signal: AbortSignal.timeout(1500) });
+    const b = (await res.json()) as { pid: number; startedAt: string; bindings: number };
+    return `bridge：运行中（pid ${b.pid}，启动于 ${new Date(b.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}）`;
+  } catch {
+    return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
+  }
+}
+
+const LAUNCHD_LABEL = "rex-lark-bridge";
+const launchdPlist = () => join(homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
+const envShPath = () => join(configDir(), "env.sh");
+const wrapperPath = () => join(configDir(), "launchd.sh");
+const logPath = () => join(homedir(), "Library", "Logs", `${LAUNCHD_LABEL}.plist.log`.replace(".plist", ""));
+
+async function cmdLaunchd(sub: string): Promise<number> {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    console.error("launchd 只在 macOS 上可用");
+    return 1;
+  }
+  const domain = `gui/${uid}`;
+  const sh = (cmd: string[]) => {
+    const r = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+    return { code: r.exitCode, out: (r.stdout.toString() + r.stderr.toString()).trim() };
+  };
+  if (sub === "uninstall") {
+    const r = sh(["launchctl", "bootout", `${domain}/${LAUNCHD_LABEL}`]);
+    if (existsSync(launchdPlist())) unlinkSync(launchdPlist());
+    console.log(r.code === 0 ? "已停止并移除 launchd 代理（env.sh 保留，密钥未动）" : `launchctl: ${r.out || "未加载"}；plist 已移除（如存在）`);
+    return 0;
+  }
+  if (sub === "status" || sub === "restart") {
+    if (sub === "restart") {
+      const r = sh(["launchctl", "kickstart", "-k", `${domain}/${LAUNCHD_LABEL}`]);
+      if (r.code !== 0) {
+        console.error(`重启失败：${r.out}`);
+        return 1;
+      }
+      console.log("已重启 launchd 代理");
+    }
+    console.log(await bridgeStatus());
+    console.log(existsSync(launchdPlist()) ? `launchd：已安装（${launchdPlist()}）\n日志：${logPath()}` : "launchd：未安装");
+    return 0;
+  }
+  if (sub !== "install") {
+    console.log(USAGE);
+    return 1;
+  }
+  const creds = readCredentials();
+  if (!creds) {
+    console.error("当前 shell 里没有 LARK_APP_ID / LARK_APP_SECRET，无法写 env.sh");
+    return 1;
+  }
+  const bin = Bun.which("rex-lark");
+  if (!bin) {
+    console.error("找不到 rex-lark 可执行文件（先 bun link）");
+    return 1;
+  }
+  // Two bridges would split the Feishu event stream between them and double-inject.
+  if ((await bridgeStatus()).includes("运行中") && !process.argv.includes("--force")) {
+    console.error("已有 bridge 在运行（比如 Rex 窗格里的 rex-lark start）。先停掉它再 install，或加 --force。");
+    return 1;
+  }
+  mkdirSync(configDir(), { recursive: true });
+  writeFileSync(envShPath(), `# sourced by ~/.config/rex-lark/launchd.sh (launchd) and optionally by ~/.zshrc\nexport LARK_APP_ID=${creds.appId}\nexport LARK_APP_SECRET=${creds.appSecret}\n`, { mode: 0o600 });
+  chmodSync(envShPath(), 0o600);
+  writeFileSync(
+    wrapperPath(),
+    `#!/bin/zsh
+# launchd entry for rex-lark: credentials live in env.sh (600), never in the plist.
+set -a; source "${envShPath()}"; set +a
+export PATH="${join(homedir(), ".bun", "bin")}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+exec "${bin}" start >> "${logPath()}" 2>&1
+`,
+    { mode: 0o700 },
+  );
+  mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
+  writeFileSync(
+    launchdPlist(),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/zsh</string><string>${wrapperPath()}</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>WorkingDirectory</key><string>${homedir()}</string>
+  <key>StandardOutPath</key><string>${logPath()}</string>
+  <key>StandardErrorPath</key><string>${logPath()}</string>
+</dict>
+</plist>
+`,
+  );
+  sh(["launchctl", "bootout", `${domain}/${LAUNCHD_LABEL}`]);
+  const r = sh(["launchctl", "bootstrap", domain, launchdPlist()]);
+  if (r.code !== 0) {
+    console.error(`launchctl bootstrap 失败：${r.out}`);
+    return 1;
+  }
+  await Bun.sleep(2500);
+  console.log(`已安装并启动 launchd 代理 ${LAUNCHD_LABEL}
+  plist：${launchdPlist()}
+  密钥：${envShPath()}（600）
+  日志：${logPath()}
+${await bridgeStatus()}
+之后：rex-lark launchd restart 重启（更新代码后）；rex-lark launchd uninstall 卸载。
+~/.zshrc 里的两行 export 可以换成 source ${envShPath()}`);
+  return 0;
+}
+
 async function cmdStatus(): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
@@ -226,6 +351,7 @@ async function cmdStatus(): Promise<number> {
       return `不可用：${err instanceof Error ? err.message : String(err)}`;
     }
   })();
+  console.log(await bridgeStatus());
   console.log(describeStatus(db, { rexBin, credentials: readCredentials() ? "ok" : "missing" }));
   db.close();
   return 0;
@@ -275,6 +401,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdAgentSend("reply", rest);
     case "notify":
       return cmdAgentSend("notify", rest);
+    case "launchd":
+      return cmdLaunchd(rest[0] ?? "");
     default:
       console.log(USAGE);
       return cmd === "help" || cmd === "--help" || cmd === undefined ? 0 : 1;

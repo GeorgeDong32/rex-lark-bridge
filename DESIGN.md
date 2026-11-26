@@ -185,8 +185,9 @@ CREATE TABLE block_state (
 | `rex-lark bindings ls \| rm <chat_id> \| add --block <id> --chat <chat_id>` | 不经飞书直接管理绑定（dry-run / 测试） |
 | `rex-lark send --block <id> [--session <id>] "<text>"` | 与入站相同的 `injectText()`（含归属校验），本地调试 |
 | `rex-lark reply "<text>"` / `notify "<text>"` | agent 用：发回本终端绑定的群 |
+| `rex-lark launchd install \| uninstall \| restart \| status` | 装成 launchd 用户代理（`~/Library/LaunchAgents/rex-lark-bridge.plist`，登录即起、崩溃拉起）；密钥写 `~/.config/rex-lark/env.sh`（600）由 wrapper source；日志 `~/Library/Logs/rex-lark-bridge.log`；`status` 经 socket `GET /v1/status` 看 bridge 活没活 |
 
-使用顺序：`init`（每机一次）→ 飞书客户端建群并拉入 bot → `start` → 目标终端里 `rex-lark bind` → 群里 `@bot bind <id>`。
+使用顺序：`init`（每机一次）→ 飞书客户端建群并拉入 bot → `start`（或 `launchd install`）→ 目标终端里 `rex-lark bind` → 群里 `bind <id>`。`rex-lark status` 第一行是 bridge 存活状态（socket 健康检查），之后才是绑定、bind id、rex 路径、凭据。
 
 ---
 
@@ -213,8 +214,8 @@ CREATE TABLE block_state (
 
 ## 10. 分阶段
 
-- **P1**：本文全部。
-- **P2**：launchd；`channelFactory` + `policy.requireMention: false` 让回复不再需要 @（`@internal`，锁版本）；Hook 直推；`[刷新屏幕]` 只读按钮（需后台订阅 `card.action.trigger`）。
+- **P1**：本文全部（bind id、平铺、reply/notify、不 @、图片/文件、launchd）。
+- **P2**：Hook 直推；`[刷新屏幕]` 只读按钮（需后台订阅 `card.action.trigger`）；密钥改放 Keychain。
 - **P3**：DM 控制面。
 
 ---
