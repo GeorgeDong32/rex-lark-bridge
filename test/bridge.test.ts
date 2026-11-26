@@ -126,6 +126,25 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await bridge.stop();
   });
 
+  test("done right after an agent reply is suppressed so cards do not stack", async () => {
+    const { h, bridge } = await setup({}, { doneSuppressAfterReplyMs: 1000 });
+    await bridge.sendFromAgent(BLOCK, "改好了", "reply");
+    await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(1); // only the reply
+    await bridge.stop();
+  });
+
+  test("done long after an agent reply still goes out", async () => {
+    const { h, bridge } = await setup({}, { doneSuppressAfterReplyMs: 20 });
+    await bridge.sendFromAgent(BLOCK, "改好了", "reply");
+    await sleep(40);
+    await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards.at(-1)!.spec.title).toBe("✅ Done");
+    await bridge.stop();
+  });
+
   test("error is silent with the default config", async () => {
     const { h, bridge } = await setup();
     await bridge.handle(status("error", "2026-11-25T10:00:00.000000+08:00"));

@@ -87,7 +87,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `notifyStates`（默认 `blocked` + `done`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
 4. 去重：`updated_at` 不晚于该终端最近一次已通知的 `updated_at` → 跳过（对账与实时流重叠时靠它）。
 5. 每个终端一个 **800ms 防抖**：新的可通知状态替换待发项；`program_status_removed`（`ids` 含 `""`）只取消待发的 `blocked`（`done` / `error` 按协议在进程退出后存活，照发），并置 `last_state = null`。
-6. `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
+6. `done` 不抓屏：直接发 `✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
 7. `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"（`notifyBlockClosed`），删状态行和绑定。
 
 卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；末尾一行 `> {工作区} · {终端 label}-{短 id} on {hostLabel} · HH:mm` 引用块放元信息。`rex-lark reply` 的卡片没有标题、正文就是 agent 的话（`notify` 带 `📢 通知` 标题），元信息同样放末尾引用块。
@@ -159,6 +159,7 @@ CREATE TABLE block_state (
   "hostLabel": "mac-mini",
   "domain": "feishu",
   "notifyStates": ["blocked", "done"],
+  "doneSuppressAfterReplyMs": 60000,
   "notifyBlockClosed": true,
   "inboundPrefix": "【rex-lark 飞书投递】",
   "inboundTemplate": "{prefix} {text}（请用 rex-lark reply 回复）",

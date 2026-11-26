@@ -16,6 +16,8 @@ export interface Config {
   submitDelayMs: number;
   /** How long to wait for evidence that the Enter submitted before trying again. */
   submitVerifyMs: number;
+  /** Skip the Done card when the agent already posted a reply or notice this recently: no stacked cards. */
+  doneSuppressAfterReplyMs: number;
   rexBin: string | null;
   debounceMs: number;
   tailLines: number;
@@ -35,6 +37,7 @@ export const DEFAULT_CONFIG: Config = {
   inboundTemplate: "{prefix} {text}（请用 rex-lark reply 回复）",
   submitDelayMs: 1200,
   submitVerifyMs: 2500,
+  doneSuppressAfterReplyMs: 60_000,
   rexBin: null,
   debounceMs: 800,
   tailLines: 30,
@@ -75,6 +78,7 @@ export function loadConfig(): Config {
     inboundTemplate: typeof raw.inboundTemplate === "string" && raw.inboundTemplate.includes("{text}") ? raw.inboundTemplate : DEFAULT_CONFIG.inboundTemplate,
     submitDelayMs: typeof raw.submitDelayMs === "number" ? raw.submitDelayMs : DEFAULT_CONFIG.submitDelayMs,
     submitVerifyMs: typeof raw.submitVerifyMs === "number" ? raw.submitVerifyMs : DEFAULT_CONFIG.submitVerifyMs,
+    doneSuppressAfterReplyMs: typeof raw.doneSuppressAfterReplyMs === "number" ? raw.doneSuppressAfterReplyMs : DEFAULT_CONFIG.doneSuppressAfterReplyMs,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),

@@ -35,6 +35,7 @@ export class Bridge {
   private queue: NotifyQueue;
   private chains = new Map<string, Promise<void>>();
   private lastInbound = new Map<string, { messageId: string; threadId: string; at: number }>();
+  private lastAgentPost = new Map<string, number>();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
@@ -165,6 +166,13 @@ export class Bridge {
     if (!binding) return;
     const workspace = binding.label ?? basename(binding.path);
     if (ev.state === "done") {
+      const lastPost = this.lastAgentPost.get(ev.blockId);
+      if (lastPost && Date.now() - lastPost < config.doneSuppressAfterReplyMs) {
+        // The agent just spoke in the group; a Done right behind it is noise.
+        log(`[${shortId(ev.blockId)}] 刚发过 reply/notify，跳过 done`);
+        BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
+        return;
+      }
       // A finished turn needs no screen: one line saying which terminal is done.
       await transport.postCard(
         binding.chat_id,
@@ -224,6 +232,7 @@ export class Bridge {
       }),
       replyTo,
     );
+    this.lastAgentPost.set(blockId, Date.now());
     this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
     if (replyTo && target) {
       // The ✅ meant "delivered to the terminal"; once answered, the quote is the acknowledgement.
