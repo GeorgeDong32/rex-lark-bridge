@@ -32,6 +32,12 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
 
   let mention: InboundHandler = async () => {};
 
+  /** The adapter only resolves names when the channel is given a resolver, which it is not: an unresolved sender arrives as its open_id. */
+  const authorNameOf = (message: Message): string | undefined => {
+    const raw = message.author?.fullName || message.author?.userName;
+    return raw && !/^(ou_|on_|oc_)/.test(raw) ? raw : undefined;
+  };
+
   const toInbound = (thread: Thread, message: Message): InboundMessage | null => {
     const parsed = parseThreadId(thread.id);
     if (!parsed) return null;
@@ -42,7 +48,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       text: message.text,
       isMention: message.isMention === true,
       authorIsMe: message.author?.isMe === true,
-      authorName: message.author?.userName || message.author?.fullName || undefined,
+      authorName: authorNameOf(message),
     };
   };
 
