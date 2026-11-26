@@ -82,6 +82,11 @@ describe("draftPending", () => {
     expect(draftPending(piStuck, "【rex-lark 飞书投递】 run the t")).toBe(true);
     expect(draftPending(piSubmitted, "【rex-lark 飞书投递】 run the t")).toBe(false);
   });
+  test("Devin's ❭ prompt and a boxed draft are recognised as pending", () => {
+    expect(draftPending("⏺ ~/Coding/x\n──────────\n❭ hello stuck\n──────────\nSWE-2.1 Max", "hello stuck")).toBe(true);
+    expect(draftPending("╭──────╮\n│ ❯ hello stuck   │\n╰──────╯\nfooter", "hello stuck")).toBe(true);
+    expect(draftPending("╭──────╮\n│ ❯ ▏             │\n╰──────╯\nfooter", "hello stuck")).toBe(false);
+  });
   test("without any prompt line it falls back to the last lines", () => {
     expect(draftPending("plain terminal\nhello stuck", "hello stuck")).toBe(true);
     expect(draftPending("plain terminal\nhello sent", "hello stuck")).toBe(false);
