@@ -9,7 +9,7 @@
 ### 目标（按优先级）
 1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
 2. **状态通知**：被绑定终端进入 `blocked`（默认；`error` / `done` 可配）时，群里收到一张顶层卡片：标题（状态 + 类型）、副标题（工作区 / 终端）、`record.msg`、截屏尾部。
-3. **手机 → 终端**：群里任何位置 `@bot <文字>` → 注入被绑定终端（`rex send` + Enter），文字带 `【飞书】` 来源前缀，成功后贴 ✅。
+3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【飞书】` 来源模板，成功后贴 ✅。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
 6. **可单测、可 dry-run**：纯函数与编排有 `bun test`；`start --dry-run` 不连飞书也能跑通出站流水线。
@@ -18,7 +18,7 @@
 - **A1** `bun test` 与 `tsc --noEmit` 全绿。
 - **A2** dry-run：被绑定终端的探针报 `state=blocked:kind=question` → stdout 出一张完整卡片（标题 / 副标题 / 截屏尾部）；`done` 默认不出卡；防抖窗内 blocked → working 不出卡；窗格关闭出"终端已退出"并解绑。
 - **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里出一张顶层 `⛔ blocked` 卡片；群里 `@bot 回文字` → 落入该终端并贴 ✅；`rex-lark reply` → 群里出 `💬 回复` 卡；未绑定终端报状态 → 无任何消息。
-- **A4** bridge 重启后：群里 `@bot` 仍能注入；重启期间新进入 blocked 的终端会补推一张卡（对账）。
+- **A4** bridge 重启后：群里发文字仍能注入；重启期间新进入 blocked 的终端会补推一张卡（对账）。
 
 ---
 
@@ -32,6 +32,7 @@
 | 绑定：`rex-lark bind` + `@bot bind <id>`、`unbind`、`status` | 跨机中心、多机负载均衡 |
 | 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要、launchd（P2+） |
 | 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（唯一一处飞书原生 API，隔离在 `lark-resources.ts`） | 其它任何飞书原生 API |
+| 群消息不要求 @：用 adapter 的 `channelFactory`（`@internal`，依赖已锁版本）关掉底层 channel 的 `requireMention` | 多群广播、按人过滤 |
 | `start --dry-run`、`rex-lark send` / `bindings` 调试命令 | |
 
 ---
@@ -97,9 +98,9 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `@bot unbind`：删绑定。`@bot status`：绑定、待确认的 bind id。
 
 ### 5.3 入站（飞书 → Rex）
-**必须 `@bot`**：adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，不 @ 的群消息在 adapter 内部就被拒掉，与飞书权限无关。bridge 从不订阅线程，所以每条 `@` 消息都经 `onNewMention` 到达；bridge 自己也只处理 `isMention` 的消息，群里的闲聊永远不会进终端。P2 可选 `channelFactory` + `policy.requireMention: false`（`@internal`，锁版本）。
+**不需要 @**：群与终端一一对应，群里每句话都该进终端。adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，而 adapter 的公开配置关不掉它，于是用它标 `@internal` 的 `channelFactory` 注入 `policy: { requireMention: false, dmMode: "disabled" }`（依赖版本全部锁死）。@ 消息进 `onNewMention`，其余进 `onNewMessage`（无过滤 pattern），汇到同一个 handler；bridge 从不订阅线程。**前提**：飞书应用要有「接收群聊中所有消息」权限（`im:message.group_msg`），否则飞书根本不会把不 @ 的消息推给 bot——init 后实测，缺了要去开发者后台加权限并发版。bridge 自己发的消息（`authorIsMe`）跳过，避免自问自答。
 
-1. 去掉 @ 后第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入。
+1. 第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入（消息里带 @ 时先剥掉 @）。
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
 3. 文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
 4. **附件**：消息带 `resources[{type, fileKey, name}]`（adapter 从原始事件解析，图片在文本里只剩 `![image](key)` 占位）→ bridge 调 transport 的 `fetchResources` 下载到 `inbox/`，占位从文本里剥掉，路径拼进文本末尾（`附件 N 个：/path… ，用 read 查看`）；纯图消息文本为"发了 N 个附件"。
@@ -238,6 +239,6 @@ CREATE TABLE block_state (
 - `onNewMention` 只对未订阅线程里的 @ 触发；bridge 从不 `subscribe()`，所以每条 `@` 都走 `onNewMention`（这也是不用线程的原因之一：订阅状态只在内存，重启要重订阅）。
 - 出站 reaction 只在 adapter 对象上：`adapter.addReaction(threadId, messageId, "OK")`。
 - JSX：`chat/jsx-runtime`；`<Card title=…><Text/>…</Card>` 渲染为卡片 JSON 2.0。
-- 底层 `@larksuite/channel` 对群消息默认 `requireMention: true`，不 @ 的消息在 adapter 内部就被拒掉（`no_mention`），与飞书权限无关；所以 P1 要求回复带 @。
+- 底层 `@larksuite/channel` 对群消息默认 `requireMention: true`，不 @ 的消息在 adapter 内部就被拒掉（`no_mention`）；adapter 公开配置没有开关，只能走 `channelFactory`（`@internal`）注入 `policy.requireMention: false`。Chat SDK 的 `onNewMessage(handler)` 不带 pattern 时接住未订阅线程里所有非 @ 消息。
 - `registerApp` 固定走 `accounts.feishu.cn`（本机 lark-cli 配置的 brand 是 `feishu`，匹配）；若以后用 Lark 品牌，adapter 需要 `domain: "lark"`，因此 `domain` 进 config。
 - 飞书 `POST /im/v1/chats` 只能建普通群 → 群由用户在客户端手建并拉入 bot。

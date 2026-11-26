@@ -47,7 +47,7 @@ function recordingTransport(h: Harness): Transport {
     postCard: async (chatId, spec, replyTo) => void h.posted.cards.push({ chatId, spec, replyTo }),
     postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
     react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
-    onMention: (fn) => void (mention = fn),
+    onMessage: (fn) => void (mention = fn),
     fetchResources: async (messageId, refs) => {
       h.fetched.push({ messageId, keys: refs.map((r) => r.fileKey) });
       return refs.map((r, i) => ({ path: `/tmp/inbox/${messageId}-${i + 1}.png`, kind: r.type }));
@@ -91,7 +91,6 @@ const inbound = (text: string, over: Partial<InboundMessage> = {}): InboundMessa
   chatId: CHAT,
   messageId: "om_user_1",
   text,
-  isMention: true,
   authorIsMe: false,
   ...over,
 });
@@ -173,7 +172,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
 });
 
 describe("Bridge inbound", () => {
-  test("@bot message anywhere in the group is injected with the Feishu prefix and acknowledged", async () => {
+  test("any message in the bound group is injected with the Feishu prefix and acknowledged", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini   yes \n please"));
     expect(h.sent).toEqual(["【飞书】 yes please（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）"]);
@@ -206,9 +205,8 @@ describe("Bridge inbound", () => {
     await bridge.stop();
   });
 
-  test("messages without a mention, from other chats, or our own are ignored", async () => {
+  test("messages from other chats or our own are ignored", async () => {
     const { h, bridge } = await setup();
-    await h.emit(inbound("hi", { isMention: false }));
     await h.emit(inbound("hi", { chatId: "oc_other" }));
     await h.emit(inbound("hi", { authorIsMe: true }));
     expect(h.sent).toEqual([]);

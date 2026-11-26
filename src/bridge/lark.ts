@@ -1,5 +1,6 @@
 import { Chat, type Message, type Thread } from "chat";
 import { createMemoryState } from "@chat-adapter/state-memory";
+import { createLarkChannel } from "@larksuite/channel";
 import { createLarkAdapter } from "@larksuite/vercel-chat-adapter";
 import { renderCard } from "./cards.tsx";
 import { parseThreadId, threadId } from "./commands.ts";
@@ -18,12 +19,18 @@ export interface LarkTransportOptions {
 export const OK_EMOJI = "OK"; // Lark emoji_type for ✅
 
 /**
- * Feishu via the Chat SDK adapter only. The channel layer drops group messages that do not
- * @mention the bot (requireMention defaults to true), and since the bridge never subscribes to
- * threads, every @bot message arrives through onNewMention.
+ * Feishu via the Chat SDK adapter. A group is bound 1:1 to one terminal, so every message in it
+ * must arrive, not only @mentions: the channel layer defaults to requireMention, which the adapter's
+ * public config cannot turn off, so its `channelFactory` hook is used (versions are pinned).
  */
 export function createLarkTransport(opts: LarkTransportOptions): Transport {
-  const adapter = createLarkAdapter({ appId: opts.appId, appSecret: opts.appSecret, domain: opts.domain });
+  const adapter = createLarkAdapter({
+    appId: opts.appId,
+    appSecret: opts.appSecret,
+    domain: opts.domain,
+    channelFactory: (channelOpts) =>
+      createLarkChannel({ ...channelOpts, policy: { ...channelOpts.policy, requireMention: false, dmMode: "disabled" } }),
+  });
   const chat = new Chat({
     userName: opts.userName,
     adapters: { lark: adapter },
@@ -32,7 +39,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     concurrency: "concurrent",
   });
 
-  let mention: InboundHandler = async () => {};
+  let onMessage: InboundHandler = async () => {};
   const resources = createResourceFetcher({ appId: opts.appId, appSecret: opts.appSecret, domain: opts.domain, dir: opts.inboxDir, onError: (m) => opts.log(`附件下载失败: ${m}`) });
   const resourceRefs = (message: Message): ResourceRef[] | undefined => {
     const nm = message.raw as { resources?: { type: string; fileKey: string; fileName?: string }[] } | undefined;
@@ -54,17 +61,20 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       chatId: parsed.chatId,
       messageId: message.id,
       text: message.text,
-      isMention: message.isMention === true,
       authorIsMe: message.author?.isMe === true,
       authorName: authorNameOf(message),
       resources: resourceRefs(message),
     };
   };
 
-  chat.onNewMention((thread, message) => {
+  // Mentions go to onNewMention; everything else in an unsubscribed thread falls through to an
+  // unfiltered onNewMessage pattern. Both feed the same handler.
+  const dispatch = (thread: Thread, message: Message) => {
     const msg = toInbound(thread, message);
-    return msg ? mention(msg) : undefined;
-  });
+    return msg ? onMessage(msg) : undefined;
+  };
+  chat.onNewMention(dispatch);
+  chat.onNewMessage(dispatch);
 
   return {
     start: async () => {
@@ -83,8 +93,8 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     async react(tid, messageId, emoji) {
       await adapter.addReaction(tid, messageId, emoji);
     },
-    onMention(handler) {
-      mention = handler;
+    onMessage(handler) {
+      onMessage = handler;
     },
     fetchResources: (messageId, refs) => resources.fetch(messageId, refs),
   };

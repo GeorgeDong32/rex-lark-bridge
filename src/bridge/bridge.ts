@@ -42,7 +42,7 @@ export class Bridge {
 
   /** Wire the transport's inbound handler. Call once before `start`. */
   bindInbound(): void {
-    this.deps.transport.onMention((m) => this.onInbound(m));
+    this.deps.transport.onMessage((m) => this.onInbound(m));
   }
 
   async handle(ev: WatchEvent): Promise<void> {
@@ -216,10 +216,8 @@ export class Bridge {
     const { db, log } = this.deps;
     try {
       if (msg.authorIsMe) return;
-      const cmd = msg.isMention ? parseCommand(msg.text) : null;
+      const cmd = parseCommand(msg.text);
       if (cmd) return await this.runCommand(cmd.name, cmd.arg, msg);
-      // Only an explicit @mention is injected; chat chatter in the group must never reach the agent.
-      if (!msg.isMention) return;
       const binding = Bindings.byChat(db, msg.chatId);
       if (!binding) return;
       const refs = msg.resources ?? [];

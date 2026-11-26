@@ -7,7 +7,6 @@ export interface InboundMessage {
   chatId: string;
   messageId: string;
   text: string;
-  isMention: boolean;
   authorIsMe: boolean;
   authorName?: string;
   /** Images and files the message carries (not downloadable on every transport). */
@@ -25,8 +24,8 @@ export interface Transport {
   /** Short reply nested under the message that triggered it (command confirmations, failures). */
   postText(threadId: string, text: string): Promise<void>;
   react(threadId: string, messageId: string, emoji: string): Promise<void>;
-  /** Every @bot message in the group arrives here (threads are never subscribed, so this is the only inbound path). */
-  onMention(handler: InboundHandler): void;
+  /** Every message in a group the bot is in (the channel is configured not to require @mentions). */
+  onMessage(handler: InboundHandler): void;
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */
   fetchResources?(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
 }
