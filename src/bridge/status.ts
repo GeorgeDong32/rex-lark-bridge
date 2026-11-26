@@ -1,19 +1,23 @@
 import type { Database } from "bun:sqlite";
-import { DEFAULT_CHAT_KEY, Kv, Routes, Threads } from "../db.ts";
+import { Bindings, PendingBinds, Threads } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 
 /** Human-readable snapshot shared by `rex-lark status` and the `@bot status` command. */
 export function describeStatus(db: Database, extra: { rexBin?: string; credentials: "ok" | "missing" | "dry-run" } = { credentials: "missing" }): string {
   const lines: string[] = [];
-  const routes = Routes.list(db);
-  lines.push(routes.length ? "绑定（路径 → 群）：" : "绑定：无");
-  for (const r of routes) lines.push(`  ${r.path} → ${r.chat_id}`);
-  const def = Kv.get(db, DEFAULT_CHAT_KEY);
-  lines.push(def ? `兜底群：${def}` : "兜底群：未设置（未绑定目录的窗格不会通知）");
+  const bindings = Bindings.list(db);
+  lines.push(bindings.length ? "绑定（群 → 终端）：" : "绑定：无");
+  for (const b of bindings) lines.push(`  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`);
+  PendingBinds.purgeExpired(db);
+  const pending = PendingBinds.list(db);
+  if (pending.length) {
+    lines.push("待确认的 bind id：");
+    for (const p of pending) lines.push(`  ${p.code} → ${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${Math.max(0, Math.round((p.expires_at - Date.now()) / 60000))} 分钟后过期）`);
+  }
   const threads = Threads.list(db);
-  lines.push(threads.length ? "线程：" : "线程：无");
-  for (const t of threads) {
-    lines.push(`  ${shortId(t.block_id)} · ${t.block_label || "shell"} · ${t.chat_id} · root ${t.root_message_id}`);
+  if (threads.length) {
+    lines.push("线程：");
+    for (const t of threads) lines.push(`  ${shortId(t.block_id)} · ${t.block_label || "shell"} · ${t.chat_id} · root ${t.root_message_id}`);
   }
   if (extra.rexBin) lines.push(`rex: ${extra.rexBin}`);
   lines.push(

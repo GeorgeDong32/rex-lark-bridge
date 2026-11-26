@@ -54,7 +54,7 @@ export function rootPost(i: RootPostInput): CardSpec {
   return {
     title: `🧵 ${escapeLarkMarkdown(i.workspace)} · ${escapeLarkMarkdown(i.blockLabel || "shell")} (${i.blockId})`,
     subtitle: `session ${escapeLarkMarkdown(i.sessionLabel)}`,
-    paragraphs: ["这个窗格的 agent 状态会持续发在本线程；在本线程里 @机器人 回复文字即可注入到该窗格。"],
+    paragraphs: ["这个终端的 agent 状态会持续发在本线程；在群里 @机器人 回复文字即可注入到该终端。"],
     note: escapeLarkMarkdown(i.hostLabel),
   };
 }
@@ -66,4 +66,25 @@ export function specToText(spec: CardSpec): string {
   if (spec.code !== undefined) out.push("```", spec.code, "```");
   if (spec.note) out.push(spec.note);
   return out.join("\n");
+}
+
+export interface AgentMessageInput {
+  kind: "reply" | "notify";
+  text: string;
+  workspace: string;
+  blockLabel: string;
+  blockId: string;
+  hostLabel: string;
+  time: string;
+}
+
+/** Agent-authored text (`rex-lark reply` / `notify`): passed through as Lark markdown, not escaped. */
+export function agentMessageCard(i: AgentMessageInput): CardSpec {
+  const emoji = i.kind === "reply" ? "💬" : "📢";
+  return {
+    title: `${emoji} ${i.kind === "reply" ? "回复" : "通知"}`,
+    subtitle: `${escapeLarkMarkdown(i.workspace)} · ${escapeLarkMarkdown(i.blockLabel || "agent")} · ${i.blockId}`,
+    paragraphs: [i.text.trim() || "(空)"],
+    note: `${escapeLarkMarkdown(i.hostLabel)} · ${i.time}`,
+  };
 }

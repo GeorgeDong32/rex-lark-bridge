@@ -43,11 +43,25 @@ export interface ProcessInfo {
   ancestors?: ProcInfo[] | null;
 }
 
-export interface Route {
-  path: string;
+/** A Feishu chat bound to one Rex block: the tab that ran `rex-lark bind`. */
+export interface Binding {
   chat_id: string;
+  block_id: string;
+  session_id: string;
+  path: string;
   label: string | null;
   bound_at: number;
+}
+
+/** One-time code from `rex-lark bind`, redeemed by "@bot bind <code>". */
+export interface PendingBind {
+  code: string;
+  block_id: string;
+  session_id: string;
+  path: string;
+  label: string | null;
+  created_at: number;
+  expires_at: number;
 }
 
 export interface ThreadRow {

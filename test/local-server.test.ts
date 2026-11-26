@@ -1,0 +1,34 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startLocalServer } from "../src/bridge/local-server.ts";
+
+describe("local server", () => {
+  test("routes /v1/send to the handler over the unix socket and reports failures as 409", async () => {
+    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+    const seen: unknown[] = [];
+    const server = await startLocalServer({
+      sockPath,
+      send: async (b) => {
+        seen.push(b);
+        return b.text === "fail" ? { ok: false, reason: "no binding" } : { ok: true, threadId: "lark:oc:om" };
+      },
+    });
+    const post = (body: unknown) =>
+      fetch("http://rex-lark/v1/send", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const ok = await post({ blockId: "block:1", text: "hello", kind: "reply" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, threadId: "lark:oc:om" });
+    const fail = await post({ blockId: "block:1", text: "fail", kind: "notify" });
+    expect(fail.status).toBe(409);
+    expect(await fail.json()).toEqual({ ok: false, reason: "no binding" });
+    expect(seen).toEqual([
+      { blockId: "block:1", text: "hello", kind: "reply" },
+      { blockId: "block:1", text: "fail", kind: "notify" },
+    ]);
+    expect((await post({ text: "x" })).status).toBe(400);
+    expect((await fetch("http://rex-lark/other", { unix: sockPath })).status).toBe(404);
+    await server.stop();
+  });
+});

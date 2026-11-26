@@ -37,37 +37,27 @@ export async function* watchRexEvents(cli: RexCli, opts: WatchOptions): AsyncGen
 }
 
 /**
- * `rex events` is a live stream with no replay. Snapshot every block's root record so a blocked state
- * that happened while the bridge was down still reaches Feishu. Dedupe happens downstream.
+ * `rex events` is a live stream with no replay. Snapshot each bound block's root record so a blocked
+ * state that happened while the bridge was down still reaches Feishu. Dedupe happens downstream.
  */
-export async function collectResyncStatuses(cli: RexCli, log: (msg: string) => void): Promise<StatusEvent[]> {
+export async function resyncBound(cli: RexCli, targets: { blockId: string; sessionId: string }[], log: (msg: string) => void): Promise<StatusEvent[]> {
   const out: StatusEvent[] = [];
-  const { sessions } = await cli.listSessions();
-  for (const s of sessions) {
-    let blocks;
+  for (const t of targets) {
     try {
-      blocks = (await cli.listBlocks(s.session_id)).blocks;
+      const root = rootRecord((await cli.programStatus(t.blockId, t.sessionId)).records);
+      if (!root) continue;
+      out.push({
+        sessionId: t.sessionId,
+        blockId: t.blockId,
+        state: root.state as StatusEvent["state"],
+        kind: root.kind,
+        app: root.app,
+        msg: root.msg,
+        updatedAt: root.updated_at,
+        reason: "resync",
+      });
     } catch (err) {
-      log(`对账跳过 session ${s.label}: ${err instanceof Error ? err.message : String(err)}`);
-      continue;
-    }
-    for (const b of blocks) {
-      try {
-        const root = rootRecord((await cli.programStatus(b.block_id, s.session_id)).records);
-        if (!root) continue;
-        out.push({
-          sessionId: s.session_id,
-          blockId: b.block_id,
-          state: root.state as StatusEvent["state"],
-          kind: root.kind,
-          app: root.app,
-          msg: root.msg,
-          updatedAt: root.updated_at,
-          reason: "resync",
-        });
-      } catch (err) {
-        log(`对账跳过 block ${b.block_id}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      log(`对账跳过 ${t.blockId}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return out;

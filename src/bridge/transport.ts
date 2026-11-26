@@ -8,6 +8,7 @@ export interface InboundMessage {
   text: string;
   isMention: boolean;
   authorIsMe: boolean;
+  authorName?: string;
 }
 
 export type InboundHandler = (msg: InboundMessage) => Promise<void>;

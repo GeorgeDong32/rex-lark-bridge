@@ -1,34 +1,7 @@
-import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
-export function expandHome(p: string): string {
-  if (p === "~") return homedir();
-  if (p.startsWith("~/")) return join(homedir(), p.slice(2));
-  return p;
-}
-
-/** Absolute, symlink-resolved, no trailing slash; falls back to the plain resolve when the path is gone. */
-export function normalizePath(p: string): string {
-  const abs = resolve(expandHome(p));
-  try {
-    return realpathSync(abs);
-  } catch {
-    return abs;
-  }
-}
-
-export function isPathPrefix(prefix: string, full: string): boolean {
-  return full === prefix || full.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
-}
-
-/** Routes are expected longest-path-first (that is how `Routes.list` orders them). */
-export function matchRoute<T extends { path: string }>(routes: T[], cwd: string): T | undefined {
-  const real = normalizePath(cwd);
-  return routes.find((r) => isPathPrefix(r.path, real));
-}
-
-/** Nearest directory containing `.git`, else the cwd itself. */
+/** Nearest directory containing `.git`, else the cwd itself. Display label and path for a binding. */
 export function workspaceRoot(cwd: string, exists: (p: string) => boolean = existsSync): string {
   const start = resolve(cwd);
   let dir = start;
@@ -38,17 +11,6 @@ export function workspaceRoot(cwd: string, exists: (p: string) => boolean = exis
     if (parent === dir) return start;
     dir = parent;
   }
-}
-
-/** `bind foo` matches `/x/foo` by basename or any path suffix `/foo`. */
-export function matchWorkspaceName(name: string, roots: string[]): string[] {
-  const n = name.replace(/\/+$/, "");
-  if (!n) return [];
-  const out = new Set<string>();
-  for (const r of roots) {
-    if (basename(r) === n || r.endsWith(`/${n}`)) out.add(r);
-  }
-  return [...out];
 }
 
 export function threadId(chatId: string, rootId: string): string {
@@ -61,7 +23,7 @@ export function parseThreadId(id: string): { chatId: string; rootId: string } | 
   return { chatId: parts[1]!, rootId: parts[2]! };
 }
 
-export const COMMANDS = ["bind", "default", "unbind", "status", "help"] as const;
+export const COMMANDS = ["bind", "unbind", "status", "help"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 /** Mentions arrive as a leading `@name` token (whatever placeholder the channel keeps). */
@@ -80,4 +42,18 @@ export function parseCommand(text: string): { name: CommandName; arg: string } |
 /** Terminal input is one line: newlines would be submitted as several commands. */
 export function normalizeInboundText(text: string): string {
   return stripLeadingMention(text).replace(/\s+/g, " ").trim();
+}
+
+// No 0/O/1/I: the code is read off a terminal and typed on a phone.
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function newBindCode(length = 6): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  let out = "";
+  for (const b of bytes) out += CODE_ALPHABET[b % CODE_ALPHABET.length];
+  return out;
+}
+
+export function normalizeCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
 }

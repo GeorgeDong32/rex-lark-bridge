@@ -8,6 +8,8 @@ export interface Config {
   domain: "feishu" | "lark";
   notifyStates: ProgramState[];
   notifyBlockClosed: boolean;
+  /** Prepended to text injected into the terminal so the agent knows it came from Feishu. */
+  inboundPrefix: string;
   rexBin: string | null;
   debounceMs: number;
   tailLines: number;
@@ -20,8 +22,11 @@ export const ALL_STATES: ProgramState[] = ["blocked", "error", "done"];
 export const DEFAULT_CONFIG: Config = {
   hostLabel: hostname().replace(/\.local$/, ""),
   domain: "feishu",
-  notifyStates: ["blocked", "error", "done"],
+  // Only states that need the human: an agent finishes a turn many times an hour, a question or a
+  // permission prompt does not wait.
+  notifyStates: ["blocked"],
   notifyBlockClosed: true,
+  inboundPrefix: "【飞书】",
   rexBin: null,
   debounceMs: 800,
   tailLines: 30,
@@ -38,6 +43,9 @@ export function configPath(): string {
 export function dbPath(): string {
   return join(configDir(), "state.db");
 }
+export function sockPath(): string {
+  return join(configDir(), "bridge.sock");
+}
 
 export function loadConfig(): Config {
   const file = configPath();
@@ -52,6 +60,7 @@ export function loadConfig(): Config {
     domain: raw.domain === "lark" ? "lark" : "feishu",
     notifyStates: states,
     notifyBlockClosed: typeof raw.notifyBlockClosed === "boolean" ? raw.notifyBlockClosed : DEFAULT_CONFIG.notifyBlockClosed,
+    inboundPrefix: typeof raw.inboundPrefix === "string" ? raw.inboundPrefix : DEFAULT_CONFIG.inboundPrefix,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),

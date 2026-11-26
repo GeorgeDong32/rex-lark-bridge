@@ -43,6 +43,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       text: message.text,
       isMention: message.isMention === true,
       authorIsMe: message.author?.isMe === true,
+      authorName: message.author?.userName || message.author?.fullName || undefined,
     };
   };
 
