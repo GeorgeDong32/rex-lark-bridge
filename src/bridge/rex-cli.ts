@@ -1,3 +1,49 @@
+/** An event line is a few KB; anything longer is garbage and must not accumulate. */
+export const MAX_EVENT_LINE = 1 << 20;
+
+/**
+ * Split a byte stream into lines with a per-line cap. A line that exceeds the cap is dropped whole,
+ * even when its newline arrives in the same chunk or only several chunks later (discard state).
+ */
+export function createLineSplitter(max: number) {
+  let buf = "";
+  let discarding = false;
+  const drain = (): string[] => {
+    const out: string[] = [];
+    for (;;) {
+      const nl = buf.indexOf("\n");
+      if (nl === -1) {
+        if (buf.length > max) {
+          buf = "";
+          discarding = true;
+        }
+        break;
+      }
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (discarding) {
+        discarding = false; // that newline ended the oversized line
+        continue;
+      }
+      if (line.length <= max) out.push(line);
+    }
+    return out;
+  };
+  return {
+    push(chunk: string): string[] {
+      buf += chunk;
+      return drain();
+    },
+    /** Whatever is left after the stream ended (nothing when the stream is well-formed). */
+    end(): string {
+      const rest = discarding ? "" : buf;
+      buf = "";
+      discarding = false;
+      return rest;
+    },
+  };
+}
+
 import type { BlockInfo, ProcessInfo, ProgramStatus, SessionInfo } from "../types.ts";
 
 export class RexCliError extends Error {
@@ -81,22 +127,17 @@ export class RexCli {
       signal,
     });
     const decoder = new TextDecoder();
-    let buf = "";
+    const lines = createLineSplitter(MAX_EVENT_LINE);
     const reader = proc.stdout.getReader();
     try {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        if (buf.length > 1 << 20 && !buf.includes("\n")) buf = ""; // a line that never ends is garbage, not an event
-        let nl = buf.indexOf("\n");
-        while (nl !== -1) {
-          yield buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          nl = buf.indexOf("\n");
-        }
+        for (const line of lines.push(decoder.decode(value, { stream: true }))) yield line;
       }
-      if (buf.trim()) yield buf;
+      for (const line of lines.push(decoder.decode())) yield line;
+      const rest = lines.end();
+      if (rest.trim()) yield rest;
     } finally {
       reader.releaseLock();
       if (proc.exitCode === null) proc.kill();

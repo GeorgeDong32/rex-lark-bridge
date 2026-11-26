@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface ResourceRef {
@@ -27,6 +27,42 @@ export interface ResourceFetcherOptions {
 }
 
 const MAX_RESOURCES_PER_MESSAGE = 10;
+const INBOX_RETENTION_MS = 7 * 24 * 3600 * 1000;
+
+/** Read a body up to `max` bytes; null when it would exceed it. */
+async function readCapped(res: Response, max: number): Promise<Buffer | null> {
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+function pruneInbox(dir: string): void {
+  const cutoff = Date.now() - INBOX_RETENTION_MS;
+  try {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      try {
+        if (statSync(p).isFile() && statSync(p).mtimeMs < cutoff) unlinkSync(p);
+      } catch {
+        // raced with another prune; fine
+      }
+    }
+  } catch {
+    // no inbox yet
+  }
+}
 const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 
 const EXT_BY_TYPE: Record<string, string> = {
@@ -70,9 +106,13 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
       throw new Error(`下载 ${ref.type} ${ref.fileKey} 失败：${res.status} ${text.slice(0, 200)}`);
     }
     const declared = Number(res.headers.get("content-length") ?? Number.NaN);
-    if (declared > MAX_RESOURCE_BYTES) throw new Error(`${ref.fileKey} 太大（${declared} 字节），跳过`);
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length > MAX_RESOURCE_BYTES) throw new Error(`${ref.fileKey} 太大（${bytes.length} 字节），跳过`);
+    if (declared > MAX_RESOURCE_BYTES) {
+      await res.body?.cancel();
+      throw new Error(`${ref.fileKey} 太大（${declared} 字节），跳过`);
+    }
+    // Stream: stop reading at the cap instead of materialising a huge body first.
+    const bytes = await readCapped(res, MAX_RESOURCE_BYTES);
+    if (bytes === null) throw new Error(`${ref.fileKey} 超过 ${MAX_RESOURCE_BYTES} 字节，跳过`);
     mkdirSync(opts.dir, { recursive: true });
     // The extension ends up in a path that is typed into a terminal: letters and digits only.
     const ext = (EXT_BY_TYPE[contentType.split(";")[0]!.trim().toLowerCase()] ?? (ref.fileName?.split(".").at(-1) || "bin")).replace(/[^A-Za-z0-9]/g, "").slice(0, 10) || "bin";
@@ -90,6 +130,7 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
       return body.bot?.app_name || undefined;
     },
     async fetch(messageId, resources) {
+      pruneInbox(opts.dir);
       const out: FetchedResource[] = [];
       if (resources.length > MAX_RESOURCES_PER_MESSAGE) opts.onError?.(`一条消息带了 ${resources.length} 个附件，只取前 ${MAX_RESOURCES_PER_MESSAGE} 个`);
       for (const [i, ref] of resources.slice(0, MAX_RESOURCES_PER_MESSAGE).entries()) {

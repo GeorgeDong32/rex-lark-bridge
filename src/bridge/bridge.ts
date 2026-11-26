@@ -4,7 +4,7 @@ import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
 import { Bindings, BlockState, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
-import { cleanCapture, draftPending, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
+import { cleanCapture, draftPending, escapeLarkMarkdown, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
@@ -296,7 +296,7 @@ export class Bridge {
         const code = normalizeCode(arg);
         PendingBinds.purgeExpired(db);
         const pending = code ? PendingBinds.get(db, code) : null;
-        if (!pending) return reply(`bind id「${arg}」无效或已过期（10 分钟）。请在目标终端里重新运行 rex-lark bind。`);
+        if (!pending) return reply(`bind id「${escapeLarkMarkdown(arg.slice(0, 32))}」无效或已过期（10 分钟）。请在目标终端里重新运行 rex-lark bind。`);
         if (!(await cli.inspectBlock(pending.block_id, pending.session_id).catch(() => null))) {
           PendingBinds.remove(db, code);
           return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。");
@@ -318,10 +318,12 @@ export class Bridge {
         const prev = Bindings.byChat(db, msg.chatId);
         if (!prev) return reply("本群没有绑定。");
         Bindings.remove(db, msg.chatId);
-        return reply(`已解除 ${prev.label}（终端 ${shortId(prev.block_id)}）的绑定。`);
+        // A card already queued for the old terminal must not land in a chat that just opted out.
+        this.queue.drop(prev.block_id);
+        return reply(`已解除 ${escapeLarkMarkdown(prev.label ?? prev.path)}（终端 ${shortId(prev.block_id)}）的绑定。`);
       }
       case "status":
-        return reply(describeStatus(db, { credentials: "ok", redactCodes: true }));
+        return reply(describeStatus(db, { credentials: "ok", chatId: msg.chatId }));
     }
   }
 

@@ -5,19 +5,24 @@ import { shortId } from "../rex-bin.ts";
 /** Human-readable snapshot shared by `rex-lark status` and the `@bot status` command. */
 export function describeStatus(
   db: Database,
-  extra: { rexBin?: string; credentials: "ok" | "missing" | "dry-run"; /** Chat output must not carry live bind codes: anyone who can talk to the bot could redeem one. */ redactCodes?: boolean } = { credentials: "missing" },
+  extra: { rexBin?: string; credentials: "ok" | "missing" | "dry-run"; /** Chat output: only this chat's binding, no codes, no other chats. */ chatId?: string } = { credentials: "missing" },
 ): string {
   const lines: string[] = [];
-  const bindings = Bindings.list(db);
-  lines.push(bindings.length ? "绑定（群 → 终端）：" : "绑定：无");
+  const bindings = extra.chatId ? [Bindings.byChat(db, extra.chatId)].filter((b): b is NonNullable<typeof b> => b !== null) : Bindings.list(db);
+  if (extra.chatId) {
+    lines.push(bindings.length ? "本群绑定：" : "本群绑定：无");
+  } else {
+    lines.push(bindings.length ? "绑定（群 → 终端）：" : "绑定：无");
+  }
   for (const b of bindings) lines.push(`  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`);
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db);
   if (pending.length) {
-    lines.push("待确认的 bind id：");
-    for (const p of pending) {
-      const expiring = `${Math.max(0, Math.round((p.expires_at - Date.now()) / 60000))} 分钟后过期`;
-      lines.push(extra.redactCodes ? `  （码已隐藏）→ ${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${expiring}）` : `  ${p.code} → ${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${expiring}）`);
+    if (extra.chatId) {
+      lines.push(`待确认的 bind id：${pending.length} 个（码只在本机 rex-lark status 显示）`);
+    } else {
+      lines.push("待确认的 bind id：");
+      for (const p of pending) lines.push(`  ${p.code} → ${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${Math.max(0, Math.round((p.expires_at - Date.now()) / 60000))} 分钟后过期）`);
     }
   }
   if (extra.rexBin) lines.push(`rex: ${extra.rexBin}`);

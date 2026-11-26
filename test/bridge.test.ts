@@ -329,14 +329,26 @@ describe("bind id flow", () => {
     await bridge.stop();
   });
 
+  test("unbind drops a card already queued for the old terminal", async () => {
+    const { h, bridge } = await setup();
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00")); // inside the debounce window
+    await h.emit(inbound("unbind"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(0);
+    expect(h.posted.texts.at(-1)).toContain("已解除");
+    await bridge.stop();
+  });
+
   test("unbind removes the binding; status lists it", async () => {
     const { h, bridge, db } = await setup();
     await h.emit(inbound("@rex-mini status"));
     expect(h.posted.texts[0]).toContain("rlb-bridge-test");
     const req = await bridge.createBindRequest(BLOCK, SESSION);
     await h.emit(inbound("status"));
-    expect(h.posted.texts.at(-1)).toContain("（码已隐藏）");
-    expect(h.posted.texts.at(-1)).not.toContain(req.code); // chat output never carries a live bind code
+    const chatStatus = h.posted.texts.at(-1)!;
+    expect(chatStatus).toContain("本群绑定：");
+    expect(chatStatus).toContain("待确认的 bind id：1 个");
+    expect(chatStatus).not.toContain(req.code); // chat output never carries a live bind code
     expect(describeStatus(db, { credentials: "ok" })).toContain(req.code); // the operator CLI still does
     PendingBinds.remove(db, req.code);
     await h.emit(inbound("@rex-mini unbind"));

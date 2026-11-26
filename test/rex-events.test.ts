@@ -1,3 +1,4 @@
+import { createLineSplitter } from "../src/bridge/rex-cli.ts";
 import { describe, expect, test } from "bun:test";
 import { parseEventLine } from "../src/bridge/rex-events.ts";
 
@@ -44,5 +45,24 @@ describe("parseEventLine on real rex events --all --json samples", () => {
     const doc = JSON.stringify({ type: "session_created", payload: { session: { session_id: "session:01a1...", label: "work" } } });
     expect(parseEventLine(doc)).toBeNull();
     expect(parseEventLine("")).toBeNull();
+  });
+});
+
+describe("createLineSplitter", () => {
+  test("yields complete lines and the trailing partial line", () => {
+    const ls = createLineSplitter(16);
+    expect(ls.push("a\nb")).toEqual(["a"]);
+    expect(ls.push("c\n")).toEqual(["bc"]);
+    expect(ls.push("tail")).toEqual([]);
+    expect(ls.end()).toBe("tail");
+  });
+
+  test("drops a line over the cap even when its newline arrives in the same chunk or much later", () => {
+    const big = "x".repeat(20);
+    expect(createLineSplitter(16).push(`${big}\nok\n`)).toEqual(["ok"]); // same chunk
+    const ls = createLineSplitter(16);
+    expect(ls.push(big)).toEqual([]); // over the cap, no newline yet: discard state
+    expect(ls.push("y\nnext\n")).toEqual(["next"]); // the tail before the newline is dropped
+    expect(ls.end()).toBe("");
   });
 });

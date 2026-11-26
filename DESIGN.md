@@ -200,7 +200,7 @@ CREATE TABLE block_state (
 - Chat SDK `concurrency` 设为 `"concurrent"`：默认 `"drop"` 会在上一条还在处理时把下一条回复直接丢掉。
 - 卡片里桥接器自己拼的文本经 `escapeLarkMarkdown`（HTML 实体 `&#95;` 形式——飞书卡片 Markdown 认实体、不认反斜杠转义）；agent `reply` 的文本原样透传；代码块内不转义。
 - 密钥不写文件、不打日志；进程 `umask 077`，配置目录 700、`state.db`（含未过期 bind 码）与 socket 600。
-- 飞书侧输入不可信：命令在绑定检查前解析，所以聊天里的 `status` **不显示 bind 码**（只有本机 `rex-lark status` 显示）；注入文字剥掉 C0/C1 控制字符与换行；附件扩展名只留字母数字；每条消息最多 10 个附件、单个 ≤ 20 MiB；socket 请求体 ≤ 64 KiB；`rex events` 单行超过 1 MiB 丢弃；启动时若 socket 已有 bridge 响应则拒绝启动（防多实例）。
+- 飞书侧输入不可信：命令在绑定检查前解析，所以聊天里的 `status` **只显示本群绑定与待确认 bind 的个数**（码、其它群的拓扑只有本机 `rex-lark status` 显示）；无效 bind 的回显经 markdown 转义；`unbind` 同时丢弃该终端在途的通知队列；注入文字剥掉 C0/C1 控制字符与换行；附件扩展名只留字母数字；每条消息最多 10 个附件、单个 ≤ 20 MiB；socket 请求体 ≤ 64 KiB；`rex events` 按行计长、超过 1 MiB 的整行丢弃（含换行晚到/同 chunk 到达的情况，见 `createLineSplitter`）；附件按流读取、到上限即停，inbox 保留 7 天；启动时若 socket 已有 bridge 响应则拒绝启动（防多实例）。
 - 2026-11 Devin 安全审计（`~/security-audit-skill/rex-lark-bridge/run-1/`）：0 确认漏洞、10 条待验证线索，以上为其中已修的部分；未修并接受的：注入前 owner 检查的 TOCTOU、同用户本机进程可经 socket 代发卡片（单用户机上无边界）、解绑瞬间已排队的消息仍会注入。
 
 ---
