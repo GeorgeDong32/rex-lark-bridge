@@ -16,6 +16,19 @@ export function footerQuote(parts: string[]): string {
   return `> ${parts.map(escapeLarkMarkdown).join(" · ")}`;
 }
 
+export interface Provenance {
+  workspace: string;
+  blockLabel: string;
+  blockId: string;
+  hostLabel: string;
+  time: string;
+}
+
+/** `{workspace} · {terminal}-{short id} on {device} · {time}` */
+export function provenanceFooter(i: Provenance): string {
+  return footerQuote([i.workspace, `${i.blockLabel || "shell"}-${i.blockId} on ${i.hostLabel}`, i.time]);
+}
+
 export interface StatusCardInput {
   state: ProgramState;
   kind?: string;
@@ -43,23 +56,16 @@ export function statusCard(i: StatusCardInput): CardSpec {
     title: `${stateEmoji(i.state)} ${i.state}${kind}`,
     paragraphs,
     code: tail,
-    footer: footerQuote([i.hostLabel, i.time, i.workspace, i.blockLabel || "shell", i.blockId]),
+    footer: provenanceFooter(i),
   };
 }
 
-export interface NoticeInput {
-  emoji: string;
-  title: string;
-  detail: string;
-  hostLabel: string;
-}
-
 /** Short top-level notice (e.g. the bound terminal exited). */
-export function noticeCard(i: NoticeInput): CardSpec {
+export function noticeCard(i: Provenance & { emoji: string; text: string }): CardSpec {
   return {
-    title: `${i.emoji} ${escapeLarkMarkdown(i.title)}`,
-    paragraphs: [escapeLarkMarkdown(i.detail)],
-    footer: footerQuote([i.hostLabel]),
+    title: `${i.emoji} ${escapeLarkMarkdown(i.text)}`,
+    paragraphs: [],
+    footer: provenanceFooter(i),
   };
 }
 
@@ -90,6 +96,6 @@ export function agentMessageCard(i: AgentMessageInput): CardSpec {
   return {
     title: i.kind === "notify" ? "📢 通知" : undefined,
     paragraphs: [i.text.trim() || "(空)"],
-    footer: footerQuote([i.hostLabel, i.time, i.workspace, i.blockLabel || "agent", i.blockId]),
+    footer: provenanceFooter(i),
   };
 }

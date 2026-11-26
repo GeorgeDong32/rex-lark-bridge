@@ -105,7 +105,15 @@ export class Bridge {
       void this.deps.transport
         .postCard(
           binding.chat_id,
-          noticeCard({ emoji: "👋", title: "终端已退出，绑定已解除", detail: `${binding.label ?? basename(binding.path)} · 终端 ${shortId(blockId)}`, hostLabel: config.hostLabel }),
+          noticeCard({
+            emoji: "👋",
+            text: "终端已退出，绑定已解除",
+            workspace: binding.label ?? basename(binding.path),
+            blockLabel: await this.blockLabel(blockId, binding.session_id),
+            blockId: shortId(blockId),
+            hostLabel: config.hostLabel,
+            time: formatTime(new Date().toISOString()),
+          }),
         )
         .catch((err: unknown) => log(`通知终端关闭失败: ${err instanceof Error ? err.message : String(err)}`));
     }

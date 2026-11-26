@@ -105,7 +105,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     const card = h.posted.cards[0]!;
     expect(card.chatId).toBe(CHAT);
     expect(card.spec.title).toBe("⛔ blocked · permission");
-    expect(card.spec.footer).toBe(`> GeorgedeMac-mini · ${formatTime("2026-11-25T10:00:00.000000+08:00")} · rlb-bridge-test · shell · dd86d2`);
+    expect(card.spec.footer).toBe(`> rlb-bridge-test · shell-dd86d2 on GeorgedeMac-mini · ${formatTime("2026-11-25T10:00:00.000000+08:00")}`);
     expect(card.spec.paragraphs).toEqual(["**probe**：m-blocked"]);
     expect(card.spec.code).not.toContain("╭────╮");
     expect(card.spec.code).toContain("> approve?");
