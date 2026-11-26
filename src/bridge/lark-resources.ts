@@ -14,6 +14,8 @@ export interface FetchedResource {
 
 export interface ResourceFetcher {
   fetch(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
+  /** The bot as Feishu shows it (app name), so `rex-lark bind` can name it. */
+  botName(): Promise<string | undefined>;
 }
 
 export interface ResourceFetcherOptions {
@@ -73,6 +75,12 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
   }
 
   return {
+    async botName() {
+      const bearer = await tenantToken();
+      const res = await fetch(`${base}/open-apis/bot/v3/info`, { headers: { Authorization: `Bearer ${bearer}` } });
+      const body = (await res.json()) as { bot?: { app_name?: string } };
+      return body.bot?.app_name || undefined;
+    },
     async fetch(messageId, resources) {
       const out: FetchedResource[] = [];
       for (const [i, ref] of resources.entries()) {

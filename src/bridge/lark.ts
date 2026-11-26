@@ -101,5 +101,6 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       onMessage = handler;
     },
     fetchResources: (messageId, refs) => resources.fetch(messageId, refs),
+    botName: () => resources.botName(),
   };
 }

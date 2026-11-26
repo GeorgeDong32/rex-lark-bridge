@@ -93,7 +93,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；末尾一行 `> {工作区} · {终端 label}-{短 id} on {hostLabel} · HH:mm` 引用块放元信息。`rex-lark reply` 的卡片没有标题、正文就是 agent 的话（`notify` 带 `📢 通知` 标题），元信息同样放末尾引用块。
 
 ### 5.2 绑定流程（bind id）
-1. 用户在目标终端里（通常是对 agent 说"绑一下"）运行 `rex-lark bind`：读 `$REX_BLOCK`，`block call process` 取 cwd → `workspaceRoot`（git 根，无 `.git` 取 cwd）作 `path`、目录名作 `label`，生成 6 位码（去掉 0/O/1/I）写 `pending_binds`，10 分钟过期。CLI 打印：`bind id: K7Q2XF` 和"在飞书群里发送：@机器人 bind K7Q2XF"。
+1. 用户在目标终端里（通常是对 agent 说"绑一下"）运行 `rex-lark bind`：读 `$REX_BLOCK`，`block call process` 取 cwd → `workspaceRoot`（git 根，无 `.git` 取 cwd）作 `path`、目录名作 `label`，生成 6 位码（去掉 0/O/1/I）写 `pending_binds`，10 分钟过期。bridge 启动时经 `/bot/v3/info` 取一次 bot 名；CLI 向 bridge 要 bot 名后打印：`bind id: K7Q2XF` 和"在飞书里对 {bot 名} 发（群或私聊，不用 @）：bind K7Q2XF"——一行可直接复制，不带 @（纯文本粘贴的 @ 不会被当成提及，名字含空格还会扰乱命令解析）。
 2. 群里 `@bot bind K7Q2XF`：归一化（大小写、连字符）→ 查 `pending_binds` → 发起终端还活着（否则作废并提示重来）→ `bindings` 以 `chat_id` 为主键写入（同一群再 bind 即切换）→ 删 pending → 回"✅ 已绑定 {label}（终端 {短 id}）→ 本群"。
 3. `@bot unbind`：删绑定。`@bot status`：绑定、待确认的 bind id。
 

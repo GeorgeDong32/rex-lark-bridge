@@ -30,4 +30,6 @@ export interface Transport {
   onMessage(handler: InboundHandler): void;
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */
   fetchResources?(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
+  /** Bot name as Feishu shows it; absent on transports that cannot look it up. */
+  botName?(): Promise<string | undefined>;
 }

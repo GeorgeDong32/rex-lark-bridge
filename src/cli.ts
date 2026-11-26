@@ -90,9 +90,10 @@ async function cmdBind(args: string[]): Promise<number> {
       return 1;
     }
     const req = await bridge.createBindRequest(blockId, sessionId, ttlMin * 60_000);
+    const botName = await botNameFromBridge();
     console.log(`bind id: ${req.code}   （${ttlMin} 分钟内有效，一次性）`);
     console.log(`目标终端: ${shortId(blockId)} · ${req.path}`);
-    console.log(`\n在飞书群里发送：@机器人 bind ${req.code}`);
+    console.log(`\n在飞书里对 ${botName ?? "机器人"} 发（群或私聊，不用 @）：bind ${req.code}`);
     return 0;
   } finally {
     db.close();
@@ -168,9 +169,11 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   bridge.bindInbound();
   await transport.start();
   const startedAt = new Date().toISOString();
+  const botName = await transport.botName?.().catch(() => undefined);
+  if (botName) log(`bot：${botName}`);
   const server = await startLocalServer({
     sockPath: sockPath(),
-    status: () => ({ startedAt, bindings: Bindings.list(db).length }),
+    status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
     send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind),
   });
   log(`${dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${sockPath()}`);
@@ -225,12 +228,22 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
   }
 }
 
+/** Bot name as the running bridge reports it; undefined when no bridge is up. */
+async function botNameFromBridge(): Promise<string | undefined> {
+  try {
+    const res = await fetch("http://rex-lark/v1/status", { unix: sockPath(), signal: AbortSignal.timeout(1500) });
+    return ((await res.json()) as { botName?: string }).botName;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Ask whoever owns the Unix socket; a refused connection means no bridge is running. */
 async function bridgeStatus(): Promise<string> {
   try {
     const res = await fetch("http://rex-lark/v1/status", { unix: sockPath(), signal: AbortSignal.timeout(1500) });
-    const b = (await res.json()) as { pid: number; startedAt: string; bindings: number };
-    return `bridge：运行中（pid ${b.pid}，启动于 ${new Date(b.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}）`;
+    const b = (await res.json()) as { pid: number; startedAt: string; bindings: number; botName?: string };
+    return `bridge：运行中（pid ${b.pid}，启动于 ${new Date(b.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${b.botName ? `，bot ${b.botName}` : ""}）`;
   } catch {
     return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
   }

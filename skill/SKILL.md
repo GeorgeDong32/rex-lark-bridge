@@ -26,7 +26,7 @@ rex-lark reply "<回答，Lark markdown>"
 
 ## 用户要求"绑到飞书 / 把进展发到飞书"
 
-- 绑定：运行 `rex-lark bind`，把打印的 bind id 原样告诉用户：「在飞书群里发：@机器人 bind <id>」（10 分钟内有效，一次性）。
+- 绑定：运行 `rex-lark bind`，把打印的那行原样告诉用户，例如「在飞书里对 Rex on Air 发：bind K7Q2XF」（不用 @；10 分钟内有效，一次性）。
 - 主动汇报：`rex-lark notify "<文字>"`。只在用户要求时用，不要自行推送。
 
 ## 排错

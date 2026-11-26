@@ -7,7 +7,7 @@ import { unlinkSync } from "node:fs";
 export interface LocalServerOptions {
   sockPath: string;
   /** Served on GET /v1/status so `rex-lark status` can tell whether a bridge owns the socket. */
-  status: () => { bindings: number; startedAt: string };
+  status: () => { bindings: number; startedAt: string; botName?: string };
   send: (body: { blockId: string; text: string; kind: "reply" | "notify" }) => Promise<{ ok: true; chatId: string } | { ok: false; reason: string }>;
 }
 

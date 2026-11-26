@@ -311,7 +311,7 @@ export class Bridge {
         PendingBinds.remove(db, code);
         return reply(
           `✅ 已绑定 ${pending.label}（终端 ${shortId(pending.block_id)}）→ 本群。\n` +
-            "这个终端的 agent 状态会发在这里；在群里 @机器人 回复文字即可注入到它。",
+            "这个终端的 agent 状态会发在这里；在这里直接说话即可注入到它（不用 @）。",
         );
       }
       case "unbind": {

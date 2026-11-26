@@ -10,7 +10,7 @@ describe("local server", () => {
     const seen: unknown[] = [];
     const server = await startLocalServer({
       sockPath,
-      status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 2 }),
+      status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 2, botName: "Rex on Air" }),
       send: async (b) => {
         seen.push(b);
         return b.text === "fail" ? { ok: false, reason: "no binding" } : { ok: true, chatId: "oc" };
@@ -31,7 +31,7 @@ describe("local server", () => {
     expect((await post({ text: "x" })).status).toBe(400);
     expect((await fetch("http://rex-lark/other", { unix: sockPath })).status).toBe(404);
     const health = await fetch("http://rex-lark/v1/status", { unix: sockPath });
-    expect(await health.json()).toEqual({ ok: true, pid: process.pid, startedAt: "2026-11-26T00:00:00.000Z", bindings: 2 });
+    expect(await health.json()).toEqual({ ok: true, pid: process.pid, startedAt: "2026-11-26T00:00:00.000Z", bindings: 2, botName: "Rex on Air" });
     await server.stop();
   });
 });
