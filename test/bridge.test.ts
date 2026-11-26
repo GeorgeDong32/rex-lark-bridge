@@ -190,7 +190,7 @@ describe("Bridge inbound", () => {
   test("any message in the bound group is injected with the Feishu prefix and acknowledged", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini   yes \n please"));
-    expect(h.sent).toEqual(["【rex-lark 飞书投递】 yes please（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）"]);
+    expect(h.sent).toEqual(["【rex-lark 飞书投递】 yes please（请用 rex-lark reply 回复）"]);
     expect(h.keys).toEqual(["enter"]);
     expect(h.posted.reactions).toEqual([`${MSG_THREAD} om_user_1 OK`]);
     await bridge.stop();
@@ -201,7 +201,7 @@ describe("Bridge inbound", () => {
     await h.emit(inbound("![image](img_v3_abc) 看看这张", { resources: [{ type: "image", fileKey: "img_v3_abc" }] }));
     expect(h.fetched).toEqual([{ messageId: "om_user_1", keys: ["img_v3_abc"] }]);
     expect(h.sent[0]).toBe(
-      "【rex-lark 飞书投递】 看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
+      "【rex-lark 飞书投递】 看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）（请用 rex-lark reply 回复）",
     );
     await bridge.stop();
   });
@@ -216,7 +216,7 @@ describe("Bridge inbound", () => {
   test("the author name is part of the prefix", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini status?", { authorName: "George" }));
-    expect(h.sent).toEqual(["【rex-lark 飞书投递·George】 status?（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）"]);
+    expect(h.sent).toEqual(["【rex-lark 飞书投递·George】 status?（请用 rex-lark reply 回复）"]);
     await bridge.stop();
   });
 

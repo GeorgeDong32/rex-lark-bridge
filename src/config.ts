@@ -32,7 +32,7 @@ export const DEFAULT_CONFIG: Config = {
   notifyStates: ["blocked", "done"],
   notifyBlockClosed: true,
   inboundPrefix: "【rex-lark 飞书投递】",
-  inboundTemplate: "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
+  inboundTemplate: "{prefix} {text}（请用 rex-lark reply 回复）",
   submitDelayMs: 1200,
   submitVerifyMs: 2500,
   rexBin: null,
