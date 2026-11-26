@@ -8,7 +8,7 @@
 
 ### 目标（按优先级）
 1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
-2. **状态通知**：被绑定终端进入 `blocked`（默认；`error` / `done` 可配）时，群里该终端的线程下收到卡片：标题（状态 + 类型）、副标题（工作区 / 终端）、`record.msg`、截屏尾部。
+2. **状态通知**：被绑定终端进入 `blocked`（默认；`error` / `done` 可配）时，群里收到一张顶层卡片：标题（状态 + 类型）、副标题（工作区 / 终端）、`record.msg`、截屏尾部。
 3. **手机 → 终端**：群里任何位置 `@bot <文字>` → 注入被绑定终端（`rex send` + Enter），文字带 `【飞书】` 来源前缀，成功后贴 ✅。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
@@ -17,8 +17,8 @@
 ### MVP 验收标准
 - **A1** `bun test` 与 `tsc --noEmit` 全绿。
 - **A2** dry-run：被绑定终端的探针报 `state=blocked:kind=question` → stdout 出一张完整卡片（标题 / 副标题 / 截屏尾部）；`done` 默认不出卡；防抖窗内 blocked → working 不出卡；窗格关闭出"终端已退出"并解绑。
-- **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里 `🧵 根帖 + ⛔ 卡片`；群里 `@bot 回文字` → 落入该终端并贴 ✅；`rex-lark reply` → 群里出 `💬 回复` 卡；未绑定终端报状态 → 无任何消息。
-- **A4** bridge 重启后：对已有线程 `@bot` 仍能注入（订阅恢复）；重启期间新进入 blocked 的终端会补推一张卡（对账）。
+- **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里出一张顶层 `⛔ blocked` 卡片；群里 `@bot 回文字` → 落入该终端并贴 ✅；`rex-lark reply` → 群里出 `💬 回复` 卡；未绑定终端报状态 → 无任何消息。
+- **A4** bridge 重启后：群里 `@bot` 仍能注入；重启期间新进入 blocked 的终端会补推一张卡（对账）。
 
 ---
 
@@ -28,7 +28,7 @@
 | --- | --- |
 | 出站：`blocked` 卡片（`error` / `done` 可配）+ 截屏尾部 | 审批按钮（允许 / 拒绝 / Ctrl+C）等任何卡片交互回调 |
 | 入站：群里 `@bot` 文字 → 被绑定终端 | 按 cwd 自动路由、兜底群、DM 控制面 |
-| 出站：agent `rex-lark reply` / `notify` → 该群线程 | 飞书原生 API（建群、拉人、列群） |
+| 出站：agent `rex-lark reply` / `notify` → 该群 | 飞书原生 API（建群、拉人、列群） |
 | 绑定：`rex-lark bind` + `@bot bind <id>`、`unbind`、`status` | 跨机中心、多机负载均衡 |
 | 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要、launchd（P2+） |
 | `start --dry-run`、`rex-lark send` / `bindings` 调试命令 | |
@@ -41,7 +41,7 @@
 - **终端（block）**：Rex 的一个 tab，`block:<uuid>`，事件里带 `session_id`。`REX_BLOCK` 环境变量在每个 tab 里自动存在。
 - **绑定（binding）**：`bindings(chat_id PK → block_id)`。一个群对应恰好一个终端；同一群再 bind 另一个终端就是切换。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
 - **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。
-- **线程**：每个绑定一条根帖（`🧵 工作区 · 终端 (短 id)`），该终端的卡片和 agent 的 `reply` 都挂在这条线程下，只为归组；入站不依赖线程。
+- **卡片一律顶层**：状态卡片、agent 的 `reply` / `notify`、终端退出通知都是群里的顶层消息，平铺好读；只有命令确认和"注入失败"作为对你那条消息的回复贴在下面。bridge 从不订阅线程，入站全靠 `@bot` 触发 `onNewMention`。
 
 ---
 
@@ -59,19 +59,19 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | --- | --- |
 | `cli.ts` | 子命令 `init` / `bind` / `start [--dry-run]` / `status` / `bindings` / `send` / `reply` / `notify` |
 | `config.ts` | `~/.config/rex-lark/config.json` 读写、默认值、校验；凭据只从 env 读 |
-| `db.ts` | `bun:sqlite` 打开、建表；bindings / pending_binds / block_state / block_threads 的 CRUD |
+| `db.ts` | `bun:sqlite` 打开、建表；bindings / pending_binds / block_state 的 CRUD |
 | `rex-bin.ts` | 解析 rex 可执行文件：`config.rexBin` → `$REX_BIN_DIR/rex` → `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex` → `PATH`；短 id |
 | `bridge/rex-cli.ts` | 唯一的 Rex 出口：`events()` 流、`capture()`、`inspectBlock()`、`blockProcess()`、`programStatus()`、`listSessions()`、`listBlocks()`、`send()`、`sendKey()` |
 | `bridge/rex-watcher.ts` | 解析 NDJSON、拆 `session_event → block_event` 包裹、产出 `status` / `removed` / `closed`；断线退避重连；`resyncBound` 对账 |
 | `bridge/commands.ts` | 纯函数：threadId 解析、命令解析、入站文本规范化、bind 码生成、`workspaceRoot` |
 | `bridge/capture-clean.ts` | 纯函数：去 ANSI、去框线、折叠空行、截断、Lark markdown 转义 |
-| `bridge/cards.ts` | 纯函数：根帖 / 状态卡片 / agent 消息卡片的 `CardSpec` |
+| `bridge/cards.ts` | 纯函数：状态卡片 / agent 消息卡片 / 通知卡片的 `CardSpec` |
 | `bridge/cards.tsx` | `CardSpec` → Chat SDK JSX（`Card` / `CardText`） |
-| `bridge/transport.ts` | 接口 `{ postRoot, postCard, postText, react, resubscribe, onMention, onSubscribedMessage }` |
+| `bridge/transport.ts` | 接口 `{ postCard(chatId), postText(threadId), react, onMention }` |
 | `bridge/lark.ts` | Chat SDK + adapter 实现 transport |
 | `bridge/console.ts` | dry-run 实现：打印到 stdout |
 | `bridge/local-server.ts` | Unix socket `POST /v1/send`，供 `rex-lark reply` / `notify` 把文字交给正在跑的 bridge |
-| `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → 渲染 → 发送；入站 → 命令或注入；bind id 兑换；agent 消息 |
+| `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → 渲染 → 顶层发送；入站 → 命令或注入；bind id 兑换；agent 消息 |
 | `skill/SKILL.md` | 给 agent 的约定：【飞书】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
 
 ---
@@ -84,19 +84,18 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `notifyStates`（默认只有 `blocked`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
 4. 去重：`updated_at` 不晚于该终端最近一次已通知的 `updated_at` → 跳过（对账与实时流重叠时靠它）。
 5. 每个终端一个 **800ms 防抖**：新的可通知状态替换待发项；`program_status_removed`（`ids` 含 `""`）只取消待发的 `blocked`（`done` / `error` 按协议在进程退出后存活，照发），并置 `last_state = null`。
-6. 该绑定还没有根帖 → 发 `🧵 {工作区} · {终端 label} ({短 id})`，`thread.subscribe()`，写 `block_threads`。
-7. `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
-8. `block_closed`：该终端的线程回"终端已退出，绑定已解除"（`notifyBlockClosed`），删线程行、状态行和绑定。
+6. `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
+7. `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"（`notifyBlockClosed`），删状态行和绑定。
 
 卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；副标题 `{工作区} · {终端 label} · {短 id}`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；尾注 `{hostLabel} · HH:mm`。
 
 ### 5.2 绑定流程（bind id）
 1. 用户在目标终端里（通常是对 agent 说"绑一下"）运行 `rex-lark bind`：读 `$REX_BLOCK`，`block call process` 取 cwd → `workspaceRoot`（git 根，无 `.git` 取 cwd）作 `path`、目录名作 `label`，生成 6 位码（去掉 0/O/1/I）写 `pending_binds`，10 分钟过期。CLI 打印：`bind id: K7Q2XF` 和"在飞书群里发送：@机器人 bind K7Q2XF"。
-2. 群里 `@bot bind K7Q2XF`：归一化（大小写、连字符）→ 查 `pending_binds` → 发起终端还活着（否则作废并提示重来）→ `bindings` 以 `chat_id` 为主键写入（同一群再 bind 即切换，旧终端的线程行删掉）→ 删 pending → 回"✅ 已绑定 {label}（终端 {短 id}）→ 本群"。
-3. `@bot unbind`：删绑定与线程行。`@bot status`：绑定、待确认的 bind id、线程。
+2. 群里 `@bot bind K7Q2XF`：归一化（大小写、连字符）→ 查 `pending_binds` → 发起终端还活着（否则作废并提示重来）→ `bindings` 以 `chat_id` 为主键写入（同一群再 bind 即切换）→ 删 pending → 回"✅ 已绑定 {label}（终端 {短 id}）→ 本群"。
+3. `@bot unbind`：删绑定。`@bot status`：绑定、待确认的 bind id。
 
 ### 5.3 入站（飞书 → Rex）
-**必须 `@bot`**：adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，不 @ 的群消息在 adapter 内部就被拒掉，与飞书权限无关；`@` 消息进入 `onSubscribedMessage`（已订阅线程）或 `onNewMention`（其它位置）。bridge 自己也只处理 `isMention` 的消息，群里的闲聊永远不会进终端。P2 可选 `channelFactory` + `policy.requireMention: false`（`@internal`，锁版本）。
+**必须 `@bot`**：adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，不 @ 的群消息在 adapter 内部就被拒掉，与飞书权限无关。bridge 从不订阅线程，所以每条 `@` 消息都经 `onNewMention` 到达；bridge 自己也只处理 `isMention` 的消息，群里的闲聊永远不会进终端。P2 可选 `channelFactory` + `policy.requireMention: false`（`@internal`，锁版本）。
 
 1. 去掉 @ 后第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入。
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
@@ -107,12 +106,12 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 7. 成功 → `adapter.addReaction(threadId, messageId, "OK")`。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）
-CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → 没有根帖先发 → 以 `💬 回复` / `📢 通知` 卡片发到该线程。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
+CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → 以 `💬 回复` / `📢 通知` 卡片顶层发到该群。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
 
 ### 5.5 启动与恢复
 1. 读 config、打开 db、校验凭据存在（dry-run 跳过）。
 2. transport 初始化（`chat.initialize()`），启动 Unix socket 服务。
-3. 对 `block_threads` 每行 `chat.thread(id).subscribe()`（订阅状态在内存）；对绑定终端做对账。
+3. 对绑定终端做对账。
 4. 启动 watcher；收到退出信号 → 停 socket、`chat.shutdown()`、关 db。
 
 ---
@@ -148,16 +147,6 @@ CREATE TABLE block_state (
   last_notified_at TEXT,
   updated_at       INTEGER NOT NULL
 );
--- 每个绑定一条根帖，只用于把卡片归到同一线程
-CREATE TABLE block_threads (
-  block_id        TEXT NOT NULL,
-  session_id      TEXT NOT NULL,
-  block_label     TEXT,
-  chat_id         TEXT NOT NULL,
-  root_message_id TEXT NOT NULL,
-  updated_at      INTEGER NOT NULL,
-  PRIMARY KEY (block_id, chat_id)
-);
 ```
 
 `~/.config/rex-lark/config.json`（非敏感项）：
@@ -187,7 +176,7 @@ CREATE TABLE block_threads (
 | `rex-lark init` | `registerLarkApp` 扫码建本机 bot（二维码 + 链接）→ 打印 export 行 → 写非敏感 config |
 | `rex-lark bind [--block <id>] [--ttl <分钟>]` | 在目标终端里运行，打印一次性 bind id |
 | `rex-lark start [--dry-run]` | 启动 bridge（含 Unix socket）；`--dry-run` 用 console transport |
-| `rex-lark status` | 绑定、待确认 bind id、线程表、rex 路径、凭据是否就位 |
+| `rex-lark status` | 绑定、待确认 bind id、rex 路径、凭据是否就位 |
 | `rex-lark bindings ls \| rm <chat_id> \| add --block <id> --chat <chat_id>` | 不经飞书直接管理绑定（dry-run / 测试） |
 | `rex-lark send --block <id> [--session <id>] "<text>"` | 与入站相同的 `injectText()`（含归属校验），本地调试 |
 | `rex-lark reply "<text>"` / `notify "<text>"` | agent 用：发回本终端绑定的群 |
@@ -242,7 +231,7 @@ CREATE TABLE block_threads (
 - `createLarkAdapter({ appId, appSecret, domain })`；`new Chat({ userName, adapters: { lark }, state: createMemoryState(), concurrency: "concurrent" })`，其中 `createMemoryState` 来自 `@chat-adapter/state-memory`（`chat` 不导出它，`state` 为必填）；`chat.initialize()` 打开 WS 并常驻。
 - 卡片组件是 `Card` / `CardText` / `codeBlock(value, lang?)`（README 里的 `Text` 已改名为 `CardText`）；`chat/jsx-runtime` 提供 JSX runtime。
 - threadId = `lark:{chatId}:{rootId}`；空 rootId 时 `postMessage` 发顶层消息（不带 `replyTo`）。`chat.thread(id)` 可从存储的 id 恢复 Thread；`thread.subscribe()` 之后回复才进 `onSubscribedMessage`；订阅状态在内存，重启需重订阅。
-- `onNewMention` 只对未订阅线程里的 @ 触发；`onSubscribedMessage` 对已订阅线程的所有消息触发。
+- `onNewMention` 只对未订阅线程里的 @ 触发；bridge 从不 `subscribe()`，所以每条 `@` 都走 `onNewMention`（这也是不用线程的原因之一：订阅状态只在内存，重启要重订阅）。
 - 出站 reaction 只在 adapter 对象上：`adapter.addReaction(threadId, messageId, "OK")`。
 - JSX：`chat/jsx-runtime`；`<Card title=…><Text/>…</Card>` 渲染为卡片 JSON 2.0。
 - 底层 `@larksuite/channel` 对群消息默认 `requireMention: true`，不 @ 的消息在 adapter 内部就被拒掉（`no_mention`），与飞书权限无关；所以 P1 要求回复带 @。

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
-import type { Binding, BlockStateRow, PendingBind, ThreadRow } from "./types.ts";
+import type { Binding, BlockStateRow, PendingBind } from "./types.ts";
 
 export function openDb(path: string): Database {
   mkdirSync(dirname(path), { recursive: true });
@@ -36,19 +36,9 @@ export function openDb(path: string): Database {
       last_notified_at TEXT,
       updated_at       INTEGER NOT NULL
     );
-    -- Root post per (block, chat) so a block's cards stay grouped in one thread.
-    CREATE TABLE IF NOT EXISTS block_threads (
-      block_id        TEXT NOT NULL,
-      session_id      TEXT NOT NULL,
-      block_label     TEXT,
-      chat_id         TEXT NOT NULL,
-      root_message_id TEXT NOT NULL,
-      updated_at      INTEGER NOT NULL,
-      PRIMARY KEY (block_id, chat_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_block_threads_root ON block_threads(chat_id, root_message_id);
     DROP TABLE IF EXISTS workspace_routes;
     DROP TABLE IF EXISTS kv;
+    DROP TABLE IF EXISTS block_threads;
   `);
   return db;
 }
@@ -119,32 +109,5 @@ export const BlockState = {
   },
   delete(db: Database, blockId: string): void {
     db.query("DELETE FROM block_state WHERE block_id = ?").run(blockId);
-  },
-};
-
-
-export const Threads = {
-  get(db: Database, blockId: string, chatId: string): ThreadRow | null {
-    return (db.query("SELECT * FROM block_threads WHERE block_id = ? AND chat_id = ?").get(blockId, chatId) as ThreadRow | null) ?? null;
-  },
-  list(db: Database): ThreadRow[] {
-    return db.query("SELECT * FROM block_threads ORDER BY updated_at DESC").all() as ThreadRow[];
-  },
-  listForBlock(db: Database, blockId: string): ThreadRow[] {
-    return db.query("SELECT * FROM block_threads WHERE block_id = ?").all(blockId) as ThreadRow[];
-  },
-  upsert(db: Database, row: ThreadRow): void {
-    db.query(
-      `INSERT INTO block_threads (block_id, session_id, block_label, chat_id, root_message_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(block_id, chat_id) DO UPDATE SET session_id = excluded.session_id, block_label = excluded.block_label,
-         root_message_id = excluded.root_message_id, updated_at = excluded.updated_at`,
-    ).run(row.block_id, row.session_id, row.block_label, row.chat_id, row.root_message_id, row.updated_at);
-  },
-  delete(db: Database, blockId: string, chatId: string): void {
-    db.query("DELETE FROM block_threads WHERE block_id = ? AND chat_id = ?").run(blockId, chatId);
-  },
-  deleteAll(db: Database, blockId: string): void {
-    db.query("DELETE FROM block_threads WHERE block_id = ?").run(blockId);
   },
 };

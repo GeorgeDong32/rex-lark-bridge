@@ -1,9 +1,9 @@
 import type { CardSpec } from "./cards.ts";
 
 export interface InboundMessage {
+  /** `lark:{chatId}:{rootIdOrMessageId}`: replying here nests under the message that triggered us. */
   threadId: string;
   chatId: string;
-  rootId: string;
   messageId: string;
   text: string;
   isMention: boolean;
@@ -17,14 +17,11 @@ export type InboundHandler = (msg: InboundMessage) => Promise<void>;
 export interface Transport {
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** New top-level post that becomes a thread root; also subscribes the new thread. */
-  postRoot(chatId: string, spec: CardSpec): Promise<{ rootMessageId: string; threadId: string }>;
-  postCard(threadId: string, spec: CardSpec): Promise<void>;
+  /** Top-level message in the group (cards are a flat stream; no threads). */
+  postCard(chatId: string, spec: CardSpec): Promise<void>;
+  /** Short reply nested under the message that triggered it (command confirmations, failures). */
   postText(threadId: string, text: string): Promise<void>;
   react(threadId: string, messageId: string, emoji: string): Promise<void>;
-  resubscribe(threadId: string): Promise<void>;
-  /** Mentions in threads the bot has not subscribed to (top-level @bot commands). */
+  /** Every @bot message in the group arrives here (threads are never subscribed, so this is the only inbound path). */
   onMention(handler: InboundHandler): void;
-  /** Every message in subscribed threads (our per-block threads). */
-  onSubscribedMessage(handler: InboundHandler): void;
 }

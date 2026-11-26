@@ -42,19 +42,18 @@ export function statusCard(i: StatusCardInput): CardSpec {
   };
 }
 
-export interface RootPostInput {
-  workspace: string;
-  blockLabel: string;
-  blockId: string;
-  sessionLabel: string;
+export interface NoticeInput {
+  emoji: string;
+  title: string;
+  detail: string;
   hostLabel: string;
 }
 
-export function rootPost(i: RootPostInput): CardSpec {
+/** Short top-level notice (e.g. the bound terminal exited). */
+export function noticeCard(i: NoticeInput): CardSpec {
   return {
-    title: `🧵 ${escapeLarkMarkdown(i.workspace)} · ${escapeLarkMarkdown(i.blockLabel || "shell")} (${i.blockId})`,
-    subtitle: `session ${escapeLarkMarkdown(i.sessionLabel)}`,
-    paragraphs: ["这个终端的 agent 状态会持续发在本线程；在群里 @机器人 回复文字即可注入到该终端。"],
+    title: `${i.emoji} ${escapeLarkMarkdown(i.title)}`,
+    paragraphs: [escapeLarkMarkdown(i.detail)],
     note: escapeLarkMarkdown(i.hostLabel),
   };
 }

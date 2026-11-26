@@ -6,7 +6,7 @@ import { unlinkSync } from "node:fs";
 
 export interface LocalServerOptions {
   sockPath: string;
-  send: (body: { blockId: string; text: string; kind: "reply" | "notify" }) => Promise<{ ok: true; threadId: string } | { ok: false; reason: string }>;
+  send: (body: { blockId: string; text: string; kind: "reply" | "notify" }) => Promise<{ ok: true; chatId: string } | { ok: false; reason: string }>;
 }
 
 export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop(): Promise<void> }> {

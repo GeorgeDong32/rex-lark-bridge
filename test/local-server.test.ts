@@ -12,14 +12,14 @@ describe("local server", () => {
       sockPath,
       send: async (b) => {
         seen.push(b);
-        return b.text === "fail" ? { ok: false, reason: "no binding" } : { ok: true, threadId: "lark:oc:om" };
+        return b.text === "fail" ? { ok: false, reason: "no binding" } : { ok: true, chatId: "oc" };
       },
     });
     const post = (body: unknown) =>
       fetch("http://rex-lark/v1/send", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const ok = await post({ blockId: "block:1", text: "hello", kind: "reply" });
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ ok: true, threadId: "lark:oc:om" });
+    expect(await ok.json()).toEqual({ ok: true, chatId: "oc" });
     const fail = await post({ blockId: "block:1", text: "fail", kind: "notify" });
     expect(fail.status).toBe(409);
     expect(await fail.json()).toEqual({ ok: false, reason: "no binding" });

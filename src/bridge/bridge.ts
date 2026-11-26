@@ -1,12 +1,12 @@
 import { basename } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Config } from "../config.ts";
-import type { ProgramState, ThreadRow } from "../types.ts";
-import { Bindings, BlockState, PendingBinds, Threads } from "../db.ts";
+import type { ProgramState } from "../types.ts";
+import { Bindings, BlockState, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 import { cleanCapture, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
-import { rootPost, statusCard, agentMessageCard } from "./cards.ts";
-import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, threadId, workspaceRoot, type CommandName } from "./commands.ts";
+import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
+import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, workspaceRoot, type CommandName } from "./commands.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
@@ -31,23 +31,20 @@ const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id�
 export class Bridge {
   private queue: NotifyQueue;
   private chains = new Map<string, Promise<void>>();
-  private sessionLabels = new Map<string, string>();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
   }
 
-  /** Wire the transport's inbound handlers. Call once before `start`. */
+  /** Wire the transport's inbound handler. Call once before `start`. */
   bindInbound(): void {
     this.deps.transport.onMention((m) => this.onInbound(m));
-    this.deps.transport.onSubscribedMessage((m) => this.onInbound(m));
   }
 
   async handle(ev: WatchEvent): Promise<void> {
     switch (ev.type) {
       case "connected":
         await this.resync();
-        await this.resubscribeAll();
         return;
       case "status":
         return this.handleStatus(ev.sessionId, ev.blockId, ev.record.state, ev.record, ev.reason);
@@ -71,10 +68,8 @@ export class Bridge {
     if (!Bindings.byBlock(db, blockId)) return;
     const prev = BlockState.get(db, blockId);
     BlockState.upsert(db, { blockId, sessionId, lastState: state, lastStatusAt: record.updated_at });
-    // A resync is a snapshot of "what needs attention now"; a lingering `done` is not worth a card.
     if (reason === "resync" && state === "done") return;
-    const notifiable = config.notifyStates.includes(state as ProgramState);
-    if (!notifiable) {
+    if (!config.notifyStates.includes(state as ProgramState)) {
       // Any later state means the question was answered or the agent moved on: no stale blocked card.
       this.queue.cancelBlocked(blockId);
       return;
@@ -98,17 +93,17 @@ export class Bridge {
   private async handleClosed(blockId: string): Promise<void> {
     const { db, config, log } = this.deps;
     this.queue.drop(blockId);
-    const threads = Threads.listForBlock(db, blockId);
-    Threads.deleteAll(db, blockId);
     BlockState.delete(db, blockId);
     const binding = Bindings.byBlock(db, blockId);
-    if (binding) Bindings.remove(db, binding.chat_id);
+    if (!binding) return;
+    Bindings.remove(db, binding.chat_id);
     if (config.notifyBlockClosed) {
-      for (const t of threads) {
-        void this.deps.transport
-          .postText(threadId(t.chat_id, t.root_message_id), "终端已退出，绑定已解除")
-          .catch((err: unknown) => log(`通知线程关闭失败: ${err instanceof Error ? err.message : String(err)}`));
-      }
+      void this.deps.transport
+        .postCard(
+          binding.chat_id,
+          noticeCard({ emoji: "👋", title: "终端已退出，绑定已解除", detail: `${binding.label ?? basename(binding.path)} · 终端 ${shortId(blockId)}`, hostLabel: config.hostLabel }),
+        )
+        .catch((err: unknown) => log(`通知终端关闭失败: ${err instanceof Error ? err.message : String(err)}`));
     }
   }
 
@@ -121,17 +116,7 @@ export class Bridge {
     for (const e of events) {
       await this.handleStatus(e.sessionId, e.blockId, e.state, { kind: e.kind, app: e.app, msg: e.msg, updated_at: e.updatedAt }, "resync");
     }
-    this.deps.log(`对账完成：${events.length} 个绑定窗格有状态记录`);
-  }
-
-  async resubscribeAll(): Promise<void> {
-    for (const t of Threads.list(this.deps.db)) {
-      try {
-        await this.deps.transport.resubscribe(threadId(t.chat_id, t.root_message_id));
-      } catch (err) {
-        this.deps.log(`重新订阅 ${t.root_message_id} 失败: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    this.deps.log(`对账完成：${events.length} 个绑定终端有状态记录`);
   }
 
   private async cwdOf(blockId: string, sessionId: string): Promise<string | null> {
@@ -139,13 +124,9 @@ export class Bridge {
     return p.foreground?.cwd ?? p.child?.cwd ?? p.ancestors?.at(-1)?.cwd ?? null;
   }
 
-  private async sessionLabel(sessionId: string): Promise<string> {
-    const cached = this.sessionLabels.get(sessionId);
-    if (cached) return cached;
-    const { sessions } = await this.deps.cli.listSessions().catch(() => ({ sessions: [] }));
-    const label = sessions.find((s) => s.session_id === sessionId)?.label ?? shortId(sessionId);
-    this.sessionLabels.set(sessionId, label);
-    return label;
+  private async blockLabel(blockId: string, sessionId: string): Promise<string> {
+    const info = await this.deps.cli.inspectBlock(blockId, sessionId).catch(() => null);
+    return info?.block.label ?? "";
   }
 
   /**
@@ -166,81 +147,31 @@ export class Bridge {
     return { code, path, label, expiresAt };
   }
 
-  private async ensureThread(blockId: string, sessionId: string, binding: { chat_id: string; label: string | null; path: string }): Promise<ThreadRow | null> {
-    const { db, cli, config, transport } = this.deps;
-    const existing = Threads.get(db, blockId, binding.chat_id);
-    if (existing) return existing;
-    const info = await cli.inspectBlock(blockId, sessionId).catch(() => null);
-    const blockLabel = info?.block.label ?? "";
-    const sessionLabel = await this.sessionLabel(sessionId);
-    const workspace = binding.label ?? basename(binding.path);
-    const { rootMessageId } = await transport.postRoot(
-      binding.chat_id,
-      rootPost({ workspace, blockLabel, blockId: shortId(blockId), sessionLabel, hostLabel: config.hostLabel }),
-    );
-    const row: ThreadRow = {
-      block_id: blockId,
-      session_id: sessionId,
-      block_label: blockLabel,
-      chat_id: binding.chat_id,
-      root_message_id: rootMessageId,
-      updated_at: Date.now(),
-    };
-    Threads.upsert(db, row);
-    return row;
-  }
-
-  /** `rex-lark reply` / `rex-lark notify`: the agent's own words, posted into its bound group's thread. */
-  async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify"): Promise<{ ok: true; threadId: string } | { ok: false; reason: string }> {
-    const { db, config, transport } = this.deps;
-    const binding = Bindings.byBlock(db, blockId);
-    if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 @机器人 bind <id>" };
-    if (!text.trim()) return { ok: false, reason: "文本为空" };
-    const thread = await this.ensureThread(blockId, binding.session_id, binding);
-    if (!thread) return { ok: false, reason: "线程创建失败" };
-    const tid = threadId(thread.chat_id, thread.root_message_id);
-    await transport.postCard(
-      tid,
-      agentMessageCard({
-        kind,
-        text,
-        workspace: binding.label ?? basename(binding.path),
-        blockLabel: thread.block_label ?? "",
-        blockId: shortId(blockId),
-        hostLabel: config.hostLabel,
-        time: formatTime(new Date().toISOString()),
-      }),
-    );
-    this.deps.log(`agent ${kind} → ${tid}（${shortId(blockId)}）`);
-    return { ok: true, threadId: tid };
-  }
-
   private async deliver(ev: StatusEvent): Promise<void> {
     const { cli, db, config, transport, log } = this.deps;
     const binding = Bindings.byBlock(db, ev.blockId);
     if (!binding) return;
-    const thread = await this.ensureThread(ev.blockId, ev.sessionId, binding);
-    if (!thread) return;
     const raw = await cli.capture(ev.blockId, ev.sessionId).catch((err: unknown) => {
       log(`[${shortId(ev.blockId)}] capture 失败: ${err instanceof Error ? err.message : String(err)}`);
       return "";
     });
     const tail = truncateTail(cleanCapture(raw), config);
+    const workspace = binding.label ?? basename(binding.path);
     const spec = statusCard({
       state: ev.state,
       kind: ev.kind,
       app: ev.app,
       msg: ev.msg,
-      workspace: binding.label ?? basename(binding.path),
-      blockLabel: thread.block_label ?? "",
+      workspace,
+      blockLabel: await this.blockLabel(ev.blockId, ev.sessionId),
       blockId: shortId(ev.blockId),
       tail: tail.lines,
       omitted: tail.omitted,
       hostLabel: config.hostLabel,
       time: formatTime(ev.updatedAt),
     });
-    await transport.postCard(threadId(thread.chat_id, thread.root_message_id), spec);
-    log(`已发送 ${ev.state} → ${thread.chat_id}/${thread.root_message_id}（${shortId(ev.blockId)}，${ev.reason}）`);
+    await transport.postCard(binding.chat_id, spec);
+    log(`已发送 ${ev.state} → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`);
     BlockState.upsert(db, {
       blockId: ev.blockId,
       sessionId: ev.sessionId,
@@ -248,6 +179,28 @@ export class Bridge {
       lastStatusAt: ev.updatedAt,
       lastNotifiedAt: ev.updatedAt,
     });
+  }
+
+  /** `rex-lark reply` / `rex-lark notify`: the agent's own words, posted top-level into its bound group. */
+  async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify"): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
+    const { db, config, transport } = this.deps;
+    const binding = Bindings.byBlock(db, blockId);
+    if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 @机器人 bind <id>" };
+    if (!text.trim()) return { ok: false, reason: "文本为空" };
+    await transport.postCard(
+      binding.chat_id,
+      agentMessageCard({
+        kind,
+        text,
+        workspace: binding.label ?? basename(binding.path),
+        blockLabel: await this.blockLabel(blockId, binding.session_id),
+        blockId: shortId(blockId),
+        hostLabel: config.hostLabel,
+        time: formatTime(new Date().toISOString()),
+      }),
+    );
+    this.deps.log(`agent ${kind} → ${binding.chat_id}（${shortId(blockId)}）`);
+    return { ok: true, chatId: binding.chat_id };
   }
 
   // ---- inbound ----
@@ -268,13 +221,12 @@ export class Bridge {
       const p = this.deps.config.inboundPrefix;
       const tagged = msg.authorName ? `${p.slice(0, -1)}·${msg.authorName}${p.slice(-1)} ${text}` : `${p} ${text}`;
       const result = await this.injectText(binding.block_id, binding.session_id, tagged);
-      if (!result.ok && result.reason === "终端已退出") {
-        // The closed event was missed (bridge was down); stop routing this group to a dead tab.
-        Bindings.remove(db, msg.chatId);
-        Threads.deleteAll(db, binding.block_id);
+      if (result.ok) {
+        await this.deps.transport.react(msg.threadId, msg.messageId, "OK");
+      } else {
+        await this.deps.transport.postText(msg.threadId, `注入失败：${result.reason}`);
+        if (result.reason === "终端已退出") Bindings.remove(db, msg.chatId);
       }
-      if (result.ok) await this.deps.transport.react(msg.threadId, msg.messageId, "OK");
-      else await this.deps.transport.postText(msg.threadId, `注入失败：${result.reason}`);
     } catch (err) {
       log(`处理入站消息失败: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -295,8 +247,6 @@ export class Bridge {
           PendingBinds.remove(db, code);
           return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。");
         }
-        const prev = Bindings.byChat(db, msg.chatId);
-        if (prev && prev.block_id !== pending.block_id) Threads.delete(db, prev.block_id, msg.chatId);
         Bindings.add(db, {
           chat_id: msg.chatId,
           block_id: pending.block_id,
@@ -314,7 +264,6 @@ export class Bridge {
         const prev = Bindings.byChat(db, msg.chatId);
         if (!prev) return reply("本群没有绑定。");
         Bindings.remove(db, msg.chatId);
-        Threads.delete(db, prev.block_id, msg.chatId);
         return reply(`已解除 ${prev.label}（终端 ${shortId(prev.block_id)}）的绑定。`);
       }
       case "status":
@@ -345,7 +294,6 @@ export class Bridge {
       const { cli, db } = this.deps;
       const info = await cli.inspectBlock(blockId, sessionId);
       if (!info) {
-        Threads.deleteAll(db, blockId);
         BlockState.delete(db, blockId);
         return { ok: false, reason: "终端已退出" };
       }

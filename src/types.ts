@@ -64,15 +64,6 @@ export interface PendingBind {
   expires_at: number;
 }
 
-export interface ThreadRow {
-  block_id: string;
-  session_id: string;
-  block_label: string | null;
-  chat_id: string;
-  root_message_id: string;
-  updated_at: number;
-}
-
 export interface BlockStateRow {
   block_id: string;
   session_id: string;

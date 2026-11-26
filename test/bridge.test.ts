@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { openDb, Bindings, PendingBinds, Threads } from "../src/db.ts";
+import { openDb, Bindings, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge } from "../src/bridge/bridge.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
@@ -11,7 +11,7 @@ const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
 const BLOCK = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2";
 const CHAT = "oc_test";
-const THREAD = `lark:${CHAT}:om_root`;
+const MSG_THREAD = `lark:${CHAT}:om_user_1`; // the message that triggered us
 
 function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
   return {
@@ -31,43 +31,31 @@ function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
 }
 
 interface Harness {
-  posted: { roots: CardSpec[]; cards: { threadId: string; spec: CardSpec }[]; texts: string[]; reactions: string[]; subscribed: string[] };
+  posted: { cards: { chatId: string; spec: CardSpec }[]; texts: string[]; reactions: string[] };
   sent: string[];
   keys: string[];
   emit: (msg: InboundMessage) => Promise<void>;
-  emitMention: (msg: InboundMessage) => Promise<void>;
 }
 
 function recordingTransport(h: Harness): Transport {
-  const handlers: { mention: InboundHandler; subscribed: InboundHandler } = {
-    mention: async () => undefined,
-    subscribed: async () => undefined,
-  };
-  h.emit = (msg) => handlers.subscribed(msg);
-  h.emitMention = (msg) => handlers.mention(msg);
+  let mention: InboundHandler = async () => undefined;
+  h.emit = (msg) => mention(msg);
   return {
     start: async () => undefined,
     stop: async () => undefined,
-    postRoot: async (chatId, spec) => {
-      h.posted.roots.push(spec);
-      return { rootMessageId: "om_root", threadId: `lark:${chatId}:om_root` };
-    },
-    postCard: async (threadId, spec) => void h.posted.cards.push({ threadId, spec }),
+    postCard: async (chatId, spec) => void h.posted.cards.push({ chatId, spec }),
     postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
     react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
-    resubscribe: async (threadId) => void h.posted.subscribed.push(threadId),
-    onMention: (fn) => void (handlers.mention = fn),
-    onSubscribedMessage: (fn) => void (handlers.subscribed = fn),
+    onMention: (fn) => void (mention = fn),
   };
 }
 
 async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Partial<typeof DEFAULT_CONFIG> = {}, bound = true) {
   const h: Harness = {
-    posted: { roots: [], cards: [], texts: [], reactions: [], subscribed: [] },
+    posted: { cards: [], texts: [], reactions: [] },
     sent: [],
     keys: [],
     emit: async () => undefined,
-    emitMention: async () => undefined,
   };
   const cli = fakeCli({
     send: async (_b: string, _s: string, text: string) => void h.sent.push(text),
@@ -93,9 +81,8 @@ const status = (state: ProgramState, at: string, reason = "report") => ({
 const sleep = (ms: number) => Bun.sleep(ms);
 
 const inbound = (text: string, over: Partial<InboundMessage> = {}): InboundMessage => ({
-  threadId: THREAD,
+  threadId: MSG_THREAD,
   chatId: CHAT,
-  rootId: "om_root",
   messageId: "om_user_1",
   text,
   isMention: true,
@@ -108,10 +95,9 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     const { h, bridge } = await setup();
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
-    expect(h.posted.roots).toHaveLength(1);
     expect(h.posted.cards).toHaveLength(1);
     const card = h.posted.cards[0]!;
-    expect(card.threadId).toBe(THREAD);
+    expect(card.chatId).toBe(CHAT);
     expect(card.spec.title).toBe("⛔ blocked · permission");
     expect(card.spec.subtitle).toBe("rlb-bridge-test · shell · dd86d2");
     expect(card.spec.paragraphs).toEqual(["**probe**：m-blocked"]);
@@ -165,7 +151,6 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     const { h, bridge } = await setup({}, {}, false);
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
-    expect(h.posted.roots).toHaveLength(0);
     expect(h.posted.cards).toHaveLength(0);
     await bridge.stop();
   });
@@ -175,8 +160,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
     await bridge.handle({ type: "closed", sessionId: SESSION, blockId: BLOCK });
-    expect(h.posted.texts).toEqual([`${THREAD} 终端已退出，绑定已解除`]);
-    expect(Threads.list(db)).toHaveLength(0);
+    expect(h.posted.cards.at(-1)!.spec.title).toContain("终端已退出，绑定已解除");
     expect(Bindings.byBlock(db, BLOCK)).toBeNull();
     await bridge.stop();
   });
@@ -185,10 +169,10 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
 describe("Bridge inbound", () => {
   test("@bot message anywhere in the group is injected with the Feishu prefix and acknowledged", async () => {
     const { h, bridge } = await setup();
-    await h.emit(inbound("@rex-mini   yes \n please", { rootId: "", threadId: `lark:${CHAT}:` }));
+    await h.emit(inbound("@rex-mini   yes \n please"));
     expect(h.sent).toEqual(["【飞书】 yes please"]);
     expect(h.keys).toEqual(["enter"]);
-    expect(h.posted.reactions).toEqual([`lark:${CHAT}: om_user_1 OK`]);
+    expect(h.posted.reactions).toEqual([`${MSG_THREAD} om_user_1 OK`]);
     await bridge.stop();
   });
 
@@ -215,7 +199,7 @@ describe("Bridge inbound", () => {
     });
     await h.emit(inbound("rm -rf /"));
     expect(h.sent).toEqual([]);
-    expect(h.posted.texts).toEqual([`${THREAD} 注入失败：agent 已退出，未注入`]);
+    expect(h.posted.texts).toEqual([`${MSG_THREAD} 注入失败：agent 已退出，未注入`]);
     await bridge.stop();
   });
 
@@ -223,7 +207,7 @@ describe("Bridge inbound", () => {
     const { h, bridge, db } = await setup({ inspectBlock: async () => null });
     await h.emit(inbound("hello"));
     expect(h.sent).toEqual([]);
-    expect(h.posted.texts).toEqual([`${THREAD} 注入失败：终端已退出`]);
+    expect(h.posted.texts).toEqual([`${MSG_THREAD} 注入失败：终端已退出`]);
     expect(Bindings.byBlock(db, BLOCK)).toBeNull();
     await bridge.stop();
   });
@@ -236,7 +220,7 @@ describe("bind id flow", () => {
     expect(req.code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
     expect(req.path).toBe(CWD); // no .git in the fixture path: the cwd itself
     expect(req.label).toBe("repo");
-    await h.emitMention(inbound(`@rex-mini bind ${req.code.toLowerCase()}`, { rootId: "", threadId: `lark:${CHAT}:` }));
+    await h.emit(inbound(`@rex-mini bind ${req.code.toLowerCase()}`));
     expect(Bindings.byChat(db, CHAT)?.block_id).toBe(BLOCK);
     expect(PendingBinds.get(db, req.code)).toBeNull();
     expect(h.posted.texts[0]).toContain("已绑定 repo（终端 dd86d2）→ 本群");
@@ -245,20 +229,20 @@ describe("bind id flow", () => {
 
   test("expired or unknown codes are rejected without binding", async () => {
     const { h, bridge, db } = await setup({}, {}, false);
-    await h.emitMention(inbound("@rex-mini bind NOPE00", { rootId: "", threadId: `lark:${CHAT}:` }));
+    await h.emit(inbound("@rex-mini bind NOPE00"));
     expect(Bindings.byChat(db, CHAT)).toBeNull();
     expect(h.posted.texts[0]).toContain("无效或已过期");
     const req = await bridge.createBindRequest(BLOCK, SESSION, -1);
-    await h.emitMention(inbound(`@rex-mini bind ${req.code}`));
+    await h.emit(inbound(`@rex-mini bind ${req.code}`));
     expect(Bindings.byChat(db, CHAT)).toBeNull();
     await bridge.stop();
   });
 
   test("unbind removes the binding; status lists it", async () => {
     const { h, bridge, db } = await setup();
-    await h.emitMention(inbound("@rex-mini status"));
+    await h.emit(inbound("@rex-mini status"));
     expect(h.posted.texts[0]).toContain("rlb-bridge-test");
-    await h.emitMention(inbound("@rex-mini unbind"));
+    await h.emit(inbound("@rex-mini unbind"));
     expect(Bindings.byChat(db, CHAT)).toBeNull();
     expect(h.posted.texts[1]).toContain("已解除");
     await bridge.stop();
@@ -266,11 +250,11 @@ describe("bind id flow", () => {
 });
 
 describe("agent -> Feishu (rex-lark reply / notify)", () => {
-  test("posts the agent's text as a card in the bound thread, creating the root post if needed", async () => {
+  test("posts the agent's text as a top-level card in the bound group", async () => {
     const { h, bridge } = await setup();
     const r = await bridge.sendFromAgent(BLOCK, "改好了，**请验收**", "reply");
-    expect(r).toEqual({ ok: true, threadId: THREAD });
-    expect(h.posted.roots).toHaveLength(1);
+    expect(r).toEqual({ ok: true, chatId: CHAT });
+    expect(h.posted.cards).toHaveLength(1);
     expect(h.posted.cards[0]!.spec.title).toBe("💬 回复");
     expect(h.posted.cards[0]!.spec.paragraphs).toEqual(["改好了，**请验收**"]);
     await bridge.stop();

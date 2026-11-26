@@ -202,9 +202,9 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ blockId, text, kind }),
     });
-    const body = (await res.json()) as { ok: boolean; threadId?: string; reason?: string };
+    const body = (await res.json()) as { ok: boolean; chatId?: string; reason?: string };
     if (body.ok) {
-      console.log(`已发到飞书线程 ${body.threadId}`);
+      console.log(`已发到飞书群 ${body.chatId}`);
       return 0;
     }
     console.error(`未发送：${body.reason}`);

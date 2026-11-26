@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Bindings, PendingBinds, Threads } from "../db.ts";
+import { Bindings, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 
 /** Human-readable snapshot shared by `rex-lark status` and the `@bot status` command. */
@@ -13,11 +13,6 @@ export function describeStatus(db: Database, extra: { rexBin?: string; credentia
   if (pending.length) {
     lines.push("待确认的 bind id：");
     for (const p of pending) lines.push(`  ${p.code} → ${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${Math.max(0, Math.round((p.expires_at - Date.now()) / 60000))} 分钟后过期）`);
-  }
-  const threads = Threads.list(db);
-  if (threads.length) {
-    lines.push("线程：");
-    for (const t of threads) lines.push(`  ${shortId(t.block_id)} · ${t.block_label || "shell"} · ${t.chat_id} · root ${t.root_message_id}`);
   }
   if (extra.rexBin) lines.push(`rex: ${extra.rexBin}`);
   lines.push(
