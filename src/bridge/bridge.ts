@@ -209,6 +209,7 @@ export class Bridge {
       time: formatTime(ev.updatedAt),
     });
     await transport.postCard(threadId(thread.chat_id, thread.root_message_id), spec);
+    log(`已发送 ${ev.state} → ${thread.chat_id}/${thread.root_message_id}（${shortId(ev.blockId)}，${ev.reason}）`);
     BlockState.upsert(db, {
       blockId: ev.blockId,
       sessionId: ev.sessionId,
