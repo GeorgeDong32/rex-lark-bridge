@@ -49,7 +49,7 @@ describe("markdown safety", () => {
     expect(fenceSafe("a```b````c")).toBe("aˋˋˋbˋˋˋˋc");
   });
   test("escapeLarkMarkdown escapes markup characters", () => {
-    expect(escapeLarkMarkdown("**bold** [x](y) <at id=all>")).toBe("\\*\\*bold\\*\\* \\[x\\](y) \\<at id=all\\>");
+    expect(escapeLarkMarkdown("**bold** [x](y) <at id=all> a_b & c")).toBe("&#42;&#42;bold&#42;&#42; &#91;x&#93;(y) &#60;at id=all&#62; a&#95;b &#38; c");
   });
   test("formatTime renders HH:mm in UTC+8", () => {
     expect(formatTime("2026-11-25T15:14:51.011125+00:00")).toBe("23:14");

@@ -6,6 +6,7 @@ import type { CardSpec } from "../src/bridge/cards.ts";
 import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/transport.ts";
 import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { ProgramState } from "../src/types.ts";
+import { formatTime } from "../src/bridge/capture-clean.ts";
 
 const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
@@ -104,7 +105,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     const card = h.posted.cards[0]!;
     expect(card.chatId).toBe(CHAT);
     expect(card.spec.title).toBe("⛔ blocked · permission");
-    expect(card.spec.subtitle).toBe("rlb-bridge-test · shell · dd86d2");
+    expect(card.spec.footer).toBe(`> GeorgedeMac-mini · ${formatTime("2026-11-25T10:00:00.000000+08:00")} · rlb-bridge-test · shell · dd86d2`);
     expect(card.spec.paragraphs).toEqual(["**probe**：m-blocked"]);
     expect(card.spec.code).not.toContain("╭────╮");
     expect(card.spec.code).toContain("> approve?");
@@ -276,7 +277,7 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     const r = await bridge.sendFromAgent(BLOCK, "改好了，**请验收**", "reply");
     expect(r).toEqual({ ok: true, chatId: CHAT });
     expect(h.posted.cards).toHaveLength(1);
-    expect(h.posted.cards[0]!.spec.title).toBe("💬 回复");
+    expect(h.posted.cards[0]!.spec.title).toBeUndefined();
     expect(h.posted.cards[0]!.spec.paragraphs).toEqual(["改好了，**请验收**"]);
     expect(h.posted.cards[0]!.replyTo).toBeUndefined(); // nothing to answer yet: top-level
     await bridge.stop();
@@ -290,6 +291,7 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     expect(h.posted.cards.at(-1)!.replyTo).toBe("om_user_1");
     await bridge.sendFromAgent(BLOCK, "顺便说一句", "notify");
     expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined();
+    expect(h.posted.cards.at(-1)!.spec.title).toBe("📢 通知");
     await bridge.stop();
   });
 

@@ -90,7 +90,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 6. `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
 7. `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"（`notifyBlockClosed`），删状态行和绑定。
 
-卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；副标题 `{工作区} · {终端 label} · {短 id}`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；尾注 `{hostLabel} · HH:mm`。
+卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；末尾一行 `> {hostLabel} · HH:mm · {工作区} · {终端 label} · {短 id}` 引用块放元信息。`rex-lark reply` 的卡片没有标题、正文就是 agent 的话（`notify` 带 `📢 通知` 标题），元信息同样放末尾引用块。
 
 ### 5.2 绑定流程（bind id）
 1. 用户在目标终端里（通常是对 agent 说"绑一下"）运行 `rex-lark bind`：读 `$REX_BLOCK`，`block call process` 取 cwd → `workspaceRoot`（git 根，无 `.git` 取 cwd）作 `path`、目录名作 `label`，生成 6 位码（去掉 0/O/1/I）写 `pending_binds`，10 分钟过期。CLI 打印：`bind id: K7Q2XF` 和"在飞书群里发送：@机器人 bind K7Q2XF"。
@@ -197,7 +197,7 @@ CREATE TABLE block_state (
 - 只有被绑定终端会出卡、只会注入被绑定终端；绑定以群为主键，一群永远只有一个目标。
 - 注入只认 `@bot`；先判命令；存活 + 归属校验；单行化；`【rex-lark 飞书投递】` 前缀；按终端串行；没有任何按钮。
 - Chat SDK `concurrency` 设为 `"concurrent"`：默认 `"drop"` 会在上一条还在处理时把下一条回复直接丢掉。
-- 卡片里桥接器自己拼的文本经 `escapeLarkMarkdown`；agent `reply` 的文本原样透传。
+- 卡片里桥接器自己拼的文本经 `escapeLarkMarkdown`（HTML 实体 `&#95;` 形式——飞书卡片 Markdown 认实体、不认反斜杠转义）；agent `reply` 的文本原样透传；代码块内不转义。
 - 密钥不写文件、不打日志；Unix socket 在用户目录下，仅本用户可连。
 
 ---

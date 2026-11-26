@@ -66,11 +66,14 @@ export function fenceSafe(code: string): string {
   return code.replace(/`{3,}/g, (m) => "ˋ".repeat(m.length));
 }
 
-const MARKDOWN_SPECIALS = /([\\`*_~[\]<>])/g;
+const MARKDOWN_SPECIALS = /[&<>*~`[\]\\_]/g;
 
-/** For prose we render ourselves (titles, notes), not for fenced code. */
+/**
+ * For prose we render ourselves (labels, messages), not for fenced code. Lark card markdown
+ * understands HTML entities (`&#95;`) but not backslash escapes, so `\_` would show literally.
+ */
 export function escapeLarkMarkdown(s: string): string {
-  return s.replace(MARKDOWN_SPECIALS, "\\$1");
+  return s.replace(MARKDOWN_SPECIALS, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 export function stateEmoji(state: ProgramState): string {

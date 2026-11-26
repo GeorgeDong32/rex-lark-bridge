@@ -3,11 +3,17 @@ import { escapeLarkMarkdown, fenceSafe, stateEmoji } from "./capture-clean.ts";
 
 /** Transport-neutral card description; `cards.tsx` and the dry-run console both render this. */
 export interface CardSpec {
-  title: string;
-  subtitle?: string;
+  /** Optional; the body leads when there is nothing to say in a header. */
+  title?: string;
   paragraphs: string[];
   code?: string;
-  note?: string;
+  /** Provenance (host, time, workspace, terminal) rendered last as a quote so it stays out of the way. */
+  footer?: string;
+}
+
+/** `> …` blockquote: supported by card JSON 2.0 markdown, drawn muted. */
+export function footerQuote(parts: string[]): string {
+  return `> ${parts.map(escapeLarkMarkdown).join(" · ")}`;
 }
 
 export interface StatusCardInput {
@@ -35,10 +41,9 @@ export function statusCard(i: StatusCardInput): CardSpec {
   const tail = i.tail.length ? fenceSafe(i.tail.join("\n")) : "(屏幕为空)";
   return {
     title: `${stateEmoji(i.state)} ${i.state}${kind}`,
-    subtitle: `${escapeLarkMarkdown(i.workspace)} · ${escapeLarkMarkdown(i.blockLabel || "shell")} · ${i.blockId}`,
     paragraphs,
     code: tail,
-    note: `${escapeLarkMarkdown(i.hostLabel)} · ${i.time}`,
+    footer: footerQuote([i.hostLabel, i.time, i.workspace, i.blockLabel || "shell", i.blockId]),
   };
 }
 
@@ -54,16 +59,16 @@ export function noticeCard(i: NoticeInput): CardSpec {
   return {
     title: `${i.emoji} ${escapeLarkMarkdown(i.title)}`,
     paragraphs: [escapeLarkMarkdown(i.detail)],
-    note: escapeLarkMarkdown(i.hostLabel),
+    footer: footerQuote([i.hostLabel]),
   };
 }
 
 /** Plain-text projection for the dry-run console and for card `fallbackText`. */
 export function specToText(spec: CardSpec): string {
-  const out = [`${spec.title}${spec.subtitle ? `  —  ${spec.subtitle}` : ""}`];
+  const out = spec.title ? [spec.title] : [];
   out.push(...spec.paragraphs);
   if (spec.code !== undefined) out.push("```", spec.code, "```");
-  if (spec.note) out.push(spec.note);
+  if (spec.footer) out.push(spec.footer);
   return out.join("\n");
 }
 
@@ -77,13 +82,14 @@ export interface AgentMessageInput {
   time: string;
 }
 
-/** Agent-authored text (`rex-lark reply` / `notify`): passed through as Lark markdown, not escaped. */
+/**
+ * Agent-authored text (`rex-lark reply` / `notify`): the text leads, passed through as Lark markdown;
+ * `notify` keeps a one-word header so a proactive message is distinguishable from an answer.
+ */
 export function agentMessageCard(i: AgentMessageInput): CardSpec {
-  const emoji = i.kind === "reply" ? "💬" : "📢";
   return {
-    title: `${emoji} ${i.kind === "reply" ? "回复" : "通知"}`,
-    subtitle: `${escapeLarkMarkdown(i.workspace)} · ${escapeLarkMarkdown(i.blockLabel || "agent")} · ${i.blockId}`,
+    title: i.kind === "notify" ? "📢 通知" : undefined,
     paragraphs: [i.text.trim() || "(空)"],
-    note: `${escapeLarkMarkdown(i.hostLabel)} · ${i.time}`,
+    footer: footerQuote([i.hostLabel, i.time, i.workspace, i.blockLabel || "agent", i.blockId]),
   };
 }
