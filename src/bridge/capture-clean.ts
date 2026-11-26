@@ -100,3 +100,25 @@ export function formatTime(iso: string, tz = "Asia/Shanghai"): string {
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: tz });
 }
+
+const PROMPT_LINE = /^\s*(?:[>❯❭❮›]|│|╭|╰|\$)\s?/;
+const BOX_BORDER_LINE = /^\s*[│╭╰]/;
+
+/**
+ * Is the draft still sitting in the input box? Only the box around the last prompt line counts:
+ * TUIs such as Antigravity echo a submitted message into the transcript as `> text`, which looks
+ * exactly like a prompt and sits within the last lines of the screen.
+ */
+export function draftPending(screen: string, draft: string): boolean {
+  if (!draft) return false;
+  const lines = stripAnsi(screen).split("\n");
+  while (lines.length && !lines.at(-1)!.trim()) lines.pop();
+  let i = lines.length - 1;
+  while (i >= 0 && !PROMPT_LINE.test(lines[i]!)) i--;
+  if (i < 0) return lines.slice(-6).join("\n").includes(draft);
+  let start = i;
+  while (start > 0 && BOX_BORDER_LINE.test(lines[start - 1]!)) start--;
+  let end = i;
+  while (end + 1 < lines.length && BOX_BORDER_LINE.test(lines[end + 1]!)) end++;
+  return lines.slice(start, end + 1).join("\n").includes(draft);
+}

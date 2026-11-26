@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cleanCapture, escapeLarkMarkdown, fenceSafe, formatTime, isBorderLine, stripAnsi, truncateTail } from "../src/bridge/capture-clean.ts";
+import { cleanCapture, draftPending, escapeLarkMarkdown, fenceSafe, formatTime, isBorderLine, stripAnsi, truncateTail } from "../src/bridge/capture-clean.ts";
 
 describe("capture cleaning", () => {
   test("strips ANSI escape sequences", () => {
@@ -53,5 +53,37 @@ describe("markdown safety", () => {
   });
   test("formatTime renders HH:mm in UTC+8", () => {
     expect(formatTime("2026-11-25T15:14:51.011125+00:00")).toBe("23:14");
+  });
+});
+
+describe("draftPending", () => {
+  const agySubmitted = [
+    "──────────────────────────────",
+    "> 【rex-lark 飞书投递】 我准备休息了，你审计完之后推进优化吧。",
+    "  优化完之后再审一轮（请用 rex-lark reply 回复）",
+    "○ Thought for 1m 38s (Active assignments across all workers…)",
+    "● Ran 7 commands (+6 · rex-flow wait …)",
+    "──────────────────────────────",
+    ">",
+    "──────────────────────────────",
+    "  ● [00:12:40] rex-flow wait asgn_0000c58ff53f running",
+    "SFC_AMASGO | devin/workbench | Gemini 4 Neon",
+  ].join("\n");
+  // Same screen with the message typed into the input box instead of submitted.
+  const agyStuck = agySubmitted.replace("\n>\n────", "\n> 【rex-lark 飞书投递】 我准备休息了，你审计完之后推进优化吧。\n────");
+  const piSubmitted = ["❯", "────────────", "✽ Processing… (1m 26s)", "────────────", "❯", "────────────", "rex-lark-bridge | main"].join("\n");
+  const piStuck = ["❯", "────────────", "❯ 【rex-lark 飞书投递】 run the tests", "────────────", "rex-lark-bridge | main"].join("\n");
+
+  test("a message echoed into the transcript (Antigravity steering) is not a pending draft", () => {
+    expect(draftPending(agySubmitted, "【rex-lark 飞书投递】 我准备休息了")).toBe(false);
+  });
+  test("a draft still in the input box is pending, whatever the prompt style", () => {
+    expect(draftPending(agyStuck, "【rex-lark 飞书投递】 我准备休息了")).toBe(true);
+    expect(draftPending(piStuck, "【rex-lark 飞书投递】 run the t")).toBe(true);
+    expect(draftPending(piSubmitted, "【rex-lark 飞书投递】 run the t")).toBe(false);
+  });
+  test("without any prompt line it falls back to the last lines", () => {
+    expect(draftPending("plain terminal\nhello stuck", "hello stuck")).toBe(true);
+    expect(draftPending("plain terminal\nhello sent", "hello stuck")).toBe(false);
   });
 });

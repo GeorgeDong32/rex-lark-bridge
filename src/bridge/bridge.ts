@@ -4,7 +4,7 @@ import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
 import { Bindings, BlockState, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
-import { cleanCapture, formatTime, rootRecord, stripAnsi, truncateTail } from "./capture-clean.ts";
+import { cleanCapture, draftPending, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
@@ -371,7 +371,7 @@ export class Bridge {
         const verdict = await this.submitted(blockId, sessionId, stateBefore, safe);
         if (verdict === "yes") return { ok: true };
         if (verdict === "gone") return { ok: false, reason: "终端已退出" };
-        if (attempt >= 2) return { ok: false, reason: "按了两次回车，文字仍停在输入框（agent 可能未接收），请到终端看一眼" };
+        if (attempt >= 2) return { ok: false, reason: "按了两次回车，输入框里仍有文字（可能未提交），请到终端看一眼" };
         this.deps.log(`[${shortId(blockId)}] 回车后输入框仍有文字，再补一次回车`);
         await Bun.sleep(config.submitDelayMs);
       }
@@ -385,14 +385,14 @@ export class Bridge {
   private async submitted(blockId: string, sessionId: string, stateBefore: string | undefined, text: string): Promise<"yes" | "no" | "gone"> {
     const { cli, config } = this.deps;
     const deadline = Date.now() + config.submitVerifyMs;
-    const draft = text.slice(0, 40);
+    // Short enough to stay on the prompt line even with double-width characters.
+    const draft = text.slice(0, 20);
     for (;;) {
       const screen = await cli.capture(blockId, sessionId).catch(() => null);
       if (screen === null) return "gone";
       const status = await cli.programStatus(blockId, sessionId).catch(() => null);
       const state = status ? rootRecord(status.records)?.state : undefined;
-      const tail = stripAnsi(screen).trimEnd().split("\n").slice(-6).join("\n");
-      if ((state && state !== stateBefore) || !draft || !tail.includes(draft)) return "yes";
+      if ((state && state !== stateBefore) || !draftPending(screen, draft)) return "yes";
       const remaining = deadline - Date.now();
       if (remaining <= 0) return "no";
       await Bun.sleep(Math.min(400, remaining));
