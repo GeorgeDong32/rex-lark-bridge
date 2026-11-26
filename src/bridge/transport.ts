@@ -23,7 +23,9 @@ export interface Transport {
   postCard(chatId: string, spec: CardSpec, replyTo?: string): Promise<void>;
   /** Short reply nested under the message that triggered it (command confirmations, failures). */
   postText(threadId: string, text: string): Promise<void>;
+  /** Acknowledgement on the message that was injected; taken off again once the agent has answered. */
   react(threadId: string, messageId: string, emoji: string): Promise<void>;
+  removeReact(threadId: string, messageId: string, emoji: string): Promise<void>;
   /** Every message in a group the bot is in (the channel is configured not to require @mentions). */
   onMessage(handler: InboundHandler): void;
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */

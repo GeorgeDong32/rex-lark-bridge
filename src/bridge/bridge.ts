@@ -34,7 +34,7 @@ const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id�
 export class Bridge {
   private queue: NotifyQueue;
   private chains = new Map<string, Promise<void>>();
-  private lastInbound = new Map<string, { messageId: string; at: number }>();
+  private lastInbound = new Map<string, { messageId: string; threadId: string; at: number }>();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
@@ -215,6 +215,12 @@ export class Bridge {
       replyTo,
     );
     this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
+    if (replyTo && target) {
+      // The ✅ meant "delivered to the terminal"; once answered, the quote is the acknowledgement.
+      await this.deps.transport.removeReact(target.threadId, replyTo, "OK").catch((err: unknown) => {
+        this.deps.log(`撤掉 ✅ 失败（可能已撤过）: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
     return { ok: true, chatId: binding.chat_id };
   }
 
@@ -231,7 +237,7 @@ export class Bridge {
       const refs = msg.resources ?? [];
       const text = normalizeInboundText(stripResourcePlaceholders(msg.text));
       if (!text && !refs.length) return;
-      this.lastInbound.set(msg.chatId, { messageId: msg.messageId, at: Date.now() });
+      this.lastInbound.set(msg.chatId, { messageId: msg.messageId, threadId: msg.threadId, at: Date.now() });
       // Images and files are fetched to local paths so the agent can open them with its read tool.
       const files = refs.length ? ((await this.deps.transport.fetchResources?.(msg.messageId, refs).catch((err: unknown) => {
         log(`附件下载失败: ${err instanceof Error ? err.message : String(err)}`);

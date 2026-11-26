@@ -107,7 +107,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【rex-lark 飞书投递】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【rex-lark 飞书投递·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
 6. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
 7. 按终端串行，配方同 rex-flow 的 flow-send：`rex send <text>`（只是把字打进输入框）→ 等 `submitDelayMs`（1.2s）→ `send-key enter` → 等 `submitVerifyMs` 内出现提交证据（7501 根状态变化，或截屏末 6 行不再有草稿）→ 没有就再补一次 enter，仍没有则回"按了两次回车，文字仍停在输入框"。
-8. 成功 → `adapter.addReaction(threadId, messageId, "OK")`。
+8. 成功 → `adapter.addReaction(threadId, messageId, "OK")`，只表示"已送进终端"；agent `rex-lark reply` 引用回复该消息后撤掉（`removeReaction`）。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）
 CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → `💬 回复` 卡片**引用回复**该群最近 30 分钟内那条 @ 消息（`replyTo`），没有则顶层；`📢 通知` 始终顶层。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。

@@ -16,6 +16,9 @@ export function createConsoleTransport(print: (s: string) => void = console.log)
     async react(threadId, messageId, emoji) {
       print(`[dry-run] REACT ${emoji} on ${messageId} (${threadId})`);
     },
+    async removeReact(threadId, messageId, emoji) {
+      print(`[dry-run] UNREACT ${emoji} on ${messageId} (${threadId})`);
+    },
     onMessage(_handler: InboundHandler) {},
   };
 }

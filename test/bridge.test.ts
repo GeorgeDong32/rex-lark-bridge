@@ -32,7 +32,7 @@ function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
 }
 
 interface Harness {
-  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[] };
+  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[]; unreacts: string[] };
   sent: string[];
   keys: string[];
   fetched: { messageId: string; keys: string[] }[];
@@ -48,6 +48,7 @@ function recordingTransport(h: Harness): Transport {
     postCard: async (chatId, spec, replyTo) => void h.posted.cards.push({ chatId, spec, replyTo }),
     postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
     react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
+    removeReact: async (threadId, messageId, emoji) => void h.posted.unreacts.push(`${threadId} ${messageId} ${emoji}`),
     onMessage: (fn) => void (mention = fn),
     fetchResources: async (messageId, refs) => {
       h.fetched.push({ messageId, keys: refs.map((r) => r.fileKey) });
@@ -58,7 +59,7 @@ function recordingTransport(h: Harness): Transport {
 
 async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Partial<typeof DEFAULT_CONFIG> = {}, bound = true) {
   const h: Harness = {
-    posted: { cards: [], texts: [], reactions: [] },
+    posted: { cards: [], texts: [], reactions: [], unreacts: [] },
     sent: [],
     keys: [],
     fetched: [],
@@ -313,9 +314,11 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】 进展如何？（/);
     await bridge.sendFromAgent(BLOCK, "快好了", "reply");
     expect(h.posted.cards.at(-1)!.replyTo).toBe("om_user_1");
+    expect(h.posted.unreacts).toEqual([`${MSG_THREAD} om_user_1 OK`]); // answered: the ✅ comes off
     await bridge.sendFromAgent(BLOCK, "顺便说一句", "notify");
     expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined();
     expect(h.posted.cards.at(-1)!.spec.title).toBe("📢 通知");
+    expect(h.posted.unreacts).toHaveLength(1); // notify touches nothing
     await bridge.stop();
   });
 

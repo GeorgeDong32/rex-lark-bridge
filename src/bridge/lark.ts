@@ -93,6 +93,9 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     async react(tid, messageId, emoji) {
       await adapter.addReaction(tid, messageId, emoji);
     },
+    async removeReact(tid, messageId, emoji) {
+      await adapter.removeReaction(tid, messageId, emoji);
+    },
     onMessage(handler) {
       onMessage = handler;
     },
