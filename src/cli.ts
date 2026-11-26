@@ -278,7 +278,7 @@ async function cmdLaunchd(sub: string): Promise<number> {
   }
   const creds = readCredentials();
   if (!creds) {
-    console.error("当前 shell 里没有 LARK_APP_ID / LARK_APP_SECRET，无法写 env.sh");
+    console.error("当前 shell 里没有 LARK_APP_ID / LARK_APP_SECRET，无法写 env.sh。\n它们在 ~/.zshrc 里（只对交互式 zsh 生效）：在终端 tab 里先 `source ~/.zshrc` 或新开一个 tab，再运行。");
     return 1;
   }
   const bin = Bun.which("rex-lark");
