@@ -17,7 +17,7 @@
 ### MVP 验收标准
 - **A1** `bun test` 与 `tsc --noEmit` 全绿。
 - **A2** dry-run：被绑定终端的探针报 `state=blocked:kind=question` → stdout 出一张完整卡片（标题 / 副标题 / 截屏尾部）；`done` 默认不出卡；防抖窗内 blocked → working 不出卡；窗格关闭出"终端已退出"并解绑。
-- **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里出一张顶层 `⛔ blocked` 卡片；群里 `@bot 回文字` → 落入该终端并贴 ✅；`rex-lark reply` → 群里出 `💬 回复` 卡；未绑定终端报状态 → 无任何消息。
+- **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里出一张顶层 `⛔ blocked` 卡片；群里发一句文字（不 @）→ 落入该终端并贴 ✅；`rex-lark reply` → 群里出 `💬 回复` 卡；未绑定终端报状态 → 无任何消息。
 - **A4** bridge 重启后：群里发文字仍能注入；重启期间新进入 blocked 的终端会补推一张卡（对账）。
 
 ---
