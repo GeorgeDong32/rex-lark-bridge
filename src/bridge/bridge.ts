@@ -25,12 +25,15 @@ export interface BridgeDeps {
 export type InjectResult = { ok: true } | { ok: false; reason: string };
 
 export const BIND_TTL_MS = 10 * 60 * 1000;
+/** `rex-lark reply` nests under the last @bot message of the group if it is this recent; otherwise top-level. */
+export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 
 const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `@机器人 bind <id>`；`unbind` 解除本群绑定；`status` 查看绑定";
 
 export class Bridge {
   private queue: NotifyQueue;
   private chains = new Map<string, Promise<void>>();
+  private lastInbound = new Map<string, { messageId: string; at: number }>();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
@@ -187,6 +190,8 @@ export class Bridge {
     const binding = Bindings.byBlock(db, blockId);
     if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 @机器人 bind <id>" };
     if (!text.trim()) return { ok: false, reason: "文本为空" };
+    const target = kind === "reply" ? this.lastInbound.get(binding.chat_id) : undefined;
+    const replyTo = target && Date.now() - target.at < REPLY_TARGET_TTL_MS ? target.messageId : undefined;
     await transport.postCard(
       binding.chat_id,
       agentMessageCard({
@@ -198,8 +203,9 @@ export class Bridge {
         hostLabel: config.hostLabel,
         time: formatTime(new Date().toISOString()),
       }),
+      replyTo,
     );
-    this.deps.log(`agent ${kind} → ${binding.chat_id}（${shortId(blockId)}）`);
+    this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
     return { ok: true, chatId: binding.chat_id };
   }
 
@@ -217,10 +223,8 @@ export class Bridge {
       if (!binding) return;
       const text = normalizeInboundText(msg.text);
       if (!text) return;
-      // The prefix tells the agent the human is on a phone and cannot see the terminal.
-      const p = this.deps.config.inboundPrefix;
-      const tagged = msg.authorName ? `${p.slice(0, -1)}·${msg.authorName}${p.slice(-1)} ${text}` : `${p} ${text}`;
-      const result = await this.injectText(binding.block_id, binding.session_id, tagged);
+      this.lastInbound.set(msg.chatId, { messageId: msg.messageId, at: Date.now() });
+      const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, text));
       if (result.ok) {
         await this.deps.transport.react(msg.threadId, msg.messageId, "OK");
       } else {
@@ -230,6 +234,13 @@ export class Bridge {
     } catch (err) {
       log(`处理入站消息失败: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /** One line: the prefix says who/where it came from, the template tells the agent how to answer. */
+  private renderInbound(authorName: string | undefined, text: string): string {
+    const p = this.deps.config.inboundPrefix;
+    const prefix = authorName ? `${p.slice(0, -1)}·${authorName}${p.slice(-1)}` : p;
+    return this.deps.config.inboundTemplate.replace("{prefix}", () => prefix).replace("{text}", () => text);
   }
 
   private async runCommand(name: CommandName, arg: string, msg: InboundMessage): Promise<void> {

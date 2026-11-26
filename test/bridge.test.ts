@@ -31,7 +31,7 @@ function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
 }
 
 interface Harness {
-  posted: { cards: { chatId: string; spec: CardSpec }[]; texts: string[]; reactions: string[] };
+  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[] };
   sent: string[];
   keys: string[];
   emit: (msg: InboundMessage) => Promise<void>;
@@ -43,7 +43,7 @@ function recordingTransport(h: Harness): Transport {
   return {
     start: async () => undefined,
     stop: async () => undefined,
-    postCard: async (chatId, spec) => void h.posted.cards.push({ chatId, spec }),
+    postCard: async (chatId, spec, replyTo) => void h.posted.cards.push({ chatId, spec, replyTo }),
     postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
     react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
     onMention: (fn) => void (mention = fn),
@@ -170,7 +170,7 @@ describe("Bridge inbound", () => {
   test("@bot message anywhere in the group is injected with the Feishu prefix and acknowledged", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini   yes \n please"));
-    expect(h.sent).toEqual(["【飞书】 yes please"]);
+    expect(h.sent).toEqual(["【飞书】 yes please（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）"]);
     expect(h.keys).toEqual(["enter"]);
     expect(h.posted.reactions).toEqual([`${MSG_THREAD} om_user_1 OK`]);
     await bridge.stop();
@@ -179,7 +179,7 @@ describe("Bridge inbound", () => {
   test("the author name is part of the prefix", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini status?", { authorName: "George" }));
-    expect(h.sent).toEqual(["【飞书·George】 status?"]);
+    expect(h.sent).toEqual(["【飞书·George】 status?（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）"]);
     await bridge.stop();
   });
 
@@ -257,6 +257,18 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     expect(h.posted.cards).toHaveLength(1);
     expect(h.posted.cards[0]!.spec.title).toBe("💬 回复");
     expect(h.posted.cards[0]!.spec.paragraphs).toEqual(["改好了，**请验收**"]);
+    expect(h.posted.cards[0]!.replyTo).toBeUndefined(); // nothing to answer yet: top-level
+    await bridge.stop();
+  });
+
+  test("a reply after an inbound @bot message nests under that message; notify stays top-level", async () => {
+    const { h, bridge } = await setup();
+    await h.emit(inbound("@rex-mini 进展如何？"));
+    expect(h.sent[0]).toMatch(/^【飞书】 进展如何？（/);
+    await bridge.sendFromAgent(BLOCK, "快好了", "reply");
+    expect(h.posted.cards.at(-1)!.replyTo).toBe("om_user_1");
+    await bridge.sendFromAgent(BLOCK, "顺便说一句", "notify");
+    expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined();
     await bridge.stop();
   });
 

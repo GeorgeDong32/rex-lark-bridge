@@ -100,13 +100,13 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 1. 去掉 @ 后第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入。
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
 3. 文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
-4. **来源前缀**：注入的内容是 `{inboundPrefix} {文本}`（默认 `【飞书】 …`，知道发送者时 `【飞书·名字】 …`），agent 据此知道对方在手机上、看不到终端输出，回答要走 `rex-lark reply`（约定写在 `skill/SKILL.md`）。
+4. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【飞书】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【飞书·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
 5. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
 6. 按终端串行：`rex send -b <id> -s <session> <text>` → `rex send-key … enter`。
 7. 成功 → `adapter.addReaction(threadId, messageId, "OK")`。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）
-CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → 以 `💬 回复` / `📢 通知` 卡片顶层发到该群。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
+CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → `💬 回复` 卡片**引用回复**该群最近 30 分钟内那条 @ 消息（`replyTo`），没有则顶层；`📢 通知` 始终顶层。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
 
 ### 5.5 启动与恢复
 1. 读 config、打开 db、校验凭据存在（dry-run 跳过）。
@@ -157,6 +157,7 @@ CREATE TABLE block_state (
   "notifyStates": ["blocked"],
   "notifyBlockClosed": true,
   "inboundPrefix": "【飞书】",
+  "inboundTemplate": "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
   "rexBin": null,
   "debounceMs": 800,
   "tailLines": 30,
@@ -198,7 +199,7 @@ CREATE TABLE block_state (
 
 ## 9. 测试
 
-- `bun test`：`rex-events`（真实事件样本解包）、`capture-clean`、`commands`（threadId、命令解析、bind 码、入站规范化）、`notify-queue`（替换 / 取消 / removed / drop）、`bridge`（绑定过滤、防抖、对账去重、关闭解绑、入站前缀与归属校验、bind id 兑换与过期、`sendFromAgent`）、`local-server`。
+- `bun test`：`rex-events`（真实事件样本解包）、`capture-clean`、`commands`（threadId、命令解析、bind 码、入站规范化）、`notify-queue`（替换 / 取消 / removed / drop）、`bridge`（绑定过滤、防抖、对账去重、关闭解绑、入站模板与归属校验、bind id 兑换与过期、`sendFromAgent`）、`local-server`。
 - `tsc --noEmit`。
 - 真机 dry-run（A2）：`rex-lark bindings add --block <探针> --chat dry-run` 后 `start --dry-run`，探针 `printf '\033]7501;state=blocked:kind=question:app=probe:msg=<base64>\007'`。
 - 注入：探针窗格跑 `cat`，`rex-lark send --block <id> "hello"` 后 `capture` 能看到 hello。

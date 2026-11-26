@@ -64,9 +64,9 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     stop: async () => {
       await chat.shutdown();
     },
-    async postCard(chatId, spec) {
-      // Empty root id: the adapter posts a top-level message.
-      await chat.thread(threadId(chatId, "")).post(renderCard(spec));
+    async postCard(chatId, spec, replyTo) {
+      // Empty root id: a top-level message. A message id: the adapter sets replyTo, nesting under it.
+      await chat.thread(threadId(chatId, replyTo ?? "")).post(renderCard(spec));
     },
     async postText(tid, text) {
       await chat.thread(tid).post(text);

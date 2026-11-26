@@ -7,8 +7,8 @@ export function createConsoleTransport(print: (s: string) => void = console.log)
   return {
     start: async () => print("[dry-run] bridge 启动（不连飞书）"),
     stop: async () => print("[dry-run] bridge 停止"),
-    async postCard(chatId, spec) {
-      card(`CARD → chat ${chatId}`, spec);
+    async postCard(chatId, spec, replyTo) {
+      card(`CARD → chat ${chatId}${replyTo ? ` (reply to ${replyTo})` : ""}`, spec);
     },
     async postText(threadId, text) {
       print(`[dry-run] TEXT → thread ${threadId}: ${text}`);

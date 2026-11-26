@@ -17,8 +17,8 @@ export type InboundHandler = (msg: InboundMessage) => Promise<void>;
 export interface Transport {
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** Top-level message in the group (cards are a flat stream; no threads). */
-  postCard(chatId: string, spec: CardSpec): Promise<void>;
+  /** Card in the group: top-level, or nested under `replyTo` (a message id) when answering a specific message. */
+  postCard(chatId: string, spec: CardSpec, replyTo?: string): Promise<void>;
   /** Short reply nested under the message that triggered it (command confirmations, failures). */
   postText(threadId: string, text: string): Promise<void>;
   react(threadId: string, messageId: string, emoji: string): Promise<void>;

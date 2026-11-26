@@ -8,8 +8,10 @@ export interface Config {
   domain: "feishu" | "lark";
   notifyStates: ProgramState[];
   notifyBlockClosed: boolean;
-  /** Prepended to text injected into the terminal so the agent knows it came from Feishu. */
+  /** Base prefix for injected text; `{prefix}` in `inboundTemplate` becomes `【飞书】` or `【飞书·name】`. */
   inboundPrefix: string;
+  /** One line injected into the terminal. `{prefix}`, `{text}`; must stay single-line or the TUI submits it in pieces. */
+  inboundTemplate: string;
   rexBin: string | null;
   debounceMs: number;
   tailLines: number;
@@ -27,6 +29,7 @@ export const DEFAULT_CONFIG: Config = {
   notifyStates: ["blocked"],
   notifyBlockClosed: true,
   inboundPrefix: "【飞书】",
+  inboundTemplate: "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
   rexBin: null,
   debounceMs: 800,
   tailLines: 30,
@@ -61,6 +64,7 @@ export function loadConfig(): Config {
     notifyStates: states,
     notifyBlockClosed: typeof raw.notifyBlockClosed === "boolean" ? raw.notifyBlockClosed : DEFAULT_CONFIG.notifyBlockClosed,
     inboundPrefix: typeof raw.inboundPrefix === "string" ? raw.inboundPrefix : DEFAULT_CONFIG.inboundPrefix,
+    inboundTemplate: typeof raw.inboundTemplate === "string" && raw.inboundTemplate.includes("{text}") ? raw.inboundTemplate : DEFAULT_CONFIG.inboundTemplate,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),
