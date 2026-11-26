@@ -28,9 +28,8 @@ export const ALL_STATES: ProgramState[] = ["blocked", "error", "done"];
 export const DEFAULT_CONFIG: Config = {
   hostLabel: hostname().replace(/\.local$/, ""),
   domain: "feishu",
-  // Only states that need the human: an agent finishes a turn many times an hour, a question or a
-  // permission prompt does not wait.
-  notifyStates: ["blocked"],
+  // blocked needs the human; done is a one-line "turn finished" so a phone user knows to look.
+  notifyStates: ["blocked", "done"],
   notifyBlockClosed: true,
   inboundPrefix: "【rex-lark 飞书投递】",
   inboundTemplate: "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",

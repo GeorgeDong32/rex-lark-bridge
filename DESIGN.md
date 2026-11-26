@@ -8,7 +8,7 @@
 
 ### 目标（按优先级）
 1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
-2. **状态通知**：被绑定终端进入 `blocked`（默认；`error` / `done` 可配）时，群里收到一张顶层卡片：标题（状态 + 类型）、副标题（工作区 / 终端）、`record.msg`、截屏尾部。
+2. **状态通知**：被绑定终端进入 `blocked` 时群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）；`error` 可配。
 3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 ✅。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
@@ -84,7 +84,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 ### 5.1 出站：状态卡片（Rex → 飞书）
 1. 只看**被绑定终端**：事件里的 `block_id` 查不到 `bindings` 行就直接忽略。
 2. 事件来源两条，汇入同一条流水线：(a) `rex-watcher` 实时流里的 `program_status_changed`（只认 `payload.id === ""` 的根记录，忽略 pi-subagents 的子记录）与 `block_closed`；(b) **对账**：启动时和每次重连后，对每个绑定 `rex block call … program_status`，把根记录合成一条 `reason: "resync"` 事件。`rex events` 不回放历史，没有对账就会漏掉 bridge 不在线期间发生的 blocked。
-3. `notifyStates`（默认只有 `blocked`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
+3. `notifyStates`（默认 `blocked` + `done`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
 4. 去重：`updated_at` 不晚于该终端最近一次已通知的 `updated_at` → 跳过（对账与实时流重叠时靠它）。
 5. 每个终端一个 **800ms 防抖**：新的可通知状态替换待发项；`program_status_removed`（`ids` 含 `""`）只取消待发的 `blocked`（`done` / `error` 按协议在进程退出后存活，照发），并置 `last_state = null`。
 6. `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
@@ -158,7 +158,7 @@ CREATE TABLE block_state (
 {
   "hostLabel": "mac-mini",
   "domain": "feishu",
-  "notifyStates": ["blocked"],
+  "notifyStates": ["blocked", "done"],
   "notifyBlockClosed": true,
   "inboundPrefix": "【rex-lark 飞书投递】",
   "inboundTemplate": "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",

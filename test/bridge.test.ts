@@ -113,9 +113,22 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await bridge.stop();
   });
 
-  test("done is silent with the default config", async () => {
-    const { h, bridge } = await setup();
+  test("done is a one-line card without a screen capture", async () => {
+    const { h, bridge } = await setup({ capture: async () => {
+      throw new Error("must not capture for done");
+    } });
     await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(1);
+    expect(h.posted.cards[0]!.spec.title).toBe("✅ Done");
+    expect(h.posted.cards[0]!.spec.code).toBeUndefined();
+    expect(h.posted.cards[0]!.spec.footer).toBe(`> rlb-bridge-test · shell-dd86d2 on GeorgedeMac-mini · ${formatTime("2026-11-25T10:00:00.000000+08:00")}`);
+    await bridge.stop();
+  });
+
+  test("error is silent with the default config", async () => {
+    const { h, bridge } = await setup();
+    await bridge.handle(status("error", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards).toHaveLength(0);
     await bridge.stop();

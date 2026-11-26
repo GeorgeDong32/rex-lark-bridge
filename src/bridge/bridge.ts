@@ -163,12 +163,22 @@ export class Bridge {
     const { cli, db, config, transport, log } = this.deps;
     const binding = Bindings.byBlock(db, ev.blockId);
     if (!binding) return;
+    const workspace = binding.label ?? basename(binding.path);
+    if (ev.state === "done") {
+      // A finished turn needs no screen: one line saying which terminal is done.
+      await transport.postCard(
+        binding.chat_id,
+        noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.blockLabel(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
+      );
+      log(`已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`);
+      BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt, lastNotifiedAt: ev.updatedAt });
+      return;
+    }
     const raw = await cli.capture(ev.blockId, ev.sessionId).catch((err: unknown) => {
       log(`[${shortId(ev.blockId)}] capture 失败: ${err instanceof Error ? err.message : String(err)}`);
       return "";
     });
     const tail = truncateTail(cleanCapture(raw), config);
-    const workspace = binding.label ?? basename(binding.path);
     const spec = statusCard({
       state: ev.state,
       kind: ev.kind,

@@ -8,7 +8,7 @@ description: 飞书 ↔ Rex 终端桥接（rex-lark）。当用户要把当前�
 绑定后（一机一个 bot，一个群对应一个终端）：
 
 - 用户在群里发 `<文字>`（不需要 @）→ 以 `【rex-lark 飞书投递】 <文字>（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）` 这样一条消息进入本终端。
-- 本终端 agent 进入 `blocked` 时自动推卡片到群里；`done` / `error` 默认不推（可在 `~/.config/rex-lark/config.json` 的 `notifyStates` 打开）。
+- 本终端 agent 进入 `blocked` 时自动推卡片到群里；一轮正常结束会发一行 `✅ Done`（不用自己再 notify 说"做完了"）；`error` 默认不推（`notifyStates` 可开）。
 
 ## 看到【rex-lark 飞书投递】开头的消息
 
