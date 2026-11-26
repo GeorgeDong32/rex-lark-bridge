@@ -294,12 +294,15 @@ async function cmdLaunchd(sub: string): Promise<number> {
   mkdirSync(configDir(), { recursive: true });
   writeFileSync(envShPath(), `# sourced by ~/.config/rex-lark/launchd.sh (launchd) and optionally by ~/.zshrc\nexport LARK_APP_ID=${creds.appId}\nexport LARK_APP_SECRET=${creds.appSecret}\n`, { mode: 0o600 });
   chmodSync(envShPath(), 0o600);
+  // Bun reads tsconfig.json (jsxImportSource) from the cwd, so run from the package directory.
+  const packageDir = (Bun.spawnSync(["zsh", "-c", `cd "$(dirname "$(realpath '${bin}')")/.." && pwd"`]).stdout.toString() || "").trim() || homedir();
   writeFileSync(
     wrapperPath(),
     `#!/bin/zsh
 # launchd entry for rex-lark: credentials live in env.sh (600), never in the plist.
 set -a; source "${envShPath()}"; set +a
 export PATH="${join(homedir(), ".bun", "bin")}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+cd "${packageDir}"
 exec "${bin}" start >> "${logPath()}" 2>&1
 `,
     { mode: 0o700 },

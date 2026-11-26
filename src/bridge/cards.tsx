@@ -1,3 +1,4 @@
+/** @jsxImportSource chat */
 import { Card, CardText, type ChatElement } from "chat";
 import type { CardSpec } from "./cards.ts";
 
