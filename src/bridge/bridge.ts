@@ -6,7 +6,7 @@ import { Bindings, BlockState, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 import { cleanCapture, formatTime, rootRecord, stripAnsi, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
-import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, workspaceRoot, type CommandName } from "./commands.ts";
+import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
@@ -321,7 +321,7 @@ export class Bridge {
         return reply(`已解除 ${prev.label}（终端 ${shortId(prev.block_id)}）的绑定。`);
       }
       case "status":
-        return reply(describeStatus(db, { credentials: "ok" }));
+        return reply(describeStatus(db, { credentials: "ok", redactCodes: true }));
     }
   }
 
@@ -344,6 +344,9 @@ export class Bridge {
    * process, so a reply never lands in a bare shell after the agent has exited.
    */
   injectText(blockId: string, sessionId: string, text: string): Promise<InjectResult> {
+    // One line of printable characters only: a stray Ctrl-C, ESC or newline would be a keypress.
+    const safe = stripControlChars(text).replace(/[\r\n]+/g, " ").trim();
+    if (!safe) return Promise.resolve({ ok: false, reason: "没有可注入的文字" });
     return this.serialize(blockId, async () => {
       const { cli, db } = this.deps;
       const info = await cli.inspectBlock(blockId, sessionId);
@@ -360,12 +363,12 @@ export class Bridge {
       const { config } = this.deps;
       // Same recipe as rex-flow's flow-send: `rex send` only types; the Enter is separate and TUIs
       // drop it when it races the text. Then verify, and press Enter once more if the draft lingers.
-      await cli.send(blockId, sessionId, text);
+      await cli.send(blockId, sessionId, safe);
       await Bun.sleep(config.submitDelayMs);
       const stateBefore = root.state;
       for (let attempt = 1; ; attempt++) {
         await cli.sendKey(blockId, sessionId, "enter");
-        const verdict = await this.submitted(blockId, sessionId, stateBefore, text);
+        const verdict = await this.submitted(blockId, sessionId, stateBefore, safe);
         if (verdict === "yes") return { ok: true };
         if (verdict === "gone") return { ok: false, reason: "终端已退出" };
         if (attempt >= 2) return { ok: false, reason: "按了两次回车，文字仍停在输入框（agent 可能未接收），请到终端看一眼" };

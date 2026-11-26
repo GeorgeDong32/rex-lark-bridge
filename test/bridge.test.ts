@@ -7,6 +7,7 @@ import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/tr
 import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
+import { describeStatus } from "../src/bridge/status.ts";
 
 const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
@@ -232,6 +233,17 @@ describe("Bridge inbound", () => {
     await bridge.stop();
   });
 
+  test("control characters and newlines never reach the terminal", async () => {
+    const { h, bridge } = await setup();
+    await h.emit(inbound("rm -rf \u0003 /tmp\n reboot \u001b[2J"));
+    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】 rm -rf \/tmp reboot \[2J/);
+    const r = await bridge.injectText(BLOCK, SESSION, "a\nb");
+    expect(r.ok).toBe(true);
+    expect(h.sent.at(-1)).toMatch(/a b$/);
+    expect(await bridge.injectText(BLOCK, SESSION, "\u0003")).toEqual({ ok: false, reason: "没有可注入的文字" });
+    await bridge.stop();
+  });
+
   test("the author name is part of the prefix", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini status?", { authorName: "George" }));
@@ -321,9 +333,15 @@ describe("bind id flow", () => {
     const { h, bridge, db } = await setup();
     await h.emit(inbound("@rex-mini status"));
     expect(h.posted.texts[0]).toContain("rlb-bridge-test");
+    const req = await bridge.createBindRequest(BLOCK, SESSION);
+    await h.emit(inbound("status"));
+    expect(h.posted.texts.at(-1)).toContain("（码已隐藏）");
+    expect(h.posted.texts.at(-1)).not.toContain(req.code); // chat output never carries a live bind code
+    expect(describeStatus(db, { credentials: "ok" })).toContain(req.code); // the operator CLI still does
+    PendingBinds.remove(db, req.code);
     await h.emit(inbound("@rex-mini unbind"));
     expect(Bindings.byChat(db, CHAT)).toBeNull();
-    expect(h.posted.texts[1]).toContain("已解除");
+    expect(h.posted.texts.at(-1)).toContain("已解除");
     await bridge.stop();
   });
 });

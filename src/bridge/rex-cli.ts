@@ -88,6 +88,7 @@ export class RexCli {
         const { value, done } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
+        if (buf.length > 1 << 20 && !buf.includes("\n")) buf = ""; // a line that never ends is garbage, not an event
         let nl = buf.indexOf("\n");
         while (nl !== -1) {
           yield buf.slice(0, nl);

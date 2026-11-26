@@ -43,7 +43,7 @@
 - **终端（block）**：Rex 的一个 tab，`block:<uuid>`，事件里带 `session_id`。`REX_BLOCK` 环境变量在每个 tab 里自动存在。
 - **绑定（binding）**：`bindings(chat_id PK → block_id)`。一个群对应恰好一个终端；同一群再 bind 另一个终端就是切换。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
 - **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。
-- **卡片一律顶层**：状态卡片、agent 的 `reply` / `notify`、终端退出通知都是群里的顶层消息，平铺好读；只有命令确认和"注入失败"作为对你那条消息的回复贴在下面。bridge 从不订阅线程，入站全靠 `@bot` 触发 `onNewMention`。
+- **卡片一律顶层**：状态卡片、agent 的 `reply` / `notify`、终端退出通知都是群里的顶层消息，平铺好读；只有命令确认和"注入失败"作为对你那条消息的回复贴在下面。bridge 从不订阅线程，每条消息都经 `onNewMention` / `onNewMessage` 到达。
 
 ---
 
@@ -199,7 +199,9 @@ CREATE TABLE block_state (
 - 注入只认 `@bot`；先判命令；存活 + 归属校验；单行化；`【rex-lark 飞书投递】` 前缀；按终端串行；没有任何按钮。
 - Chat SDK `concurrency` 设为 `"concurrent"`：默认 `"drop"` 会在上一条还在处理时把下一条回复直接丢掉。
 - 卡片里桥接器自己拼的文本经 `escapeLarkMarkdown`（HTML 实体 `&#95;` 形式——飞书卡片 Markdown 认实体、不认反斜杠转义）；agent `reply` 的文本原样透传；代码块内不转义。
-- 密钥不写文件、不打日志；Unix socket 在用户目录下，仅本用户可连。
+- 密钥不写文件、不打日志；进程 `umask 077`，配置目录 700、`state.db`（含未过期 bind 码）与 socket 600。
+- 飞书侧输入不可信：命令在绑定检查前解析，所以聊天里的 `status` **不显示 bind 码**（只有本机 `rex-lark status` 显示）；注入文字剥掉 C0/C1 控制字符与换行；附件扩展名只留字母数字；每条消息最多 10 个附件、单个 ≤ 20 MiB；socket 请求体 ≤ 64 KiB；`rex events` 单行超过 1 MiB 丢弃；启动时若 socket 已有 bridge 响应则拒绝启动（防多实例）。
+- 2026-11 Devin 安全审计（`~/security-audit-skill/rex-lark-bridge/run-1/`）：0 确认漏洞、10 条待验证线索，以上为其中已修的部分；未修并接受的：注入前 owner 检查的 TOCTOU、同用户本机进程可经 socket 代发卡片（单用户机上无边界）、解绑瞬间已排队的消息仍会注入。
 
 ---
 

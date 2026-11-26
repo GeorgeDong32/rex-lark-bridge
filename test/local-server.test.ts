@@ -29,6 +29,8 @@ describe("local server", () => {
       { blockId: "block:1", text: "fail", kind: "notify" },
     ]);
     expect((await post({ text: "x" })).status).toBe(400);
+    const big = await post({ blockId: "block:1", text: "x".repeat(70 * 1024) });
+    expect(big.status).toBe(413);
     expect((await fetch("http://rex-lark/other", { unix: sockPath })).status).toBe(404);
     const health = await fetch("http://rex-lark/v1/status", { unix: sockPath });
     expect(await health.json()).toEqual({ ok: true, pid: process.pid, startedAt: "2026-11-26T00:00:00.000Z", bindings: 2, botName: "Rex on Air" });

@@ -1,10 +1,17 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
 import type { Binding, BlockStateRow, PendingBind } from "./types.ts";
 
 export function openDb(path: string): Database {
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  try {
+    // The store holds live bind codes: owner-only regardless of the umask the process inherited.
+    chmodSync(dirname(path), 0o700);
+    for (const f of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(f)) chmodSync(f, 0o600);
+  } catch {
+    // best effort; the files are still protected by the umask set at startup
+  }
   const db = new Database(path, { create: true, strict: true });
   db.exec(`
     PRAGMA journal_mode = WAL;

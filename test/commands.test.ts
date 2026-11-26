@@ -49,8 +49,9 @@ describe("inbound text", () => {
     expect(parseCommand("continue")).toBeNull();
   });
 
-  test("inbound text becomes a single line without the mention", () => {
+  test("inbound text becomes a single line without the mention or control characters", () => {
     expect(normalizeInboundText("@rex-mini  run the tests\n\nthen   report")).toBe("run the tests then report");
     expect(normalizeInboundText("@rex-mini")).toBe("");
+    expect(normalizeInboundText("stop\u0003 now\u001b[31m ok \u2028 end")).toBe("stop now[31m ok end");
   });
 });

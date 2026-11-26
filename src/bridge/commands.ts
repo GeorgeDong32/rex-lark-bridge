@@ -39,9 +39,15 @@ export function parseCommand(text: string): { name: CommandName; arg: string } |
   return { name: first as CommandName, arg: sp === -1 ? "" : body.slice(sp + 1).trim() };
 }
 
+/** C0/C1 control characters and line separators never belong in text typed into a terminal. */
+export function stripControlChars(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2028\u2029]/g, "");
+}
+
 /** Terminal input is one line: newlines would be submitted as several commands. */
 export function normalizeInboundText(text: string): string {
-  return stripLeadingMention(text).replace(/\s+/g, " ").trim();
+  return stripControlChars(stripLeadingMention(text)).replace(/\s+/g, " ").trim();
 }
 
 // No 0/O/1/I: the code is read off a terminal and typed on a phone.

@@ -4,6 +4,8 @@
  */
 import { unlinkSync } from "node:fs";
 
+const MAX_BODY_BYTES = 64 * 1024;
+
 export interface LocalServerOptions {
   sockPath: string;
   /** Served on GET /v1/status so `rex-lark status` can tell whether a bridge owns the socket. */
@@ -24,9 +26,13 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       if (url.pathname === "/v1/status" && req.method === "GET") return Response.json({ ok: true, pid: process.pid, ...opts.status() });
       if (url.pathname !== "/v1/send") return new Response("not found\n", { status: 404 });
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
+      const declared = Number(req.headers.get("content-length") ?? Number.NaN);
+      if (declared > MAX_BODY_BYTES) return new Response("body too large\n", { status: 413 });
       let body: unknown;
       try {
-        body = await req.json();
+        const raw = await req.text();
+        if (raw.length > MAX_BODY_BYTES) return new Response("body too large\n", { status: 413 });
+        body = JSON.parse(raw);
       } catch {
         return new Response("invalid json\n", { status: 400 });
       }

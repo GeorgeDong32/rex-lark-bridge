@@ -165,6 +165,10 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       log,
     });
   }
+  if (!dryRun && (await bridgeStatus()).includes("运行中")) {
+    log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它");
+    return 1;
+  }
   const bridge = new Bridge({ db, config, cli, transport, log });
   bridge.bindInbound();
   await transport.start();
@@ -399,6 +403,8 @@ async function cmdSend(args: string[]): Promise<number> {
 }
 
 async function main(argv: string[]): Promise<number> {
+  // Everything this process creates (state db, socket, inbox files) is owner-only.
+  process.umask(0o077);
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "init":
