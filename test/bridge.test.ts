@@ -72,7 +72,7 @@ async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Par
   const db = openDb(":memory:");
   if (bound) Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   const transport = recordingTransport(h);
-  const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, debounceMs: 30, ...configOver }, cli, transport, log: () => {} });
+  const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver }, cli, transport, log: () => {} });
   bridge.bindInbound();
   return { h, bridge, db };
 }
@@ -212,6 +212,30 @@ describe("Bridge inbound", () => {
     await h.emit(inbound("hi", { authorIsMe: true }));
     expect(h.sent).toEqual([]);
     expect(h.posted.texts).toEqual([]);
+    await bridge.stop();
+  });
+
+  test("an Enter the TUI dropped is pressed again once the draft is still on screen", async () => {
+    let screen = "❯ hello stuck";
+    let enters = 0;
+    const { h, bridge } = await setup({
+      capture: async () => screen,
+      sendKey: async (_b: string, _s: string, key: string) => {
+        h.keys.push(key);
+        if (++enters === 2) screen = "done"; // the TUI dropped the first Enter
+      },
+    });
+    const r = await bridge.injectText(BLOCK, SESSION, "hello stuck");
+    expect(r).toEqual({ ok: true });
+    expect(h.keys).toEqual(["enter", "enter"]);
+    await bridge.stop();
+  });
+
+  test("gives up with a clear reason when the draft survives two Enters", async () => {
+    const { h, bridge } = await setup({ capture: async () => "❯ hello stuck" });
+    const r = await bridge.injectText(BLOCK, SESSION, "hello stuck");
+    expect(r.ok).toBe(false);
+    expect(h.keys).toEqual(["enter", "enter"]);
     await bridge.stop();
   });
 

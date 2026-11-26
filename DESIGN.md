@@ -106,7 +106,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 4. **附件**：消息带 `resources[{type, fileKey, name}]`（adapter 从原始事件解析，图片在文本里只剩 `![image](key)` 占位）→ bridge 调 transport 的 `fetchResources` 下载到 `inbox/`，占位从文本里剥掉，路径拼进文本末尾（`附件 N 个：/path… ，用 read 查看`）；纯图消息文本为"发了 N 个附件"。
 5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【rex-lark 飞书投递】{text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）`，知道发送者时前缀为 `【rex-lark 飞书投递·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
 6. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
-7. 按终端串行：`rex send -b <id> -s <session> <text>` → `rex send-key … enter`。
+7. 按终端串行，配方同 rex-flow 的 flow-send：`rex send <text>`（只是把字打进输入框）→ 等 `submitDelayMs`（1.2s）→ `send-key enter` → 等 `submitVerifyMs` 内出现提交证据（7501 根状态变化，或截屏末 6 行不再有草稿）→ 没有就再补一次 enter，仍没有则回"按了两次回车，文字仍停在输入框"。
 8. 成功 → `adapter.addReaction(threadId, messageId, "OK")`。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）

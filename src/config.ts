@@ -12,6 +12,10 @@ export interface Config {
   inboundPrefix: string;
   /** One line injected into the terminal. `{prefix}`, `{text}`; must stay single-line or the TUI submits it in pieces. */
   inboundTemplate: string;
+  /** Gap between typing the text and the Enter that submits it: TUIs drop an Enter that races the paste. */
+  submitDelayMs: number;
+  /** How long to wait for evidence that the Enter submitted before trying again. */
+  submitVerifyMs: number;
   rexBin: string | null;
   debounceMs: number;
   tailLines: number;
@@ -30,6 +34,8 @@ export const DEFAULT_CONFIG: Config = {
   notifyBlockClosed: true,
   inboundPrefix: "【rex-lark 飞书投递】",
   inboundTemplate: "{prefix} {text}（对方在手机上看不到本终端输出；如无额外要求，请用 rex-lark reply 回复）",
+  submitDelayMs: 1200,
+  submitVerifyMs: 2500,
   rexBin: null,
   debounceMs: 800,
   tailLines: 30,
@@ -68,6 +74,8 @@ export function loadConfig(): Config {
     notifyBlockClosed: typeof raw.notifyBlockClosed === "boolean" ? raw.notifyBlockClosed : DEFAULT_CONFIG.notifyBlockClosed,
     inboundPrefix: typeof raw.inboundPrefix === "string" ? raw.inboundPrefix : DEFAULT_CONFIG.inboundPrefix,
     inboundTemplate: typeof raw.inboundTemplate === "string" && raw.inboundTemplate.includes("{text}") ? raw.inboundTemplate : DEFAULT_CONFIG.inboundTemplate,
+    submitDelayMs: typeof raw.submitDelayMs === "number" ? raw.submitDelayMs : DEFAULT_CONFIG.submitDelayMs,
+    submitVerifyMs: typeof raw.submitVerifyMs === "number" ? raw.submitVerifyMs : DEFAULT_CONFIG.submitVerifyMs,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),
