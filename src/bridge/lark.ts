@@ -19,9 +19,10 @@ export interface LarkTransportOptions {
 export const OK_EMOJI = "OK"; // Lark emoji_type for ✅
 
 /**
- * Feishu via the Chat SDK adapter. A group is bound 1:1 to one terminal, so every message in it
- * must arrive, not only @mentions: the channel layer defaults to requireMention, which the adapter's
- * public config cannot turn off, so its `channelFactory` hook is used (versions are pinned).
+ * Feishu via the Chat SDK adapter. A chat (group or direct message) is bound 1:1 to one terminal, so
+ * every message in it must arrive, not only @mentions: the channel layer defaults to requireMention
+ * and disables DMs, which the adapter's public config cannot change, so its `channelFactory` hook is
+ * used (versions are pinned).
  */
 export function createLarkTransport(opts: LarkTransportOptions): Transport {
   const adapter = createLarkAdapter({
@@ -29,7 +30,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     appSecret: opts.appSecret,
     domain: opts.domain,
     channelFactory: (channelOpts) =>
-      createLarkChannel({ ...channelOpts, policy: { ...channelOpts.policy, requireMention: false, dmMode: "disabled" } }),
+      createLarkChannel({ ...channelOpts, policy: { ...channelOpts.policy, requireMention: false, dmMode: "open" } }),
   });
   const chat = new Chat({
     userName: opts.userName,

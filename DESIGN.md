@@ -98,7 +98,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `@bot unbind`：删绑定。`@bot status`：绑定、待确认的 bind id。
 
 ### 5.3 入站（飞书 → Rex）
-**不需要 @**：群与终端一一对应，群里每句话都该进终端。adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，而 adapter 的公开配置关不掉它，于是用它标 `@internal` 的 `channelFactory` 注入 `policy: { requireMention: false, dmMode: "disabled" }`（依赖版本全部锁死）。@ 消息进 `onNewMention`，其余进 `onNewMessage`（无过滤 pattern），汇到同一个 handler；bridge 从不订阅线程。**前提**：飞书应用要有「接收群聊中所有消息」权限（`im:message.group_msg`），否则飞书根本不会把不 @ 的消息推给 bot——init 后实测，缺了要去开发者后台加权限并发版。bridge 自己发的消息（`authorIsMe`）跳过，避免自问自答。
+**不需要 @**：群与终端一一对应，群里每句话都该进终端。adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，而 adapter 的公开配置关不掉它，于是用它标 `@internal` 的 `channelFactory` 注入 `policy: { requireMention: false, dmMode: "open" }`（依赖版本全部锁死；单聊同样可以 bind，bot 的私聊就是一个普通 `oc_` 会话）。@ 消息进 `onNewMention`，其余进 `onNewMessage`（无过滤 pattern），汇到同一个 handler；bridge 从不订阅线程。**前提**：飞书应用要有「接收群聊中所有消息」权限（`im:message.group_msg`），否则飞书根本不会把不 @ 的消息推给 bot——init 后实测，缺了要去开发者后台加权限并发版。bridge 自己发的消息（`authorIsMe`）跳过，避免自问自答。
 
 1. 第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入（消息里带 @ 时先剥掉 @）。
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。

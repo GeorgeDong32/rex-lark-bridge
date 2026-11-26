@@ -252,7 +252,10 @@ export class Bridge {
       const cmd = parseCommand(msg.text);
       if (cmd) return await this.runCommand(cmd.name, cmd.arg, msg);
       const binding = Bindings.byChat(db, msg.chatId);
-      if (!binding) return;
+      if (!binding) {
+        log(`来自未绑定的会话 ${msg.chatId}（${msg.authorName ?? "unknown"}）：${normalizeInboundText(msg.text).slice(0, 60)} —— 已忽略，在该终端 rex-lark bind 后发 bind <id>`);
+        return;
+      }
       const refs = msg.resources ?? [];
       const text = normalizeInboundText(stripResourcePlaceholders(msg.text));
       if (!text && !refs.length) return;
