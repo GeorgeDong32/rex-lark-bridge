@@ -25,6 +25,8 @@ export interface ResourceFetcherOptions {
   appSecret: string;
   domain: "feishu" | "lark";
   dir: string;
+  /** Total inbox budget; the oldest files go first once it is exceeded. */
+  maxBytes?: number;
   onError?: (message: string) => void;
   onLog?: (message: string) => void;
 }
@@ -80,18 +82,25 @@ async function readCapped(res: Response, max: number): Promise<Buffer | null> {
   return Buffer.concat(chunks);
 }
 
-/** Delete inbox files older than the retention; returns how many. */
-export function pruneInbox(dir: string, now: number = Date.now()): number {
+/**
+ * Enforce the inbox retention and, when given, the total size budget (oldest files first).
+ * Returns how many files each rule removed.
+ */
+export function pruneInbox(dir: string, now: number = Date.now(), maxBytes?: number): { expired: number; evicted: number } {
+  const out = { expired: 0, evicted: 0 };
   const cutoff = now - INBOX_RETENTION_MS;
-  let removed = 0;
+  const kept: { path: string; mtimeMs: number; size: number }[] = [];
   try {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       try {
         const st = statSync(p);
-        if (st.isFile() && st.mtimeMs < cutoff) {
+        if (!st.isFile()) continue;
+        if (st.mtimeMs < cutoff) {
           unlinkSync(p);
-          removed++;
+          out.expired++;
+        } else {
+          kept.push({ path: p, mtimeMs: st.mtimeMs, size: st.size });
         }
       } catch {
         // raced with another prune; fine
@@ -100,7 +109,20 @@ export function pruneInbox(dir: string, now: number = Date.now()): number {
   } catch {
     // no inbox yet
   }
-  return removed;
+  if (maxBytes !== undefined) {
+    let total = kept.reduce((n, f) => n + f.size, 0);
+    for (const f of kept.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+      if (total <= maxBytes) break;
+      try {
+        unlinkSync(f.path);
+        total -= f.size;
+        out.evicted++;
+      } catch {
+        // already gone
+      }
+    }
+  }
+  return out;
 }
 const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 
@@ -162,8 +184,9 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
   }
 
   const sweep = (): void => {
-    const removed = pruneInbox(opts.dir);
-    if (removed > 0) opts.onLog?.(`inbox 清理：删除 ${removed} 个超过 7 天的附件`);
+    const { expired, evicted } = pruneInbox(opts.dir, Date.now(), opts.maxBytes);
+    if (expired > 0) opts.onLog?.(`inbox 清理：删除 ${expired} 个超过 7 天的附件`);
+    if (evicted > 0) opts.onLog?.(`inbox 清理：超出 ${Math.round((opts.maxBytes ?? 0) / 1048576)} MiB 上限，从最旧的删了 ${evicted} 个`);
   };
   // Retention runs on a daily schedule as well as before each download, so a quiet inbox is still cleaned.
   const sweeper = scheduleDaily(INBOX_SWEEP_HOUR, sweep);
@@ -189,6 +212,7 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
           opts.onError?.(err instanceof Error ? err.message : String(err));
         }
       }
+      sweep(); // keep the budget true after what we just added
       return out;
     },
   };

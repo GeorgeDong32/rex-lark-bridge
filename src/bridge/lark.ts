@@ -13,6 +13,7 @@ export interface LarkTransportOptions {
   domain: "feishu" | "lark";
   userName: string;
   inboxDir: string;
+  inboxMaxBytes?: number;
   log: (msg: string) => void;
 }
 
@@ -46,6 +47,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     appSecret: opts.appSecret,
     domain: opts.domain,
     dir: opts.inboxDir,
+    maxBytes: opts.inboxMaxBytes,
     onError: (m) => opts.log(`附件下载失败: ${m}`),
     onLog: (m) => opts.log(m),
   });

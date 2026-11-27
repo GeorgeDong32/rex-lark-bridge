@@ -163,6 +163,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       domain: config.domain,
       userName: process.env.LARK_BOT_USERNAME ?? "rex-lark",
       inboxDir: inboxDir(),
+      inboxMaxBytes: config.inboxMaxBytes,
       log,
     });
   }

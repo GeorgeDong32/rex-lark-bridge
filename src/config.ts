@@ -18,6 +18,8 @@ export interface Config {
   submitVerifyMs: number;
   /** Skip the Done card when the agent already posted a reply or notice this recently: no stacked cards. */
   doneSuppressAfterReplyMs: number;
+  /** Total budget for downloaded attachments; the oldest are evicted beyond it. */
+  inboxMaxBytes: number;
   rexBin: string | null;
   debounceMs: number;
   tailLines: number;
@@ -38,6 +40,7 @@ export const DEFAULT_CONFIG: Config = {
   submitDelayMs: 1200,
   submitVerifyMs: 2500,
   doneSuppressAfterReplyMs: 60_000,
+  inboxMaxBytes: 200 * 1024 * 1024,
   rexBin: null,
   debounceMs: 800,
   tailLines: 30,
@@ -79,6 +82,7 @@ export function loadConfig(): Config {
     submitDelayMs: typeof raw.submitDelayMs === "number" ? raw.submitDelayMs : DEFAULT_CONFIG.submitDelayMs,
     submitVerifyMs: typeof raw.submitVerifyMs === "number" ? raw.submitVerifyMs : DEFAULT_CONFIG.submitVerifyMs,
     doneSuppressAfterReplyMs: typeof raw.doneSuppressAfterReplyMs === "number" ? raw.doneSuppressAfterReplyMs : DEFAULT_CONFIG.doneSuppressAfterReplyMs,
+    inboxMaxBytes: typeof raw.inboxMaxBytes === "number" ? raw.inboxMaxBytes : DEFAULT_CONFIG.inboxMaxBytes,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),

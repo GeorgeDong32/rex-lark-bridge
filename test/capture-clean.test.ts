@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { msUntilNextLocalHour, pruneInbox } from "../src/bridge/lark-resources.ts";
@@ -110,8 +110,23 @@ describe("inbox retention", () => {
     writeFileSync(join(dir, "old.png"), "x", { mode: 0o600 });
     writeFileSync(join(dir, "new.png"), "x", { mode: 0o600 });
     const now = Date.now();
-    expect(pruneInbox(dir, now)).toBe(0);
-    expect(pruneInbox(dir, now + 7 * 24 * 3600_1000)).toBe(2);
-    expect(pruneInbox(join(dir, "missing"), now)).toBe(0);
+    expect(pruneInbox(dir, now)).toEqual({ expired: 0, evicted: 0 });
+    expect(pruneInbox(dir, now + 7 * 24 * 3600_1000)).toEqual({ expired: 2, evicted: 0 });
+    expect(pruneInbox(join(dir, "missing"), now)).toEqual({ expired: 0, evicted: 0 });
+  });
+
+  test("beyond the size budget the oldest files go first", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rlb-inbox-"));
+    const files = ["a", "b", "c"].map((n, i) => {
+      const p = join(dir, `${n}.bin`);
+      writeFileSync(p, Buffer.alloc(600, 1), { mode: 0o600 });
+      const t = new Date(Date.now() - (10 - i) * 60_000); // a oldest, c newest
+      utimesSync(p, t, t);
+      return p;
+    });
+    expect(pruneInbox(dir, Date.now(), 1500)).toEqual({ expired: 0, evicted: 1 }); // a goes
+    expect(existsSync(files[0]!)).toBe(false);
+    expect(existsSync(files[2]!)).toBe(true);
+    expect(pruneInbox(dir, Date.now(), 100)).toEqual({ expired: 0, evicted: 2 }); // everything over budget
   });
 });
