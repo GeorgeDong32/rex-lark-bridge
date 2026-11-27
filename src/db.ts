@@ -37,6 +37,11 @@ export function openDb(path: string): Database {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
+    -- Machine-wide settings (monitor: Done cards for locally started turns).
+    CREATE TABLE IF NOT EXISTS settings (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS block_state (
       block_id         TEXT PRIMARY KEY,
       session_id       TEXT NOT NULL,
@@ -49,9 +54,9 @@ export function openDb(path: string): Database {
     DROP TABLE IF EXISTS kv;
     DROP TABLE IF EXISTS block_threads;
   `);
-  // Added after the first release: existing stores get the column in place.
+  // The per-binding monitor column lived for a few hours; the switch is machine-wide now.
   const cols = db.query("PRAGMA table_info(bindings)").all().map((c) => (c as { name: string }).name);
-  if (!cols.includes("monitored")) db.exec("ALTER TABLE bindings ADD COLUMN monitored INTEGER NOT NULL DEFAULT 0");
+  if (cols.includes("monitored")) db.exec("ALTER TABLE bindings DROP COLUMN monitored");
   return db;
 }
 
@@ -66,20 +71,35 @@ export const Bindings = {
     return (db.query("SELECT * FROM bindings WHERE block_id = ?").get(blockId) as Binding | null) ?? null;
   },
   /** Binding a chat to another tab replaces its previous tab. */
-  /** Rebinding a chat moves it to another terminal and resets the monitor switch. */
-  add(db: Database, b: Omit<Binding, "bound_at" | "monitored">): void {
+  add(db: Database, b: Omit<Binding, "bound_at">): void {
     db.query(
-      `INSERT INTO bindings (chat_id, block_id, session_id, path, label, bound_at, monitored) VALUES (?, ?, ?, ?, ?, ?, 0)
+      `INSERT INTO bindings (chat_id, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(chat_id) DO UPDATE SET block_id = excluded.block_id, session_id = excluded.session_id,
-         path = excluded.path, label = excluded.label, bound_at = excluded.bound_at, monitored = 0`,
+         path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
     ).run(b.chat_id, b.block_id, b.session_id, b.path, b.label, Date.now());
-  },
-  /** `rex-lark monitor on`: Done cards for locally started turns too. */
-  setMonitored(db: Database, chatId: string, on: boolean): boolean {
-    return db.query("UPDATE bindings SET monitored = ? WHERE chat_id = ?").run(on ? 1 : 0, chatId).changes > 0;
   },
   remove(db: Database, chatId: string): boolean {
     return db.query("DELETE FROM bindings WHERE chat_id = ?").run(chatId).changes > 0;
+  },
+};
+
+export const Settings = {
+  get(db: Database, key: string): string | null {
+    return (db.query("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | null)?.value ?? null;
+  },
+  set(db: Database, key: string, value: string): void {
+    db.query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  },
+};
+
+export const MONITOR_KEY = "monitor";
+/** Machine-wide: when on, locally started turns get their Done card on every binding. */
+export const Monitor = {
+  get(db: Database): boolean {
+    return Settings.get(db, MONITOR_KEY) === "on";
+  },
+  set(db: Database, on: boolean): void {
+    Settings.set(db, MONITOR_KEY, on ? "on" : "off");
   },
 };
 

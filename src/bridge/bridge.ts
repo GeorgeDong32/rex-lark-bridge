@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
-import { Bindings, BlockState, PendingBinds } from "../db.ts";
+import { Bindings, BlockState, Monitor, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 import { cleanCapture, draftPending, escapeLarkMarkdown, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
@@ -29,7 +29,7 @@ export const BIND_TTL_MS = 10 * 60 * 1000;
 /** `rex-lark reply` nests under the last @bot message of the group if it is this recent; otherwise top-level. */
 export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 
-const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`monitor on|off` 本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
+const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`monitor on|off` 本机所有终端本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
 
 /** A turn that starts this soon after an injection was started from Feishu. */
 export const REMOTE_TURN_WINDOW_MS = 60_000;
@@ -177,9 +177,9 @@ export class Bridge {
     const workspace = binding.label ?? basename(binding.path);
     if (ev.state === "done") {
       const origin = this.turnOrigin.get(ev.blockId) ?? "local";
-      if (origin === "local" && !binding.monitored) {
-        // Locally started turn while the user is at the machine: no Done. Feishu-started turns and
-        // `monitor on` terminals always get one.
+      if (origin === "local" && !Monitor.get(db)) {
+        // Locally started turn while the user is at the machine: no Done. Feishu-started turns
+        // always get one; `monitor on` (machine-wide, set when leaving) adds the local ones.
         log(`[${shortId(ev.blockId)}] 本地发起的轮次结束，未开 monitor，跳过 done`);
         BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
         return;
@@ -329,7 +329,7 @@ export class Bridge {
         PendingBinds.remove(db, code);
         return reply(
           `✅ 已绑定 ${pending.label}（终端 ${shortId(pending.block_id)}）→ 本群。\n` +
-            "这个终端的 blocked 会发在这里，从飞书发起的轮次结束也会发 ✅ Done；在这里直接说话即可注入到它（不用 @）。离开前在终端里 rex-lark monitor on，本地轮次的 Done 也会发。",
+            "这个终端的 blocked 会发在这里，从飞书发起的轮次结束也会发 ✅ Done；在这里直接说话即可注入到它（不用 @）。离开前在任意终端里 rex-lark monitor on，本机所有终端本地轮次的 Done 也会发。",
         );
       }
       case "unbind": {
@@ -343,12 +343,11 @@ export class Bridge {
       case "status":
         return reply(describeStatus(db, { credentials: "ok", chatId: msg.chatId }));
       case "monitor": {
-        const binding = Bindings.byChat(db, msg.chatId);
-        if (!binding) return reply("本群没有绑定，先 bind。");
+        if (!Bindings.list(db).length) return reply("本机还没有任何绑定，先 bind。");
         const on = arg.trim().toLowerCase() === "on";
         if (arg.trim().toLowerCase() !== "off" && !on) return reply("用法：monitor on | off");
-        Bindings.setMonitored(db, msg.chatId, on);
-        return reply(on ? "已开启：本地在终端发起的轮次结束也会发 ✅ Done（离开前开）。" : "已关闭：只有从飞书发起的轮次结束才发 ✅ Done。");
+        Monitor.set(db, on);
+        return reply(on ? "monitor on（本机全局）：所有终端本地发起的轮次结束也会发 ✅ Done（离开前开）。" : "monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
       }
     }
   }

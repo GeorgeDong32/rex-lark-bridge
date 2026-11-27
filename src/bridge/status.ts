@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Bindings, PendingBinds } from "../db.ts";
+import { Bindings, Monitor, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 
 /** Human-readable snapshot shared by `rex-lark status` and the `@bot status` command. */
@@ -14,7 +14,8 @@ export function describeStatus(
   } else {
     lines.push(bindings.length ? "绑定（群 → 终端）：" : "绑定：无");
   }
-  for (const b of bindings) lines.push(`  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}${b.monitored ? "，monitor on" : ""}）`);
+  for (const b of bindings) lines.push(`  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`);
+  lines.push(Monitor.get(db) ? "monitor：on（本机全局，本地轮次结束也发 ✅ Done）" : "monitor：off（只有飞书发起的轮次结束才发 ✅ Done）");
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db);
   if (pending.length) {

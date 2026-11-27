@@ -3,7 +3,7 @@ import { existsSync, chmodSync, mkdirSync, unlinkSync, writeFileSync } from "nod
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
-import { openDb, Bindings } from "./db.ts";
+import { openDb, Bindings, Monitor } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge, BIND_TTL_MS } from "./bridge/bridge.ts";
 import { workspaceRoot } from "./bridge/commands.ts";
@@ -22,7 +22,7 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
   rex-lark bind [--block <id>] [--ttl <分钟>]
                                       在目标终端里运行：打印一次性 bind id，然后去飞书群里发 @机器人 bind <id>
   rex-lark start [--dry-run]          启动 bridge（--dry-run 只打印卡片，不连飞书）
-  rex-lark monitor [on|off]          本地发起的轮次结束是否也发 ✅ Done（在目标终端里运行，不带参数显示状态）
+  rex-lark monitor [on|off]          本机全局：本地发起的轮次结束是否也发 ✅ Done（离开前 on、回来 off；不带参数显示状态）
   rex-lark status                     查看绑定、待确认的 bind id
   rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>]
                                       不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）
@@ -363,28 +363,18 @@ ${await bridgeStatus()}
 }
 
 async function cmdMonitor(arg: string | undefined): Promise<number> {
-  const blockId = process.env.REX_BLOCK;
-  if (!blockId) {
-    console.error("请在 Rex 终端里运行（会自动带 REX_BLOCK）。");
-    return 1;
-  }
   const db = openDb(dbPath());
   try {
-    const binding = Bindings.byBlock(db, blockId);
-    if (!binding) {
-      console.log("这个终端没有绑定飞书会话（先 rex-lark bind 并在群里 bind <id>）。");
-      return 1;
-    }
     if (arg === undefined) {
-      console.log(`monitor ${binding.monitored ? "on" : "off"}：本地发起的轮次结束${binding.monitored ? "会" : "不会"}发 ✅ Done（飞书发起的轮次总会发）`);
+      console.log(`monitor ${Monitor.get(db) ? "on" : "off"}：本机所有终端本地发起的轮次结束${Monitor.get(db) ? "会" : "不会"}发 ✅ Done（飞书发起的轮次总会发）`);
       return 0;
     }
     if (arg !== "on" && arg !== "off") {
       console.log(USAGE);
       return 1;
     }
-    Bindings.setMonitored(db, binding.chat_id, arg === "on");
-    console.log(arg === "on" ? "monitor on：本地轮次结束也会发 ✅ Done（回来记得 off）" : "monitor off：只有飞书发起的轮次结束才发 ✅ Done");
+    Monitor.set(db, arg === "on");
+    console.log(arg === "on" ? "monitor on（本机全局）：所有终端本地轮次结束也会发 ✅ Done（回来记得 off）" : "monitor off（本机全局）：只有飞书发起的轮次结束才发 ✅ Done");
     return 0;
   } finally {
     db.close();

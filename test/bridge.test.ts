@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { openDb, Bindings, PendingBinds } from "../src/db.ts";
+import { openDb, Bindings, Monitor, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge } from "../src/bridge/bridge.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
@@ -72,10 +72,8 @@ async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Par
     ...cliOverrides,
   });
   const db = openDb(":memory:");
-  if (bound) {
-    Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
-    if (monitored) Bindings.setMonitored(db, CHAT, true);
-  }
+  if (bound) Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+  if (monitored) Monitor.set(db, true);
   const transport = recordingTransport(h);
   const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver }, cli, transport, log: () => {} });
   bridge.bindInbound();
@@ -165,12 +163,12 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await bridge.stop();
   });
 
-  test("monitor on sends Done for local turns too; blocked is never gated", async () => {
+  test("monitor on (machine-wide) sends Done for local turns too; blocked is never gated", async () => {
     const { h, bridge, db } = await setup();
     await h.emit(inbound("monitor on"));
-    expect(Bindings.byChat(db, CHAT)!.monitored).toBe(1);
-    expect(h.posted.texts.at(-1)).toContain("已开启");
-    expect(describeStatus(db, { credentials: "ok" })).toContain("monitor on");
+    expect(Monitor.get(db)).toBe(true);
+    expect(h.posted.texts.at(-1)).toContain("monitor on");
+    expect(describeStatus(db, { credentials: "ok" })).toContain("monitor：on");
     await bridge.handle(status("working", "2026-11-25T10:00:00.000000+08:00"));
     await bridge.handle(status("done", "2026-11-25T10:00:05.000000+08:00"));
     await sleep(90);
