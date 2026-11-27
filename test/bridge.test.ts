@@ -210,7 +210,7 @@ describe("Bridge inbound", () => {
   test("any message in the bound group is injected with the Feishu prefix and acknowledged", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini   yes \n please"));
-    expect(h.sent).toEqual(["【rex-lark 飞书投递】 yes please（请用 rex-lark reply 回复）"]);
+    expect(h.sent).toEqual(["【rex-lark 飞书投递】（默认用 rex-lark reply 回复）yes please"]);
     expect(h.keys).toEqual(["enter"]);
     expect(h.posted.reactions).toEqual([`${MSG_THREAD} om_user_1 OK`]);
     await bridge.stop();
@@ -221,7 +221,7 @@ describe("Bridge inbound", () => {
     await h.emit(inbound("![image](img_v3_abc) 看看这张", { resources: [{ type: "image", fileKey: "img_v3_abc" }] }));
     expect(h.fetched).toEqual([{ messageId: "om_user_1", keys: ["img_v3_abc"] }]);
     expect(h.sent[0]).toBe(
-      "【rex-lark 飞书投递】 看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）（请用 rex-lark reply 回复）",
+      "【rex-lark 飞书投递】（默认用 rex-lark reply 回复）看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）",
     );
     await bridge.stop();
   });
@@ -229,14 +229,14 @@ describe("Bridge inbound", () => {
   test("an image-only message still carries text", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("![image](img_k)", { resources: [{ type: "image", fileKey: "img_k" }] }));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】 发了 1 个附件（附件 1 个：\/tmp\/inbox\/om_user_1-1\.png/);
+    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）发了 1 个附件（附件 1 个：\/tmp\/inbox\/om_user_1-1\.png/);
     await bridge.stop();
   });
 
   test("control characters and newlines never reach the terminal", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("rm -rf \u0003 /tmp\n reboot \u001b[2J"));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】 rm -rf \/tmp reboot \[2J/);
+    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）rm -rf \/tmp reboot \[2J/);
     const r = await bridge.injectText(BLOCK, SESSION, "a\nb");
     expect(r.ok).toBe(true);
     expect(h.sent.at(-1)).toMatch(/a b$/);
@@ -247,7 +247,7 @@ describe("Bridge inbound", () => {
   test("the author name is part of the prefix", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini status?", { authorName: "George" }));
-    expect(h.sent).toEqual(["【rex-lark 飞书投递·George】 status?（请用 rex-lark reply 回复）"]);
+    expect(h.sent).toEqual(["【rex-lark 飞书投递·George】（默认用 rex-lark reply 回复）status?"]);
     await bridge.stop();
   });
 

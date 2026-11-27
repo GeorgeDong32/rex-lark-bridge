@@ -10,7 +10,7 @@ export interface Config {
   notifyBlockClosed: boolean;
   /** Base prefix for injected text; `{prefix}` in `inboundTemplate` becomes `【rex-lark 飞书投递】` or `【rex-lark 飞书投递·name】`. */
   inboundPrefix: string;
-  /** One line injected into the terminal. `{prefix}`, `{text}`; must stay single-line or the TUI submits it in pieces. */
+  /** One line injected into the terminal. `{prefix}`, `{text}`; single-line or the TUI submits it in pieces. The hint precedes the text so an explicit instruction inside the text has the last word. */
   inboundTemplate: string;
   /** Gap between typing the text and the Enter that submits it: TUIs drop an Enter that races the paste. */
   submitDelayMs: number;
@@ -34,7 +34,7 @@ export const DEFAULT_CONFIG: Config = {
   notifyStates: ["blocked", "done"],
   notifyBlockClosed: true,
   inboundPrefix: "【rex-lark 飞书投递】",
-  inboundTemplate: "{prefix} {text}（请用 rex-lark reply 回复）",
+  inboundTemplate: "{prefix}（默认用 rex-lark reply 回复）{text}",
   submitDelayMs: 1200,
   submitVerifyMs: 2500,
   doneSuppressAfterReplyMs: 60_000,
