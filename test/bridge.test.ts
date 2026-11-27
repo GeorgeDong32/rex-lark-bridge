@@ -373,7 +373,7 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
   test("a reply after an inbound @bot message nests under that message; notify stays top-level", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini 进展如何？"));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】 进展如何？（/);
+    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）进展如何？/);
     await bridge.sendFromAgent(BLOCK, "快好了", "reply");
     expect(h.posted.cards.at(-1)!.replyTo).toBe("om_user_1");
     expect(h.posted.unreacts).toEqual([`${MSG_THREAD} om_user_1 OK`]); // answered: the ✅ comes off
