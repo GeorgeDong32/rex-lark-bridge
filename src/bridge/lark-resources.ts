@@ -13,6 +13,8 @@ export interface FetchedResource {
 }
 
 export interface ResourceFetcher {
+  /** Stop the daily retention sweep (on shutdown). */
+  stop(): void;
   fetch(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
   /** The bot as Feishu shows it (app name), so `rex-lark bind` can name it. */
   botName(): Promise<string | undefined>;
@@ -24,10 +26,40 @@ export interface ResourceFetcherOptions {
   domain: "feishu" | "lark";
   dir: string;
   onError?: (message: string) => void;
+  onLog?: (message: string) => void;
+}
+
+/** Milliseconds until the next local HH:00 (tomorrow if today's has passed). */
+export function msUntilNextLocalHour(hour: number, now: Date = new Date()): number {
+  const next = new Date(now);
+  next.setHours(hour, 0, 0, 0);
+  if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+  return next.getTime() - now.getTime();
+}
+
+/** Run `task` every day at local HH:00. Returns a stop handle. */
+export function scheduleDaily(hour: number, task: () => void): { stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = () => {
+    try {
+      task();
+    } finally {
+      timer = setTimeout(run, msUntilNextLocalHour(hour));
+    }
+  };
+  timer = setTimeout(run, msUntilNextLocalHour(hour));
+  return {
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    },
+  };
 }
 
 const MAX_RESOURCES_PER_MESSAGE = 10;
 const INBOX_RETENTION_MS = 7 * 24 * 3600 * 1000;
+/** Local hour at which the inbox is swept even when nothing new arrived. */
+export const INBOX_SWEEP_HOUR = 3;
 
 /** Read a body up to `max` bytes; null when it would exceed it. */
 async function readCapped(res: Response, max: number): Promise<Buffer | null> {
@@ -48,13 +80,19 @@ async function readCapped(res: Response, max: number): Promise<Buffer | null> {
   return Buffer.concat(chunks);
 }
 
-function pruneInbox(dir: string): void {
-  const cutoff = Date.now() - INBOX_RETENTION_MS;
+/** Delete inbox files older than the retention; returns how many. */
+export function pruneInbox(dir: string, now: number = Date.now()): number {
+  const cutoff = now - INBOX_RETENTION_MS;
+  let removed = 0;
   try {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       try {
-        if (statSync(p).isFile() && statSync(p).mtimeMs < cutoff) unlinkSync(p);
+        const st = statSync(p);
+        if (st.isFile() && st.mtimeMs < cutoff) {
+          unlinkSync(p);
+          removed++;
+        }
       } catch {
         // raced with another prune; fine
       }
@@ -62,6 +100,7 @@ function pruneInbox(dir: string): void {
   } catch {
     // no inbox yet
   }
+  return removed;
 }
 const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 
@@ -122,7 +161,17 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
     return { path, kind: ref.type };
   }
 
+  const sweep = (): void => {
+    const removed = pruneInbox(opts.dir);
+    if (removed > 0) opts.onLog?.(`inbox 清理：删除 ${removed} 个超过 7 天的附件`);
+  };
+  // Retention runs on a daily schedule as well as before each download, so a quiet inbox is still cleaned.
+  const sweeper = scheduleDaily(INBOX_SWEEP_HOUR, sweep);
+
   return {
+    stop() {
+      sweeper.stop();
+    },
     async botName() {
       const bearer = await tenantToken();
       const res = await fetch(`${base}/open-apis/bot/v3/info`, { headers: { Authorization: `Bearer ${bearer}` } });
@@ -130,7 +179,7 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
       return body.bot?.app_name || undefined;
     },
     async fetch(messageId, resources) {
-      pruneInbox(opts.dir);
+      sweep();
       const out: FetchedResource[] = [];
       if (resources.length > MAX_RESOURCES_PER_MESSAGE) opts.onError?.(`一条消息带了 ${resources.length} 个附件，只取前 ${MAX_RESOURCES_PER_MESSAGE} 个`);
       for (const [i, ref] of resources.slice(0, MAX_RESOURCES_PER_MESSAGE).entries()) {

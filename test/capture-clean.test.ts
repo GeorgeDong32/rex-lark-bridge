@@ -1,3 +1,7 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { msUntilNextLocalHour, pruneInbox } from "../src/bridge/lark-resources.ts";
 import { describe, expect, test } from "bun:test";
 import { cleanCapture, draftPending, escapeLarkMarkdown, fenceSafe, formatTime, isBorderLine, stripAnsi, truncateTail } from "../src/bridge/capture-clean.ts";
 
@@ -90,5 +94,24 @@ describe("draftPending", () => {
   test("without any prompt line it falls back to the last lines", () => {
     expect(draftPending("plain terminal\nhello stuck", "hello stuck")).toBe(true);
     expect(draftPending("plain terminal\nhello sent", "hello stuck")).toBe(false);
+  });
+});
+
+describe("inbox retention", () => {
+  test("msUntilNextLocalHour lands on the next HH:00 local time", () => {
+    const at = (h: number, m: number, s = 0) => new Date(2026, 10, 26, h, m, s);
+    expect(msUntilNextLocalHour(3, at(2, 59, 0))).toBe(60_000);
+    expect(msUntilNextLocalHour(3, at(3, 0, 30))).toBe(24 * 3600_000 - 30_000);
+    expect(msUntilNextLocalHour(3, at(15, 0, 0))).toBe(12 * 3600_000);
+  });
+
+  test("pruneInbox deletes only files older than the retention", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rlb-inbox-"));
+    writeFileSync(join(dir, "old.png"), "x", { mode: 0o600 });
+    writeFileSync(join(dir, "new.png"), "x", { mode: 0o600 });
+    const now = Date.now();
+    expect(pruneInbox(dir, now)).toBe(0);
+    expect(pruneInbox(dir, now + 7 * 24 * 3600_1000)).toBe(2);
+    expect(pruneInbox(join(dir, "missing"), now)).toBe(0);
   });
 });

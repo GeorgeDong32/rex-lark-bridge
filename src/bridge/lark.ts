@@ -41,7 +41,14 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
   });
 
   let onMessage: InboundHandler = async () => {};
-  const resources = createResourceFetcher({ appId: opts.appId, appSecret: opts.appSecret, domain: opts.domain, dir: opts.inboxDir, onError: (m) => opts.log(`附件下载失败: ${m}`) });
+  const resources = createResourceFetcher({
+    appId: opts.appId,
+    appSecret: opts.appSecret,
+    domain: opts.domain,
+    dir: opts.inboxDir,
+    onError: (m) => opts.log(`附件下载失败: ${m}`),
+    onLog: (m) => opts.log(m),
+  });
   const resourceRefs = (message: Message): ResourceRef[] | undefined => {
     const nm = message.raw as { resources?: { type: string; fileKey: string; fileName?: string }[] } | undefined;
     const refs = (nm?.resources ?? []).filter((r): r is ResourceRef => (r.type === "image" || r.type === "file") && !!r.fileKey);
@@ -82,6 +89,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       await chat.initialize();
     },
     stop: async () => {
+      resources.stop();
       await chat.shutdown();
     },
     async postCard(chatId, spec, replyTo) {
