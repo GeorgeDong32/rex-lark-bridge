@@ -130,7 +130,8 @@ CREATE TABLE bindings (
   session_id TEXT NOT NULL,
   path       TEXT NOT NULL,      -- 工作区（git 根），只用于显示
   label      TEXT,
-  bound_at   INTEGER NOT NULL
+  bound_at   INTEGER NOT NULL,
+  monitored INTEGER NOT NULL DEFAULT 0   -- rex-lark monitor on：本地轮次结束也发 Done
 );
 CREATE INDEX idx_bindings_block ON bindings(block_id);
 -- rex-lark bind 生成、@bot bind <code> 兑换的一次性码
