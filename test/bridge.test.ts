@@ -58,7 +58,7 @@ function recordingTransport(h: Harness): Transport {
   };
 }
 
-async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Partial<typeof DEFAULT_CONFIG> = {}, bound = true) {
+async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Partial<typeof DEFAULT_CONFIG> = {}, bound = true, monitored = false) {
   const h: Harness = {
     posted: { cards: [], texts: [], reactions: [], unreacts: [] },
     sent: [],
@@ -72,7 +72,10 @@ async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Par
     ...cliOverrides,
   });
   const db = openDb(":memory:");
-  if (bound) Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+  if (bound) {
+    Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+    if (monitored) Bindings.setMonitored(db, CHAT, true);
+  }
   const transport = recordingTransport(h);
   const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver }, cli, transport, log: () => {} });
   bridge.bindInbound();
@@ -117,7 +120,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
   test("done is a one-line card without a screen capture", async () => {
     const { h, bridge } = await setup({ capture: async () => {
       throw new Error("must not capture for done");
-    } });
+    } }, {}, true, true);
     await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards).toHaveLength(1);
@@ -128,7 +131,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
   });
 
   test("done right after an agent reply is suppressed so cards do not stack", async () => {
-    const { h, bridge } = await setup({}, { doneSuppressAfterReplyMs: 1000 });
+    const { h, bridge } = await setup({}, { doneSuppressAfterReplyMs: 1000 }, true, true);
     await bridge.sendFromAgent(BLOCK, "改好了", "reply");
     await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
@@ -137,12 +140,49 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
   });
 
   test("done long after an agent reply still goes out", async () => {
-    const { h, bridge } = await setup({}, { doneSuppressAfterReplyMs: 20 });
+    const { h, bridge } = await setup({}, { doneSuppressAfterReplyMs: 20 }, true, true);
     await bridge.sendFromAgent(BLOCK, "改好了", "reply");
     await sleep(40);
     await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards.at(-1)!.spec.title).toBe("✅ Done");
+    await bridge.stop();
+  });
+
+  test("a locally started turn is silent by default; a Feishu-started turn gets its Done", async () => {
+    const { h, bridge } = await setup();
+    await bridge.handle(status("working", "2026-11-25T10:00:00.000000+08:00")); // typed at the keyboard
+    await bridge.handle(status("done", "2026-11-25T10:00:05.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(0);
+    await h.emit(inbound("跑一下测试")); // injected: the next working is a remote turn
+    await bridge.handle(status("done", "2026-11-25T10:00:06.000000+08:00"));
+    await bridge.handle(status("working", "2026-11-25T10:00:07.000000+08:00"));
+    await bridge.handle(status("done", "2026-11-25T10:00:20.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(1);
+    expect(h.posted.cards[0]!.spec.title).toBe("✅ Done");
+    await bridge.stop();
+  });
+
+  test("monitor on sends Done for local turns too; blocked is never gated", async () => {
+    const { h, bridge, db } = await setup();
+    await h.emit(inbound("monitor on"));
+    expect(Bindings.byChat(db, CHAT)!.monitored).toBe(1);
+    expect(h.posted.texts.at(-1)).toContain("已开启");
+    expect(describeStatus(db, { credentials: "ok" })).toContain("monitor on");
+    await bridge.handle(status("working", "2026-11-25T10:00:00.000000+08:00"));
+    await bridge.handle(status("done", "2026-11-25T10:00:05.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards.at(-1)!.spec.title).toBe("✅ Done");
+    await h.emit(inbound("monitor off"));
+    await bridge.handle(status("working", "2026-11-25T10:00:10.000000+08:00"));
+    await bridge.handle(status("blocked", "2026-11-25T10:00:15.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards.at(-1)!.spec.title).toBe("⛔ blocked · permission"); // blocked always goes out
+    await bridge.handle(status("done", "2026-11-25T10:00:16.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards.at(-1)!.spec.title).toBe("⛔ blocked · permission"); // local done stays silent
     await bridge.stop();
   });
 
@@ -167,7 +207,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
   });
 
   test("a pending done survives a removal; the same status is not sent twice on resync", async () => {
-    const { h, bridge } = await setup({}, { notifyStates: ["blocked", "done"] });
+    const { h, bridge } = await setup({}, { notifyStates: ["blocked", "done"] }, true, true);
     await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
     await bridge.handle({ type: "removed", sessionId: SESSION, blockId: BLOCK, ids: [""] });
     await sleep(90);

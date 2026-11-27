@@ -22,7 +22,8 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
   rex-lark bind [--block <id>] [--ttl <分钟>]
                                       在目标终端里运行：打印一次性 bind id，然后去飞书群里发 @机器人 bind <id>
   rex-lark start [--dry-run]          启动 bridge（--dry-run 只打印卡片，不连飞书）
-  rex-lark status                     查看绑定、待确认的 bind id、线程表
+  rex-lark monitor [on|off]          本地发起的轮次结束是否也发 ✅ Done（在目标终端里运行，不带参数显示状态）
+  rex-lark status                     查看绑定、待确认的 bind id
   rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>]
                                       不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）
   rex-lark send --block <id> [--session <id>] "<text>"
@@ -361,6 +362,35 @@ ${await bridgeStatus()}
   return 0;
 }
 
+async function cmdMonitor(arg: string | undefined): Promise<number> {
+  const blockId = process.env.REX_BLOCK;
+  if (!blockId) {
+    console.error("请在 Rex 终端里运行（会自动带 REX_BLOCK）。");
+    return 1;
+  }
+  const db = openDb(dbPath());
+  try {
+    const binding = Bindings.byBlock(db, blockId);
+    if (!binding) {
+      console.log("这个终端没有绑定飞书会话（先 rex-lark bind 并在群里 bind <id>）。");
+      return 1;
+    }
+    if (arg === undefined) {
+      console.log(`monitor ${binding.monitored ? "on" : "off"}：本地发起的轮次结束${binding.monitored ? "会" : "不会"}发 ✅ Done（飞书发起的轮次总会发）`);
+      return 0;
+    }
+    if (arg !== "on" && arg !== "off") {
+      console.log(USAGE);
+      return 1;
+    }
+    Bindings.setMonitored(db, binding.chat_id, arg === "on");
+    console.log(arg === "on" ? "monitor on：本地轮次结束也会发 ✅ Done（回来记得 off）" : "monitor off：只有飞书发起的轮次结束才发 ✅ Done");
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 async function cmdStatus(): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
@@ -425,6 +455,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdAgentSend("notify", rest);
     case "launchd":
       return cmdLaunchd(rest[0] ?? "");
+    case "monitor":
+      return cmdMonitor(rest[0]);
     default:
       console.log(USAGE);
       return cmd === "help" || cmd === "--help" || cmd === undefined ? 0 : 1;

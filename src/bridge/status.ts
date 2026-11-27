@@ -14,7 +14,7 @@ export function describeStatus(
   } else {
     lines.push(bindings.length ? "绑定（群 → 终端）：" : "绑定：无");
   }
-  for (const b of bindings) lines.push(`  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`);
+  for (const b of bindings) lines.push(`  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}${b.monitored ? "，monitor on" : ""}）`);
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db);
   if (pending.length) {

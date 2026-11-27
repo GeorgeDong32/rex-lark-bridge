@@ -8,7 +8,7 @@
 
 ### 目标（按优先级）
 1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
-2. **状态通知**：被绑定终端进入 `blocked` 时群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）；`error` 可配。
+2. **状态通知**：被绑定终端进入 `blocked` 时群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）——飞书发起的轮次必发，本地发起的轮次仅 `monitor on` 时发；`error` 可配。
 3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 ✅。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
@@ -87,7 +87,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `notifyStates`（默认 `blocked` + `done`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
 4. 去重：`updated_at` 不晚于该终端最近一次已通知的 `updated_at` → 跳过（对账与实时流重叠时靠它）。
 5. 每个终端一个 **800ms 防抖**：新的可通知状态替换待发项；`program_status_removed`（`ids` 含 `""`）只取消待发的 `blocked`（`done` / `error` 按协议在进程退出后存活，照发），并置 `last_state = null`。
-6. `done` 不抓屏：直接发 `✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
+6. `done` 按**轮次来源**决定发不发：进入 `working` 时若紧跟在一次飞书注入之后（`REMOTE_TURN_WINDOW_MS`，60s）记为 remote，否则 local。remote 轮一定发（人在手机上）；local 轮只有该绑定 `monitor on`（`rex-lark monitor on` 或聊天里 `monitor on`）才发——在机器前面干活时不刷 Done。`blocked` 不受此门控。要发的 `done` 不抓屏：`✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
 7. `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"（`notifyBlockClosed`），删状态行和绑定。
 
 卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；末尾一行 `> {工作区} · {终端 label}-{短 id} on {hostLabel} · HH:mm` 引用块放元信息。`rex-lark reply` 的卡片没有标题、正文就是 agent 的话（`notify` 带 `📢 通知` 标题），元信息同样放末尾引用块。
@@ -182,7 +182,8 @@ CREATE TABLE block_state (
 | `rex-lark init` | `registerLarkApp` 扫码建本机 bot（二维码 + 链接）→ 打印 export 行 → 写非敏感 config |
 | `rex-lark bind [--block <id>] [--ttl <分钟>]` | 在目标终端里运行，打印一次性 bind id |
 | `rex-lark start [--dry-run]` | 启动 bridge（含 Unix socket）；`--dry-run` 用 console transport |
-| `rex-lark status` | 绑定、待确认 bind id、rex 路径、凭据是否就位 |
+| `rex-lark monitor [on\|off]` | 在目标终端里运行：本地发起的轮次结束是否也发 ✅ Done；不带参数显示状态 |
+| `rex-lark status` | 绑定（含 monitor 状态）、待确认 bind id、rex 路径、凭据是否就位 |
 | `rex-lark bindings ls \| rm <chat_id> \| add --block <id> --chat <chat_id>` | 不经飞书直接管理绑定（dry-run / 测试） |
 | `rex-lark send --block <id> [--session <id>] "<text>"` | 与入站相同的 `injectText()`（含归属校验），本地调试 |
 | `rex-lark reply "<text>"` / `notify "<text>"` | agent 用：发回本终端绑定的群 |

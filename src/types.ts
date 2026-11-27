@@ -51,6 +51,8 @@ export interface Binding {
   path: string;
   label: string | null;
   bound_at: number;
+  /** 1 when the user asked for Done cards on locally started turns (`rex-lark monitor on`). */
+  monitored: number;
 }
 
 /** One-time code from `rex-lark bind`, redeemed by "@bot bind <code>". */

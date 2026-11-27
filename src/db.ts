@@ -49,6 +49,9 @@ export function openDb(path: string): Database {
     DROP TABLE IF EXISTS kv;
     DROP TABLE IF EXISTS block_threads;
   `);
+  // Added after the first release: existing stores get the column in place.
+  const cols = db.query("PRAGMA table_info(bindings)").all().map((c) => (c as { name: string }).name);
+  if (!cols.includes("monitored")) db.exec("ALTER TABLE bindings ADD COLUMN monitored INTEGER NOT NULL DEFAULT 0");
   return db;
 }
 
@@ -63,12 +66,17 @@ export const Bindings = {
     return (db.query("SELECT * FROM bindings WHERE block_id = ?").get(blockId) as Binding | null) ?? null;
   },
   /** Binding a chat to another tab replaces its previous tab. */
-  add(db: Database, b: Omit<Binding, "bound_at">): void {
+  /** Rebinding a chat moves it to another terminal and resets the monitor switch. */
+  add(db: Database, b: Omit<Binding, "bound_at" | "monitored">): void {
     db.query(
-      `INSERT INTO bindings (chat_id, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO bindings (chat_id, block_id, session_id, path, label, bound_at, monitored) VALUES (?, ?, ?, ?, ?, ?, 0)
        ON CONFLICT(chat_id) DO UPDATE SET block_id = excluded.block_id, session_id = excluded.session_id,
-         path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
+         path = excluded.path, label = excluded.label, bound_at = excluded.bound_at, monitored = 0`,
     ).run(b.chat_id, b.block_id, b.session_id, b.path, b.label, Date.now());
+  },
+  /** `rex-lark monitor on`: Done cards for locally started turns too. */
+  setMonitored(db: Database, chatId: string, on: boolean): boolean {
+    return db.query("UPDATE bindings SET monitored = ? WHERE chat_id = ?").run(on ? 1 : 0, chatId).changes > 0;
   },
   remove(db: Database, chatId: string): boolean {
     return db.query("DELETE FROM bindings WHERE chat_id = ?").run(chatId).changes > 0;

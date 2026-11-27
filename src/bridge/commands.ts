@@ -23,7 +23,7 @@ export function parseThreadId(id: string): { chatId: string; rootId: string } | 
   return { chatId: parts[1]!, rootId: parts[2]! };
 }
 
-export const COMMANDS = ["bind", "unbind", "status", "help"] as const;
+export const COMMANDS = ["bind", "unbind", "status", "monitor", "help"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 /** Mentions arrive as a leading `@name` token (whatever placeholder the channel keeps). */

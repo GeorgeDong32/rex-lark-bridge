@@ -8,7 +8,7 @@ description: 飞书 ↔ Rex 终端桥接（rex-lark）。当用户要把当前�
 绑定后（一机一个 bot，一个群对应一个终端）：
 
 - 用户在群里发 `<文字>`（不需要 @）→ 以 `【rex-lark 飞书投递】（默认用 rex-lark reply 回复）<文字>` 这样一条消息进入本终端——"默认"表示对方在文字里另有要求（如"在终端回复"）时以对方为准。
-- 本终端 agent 进入 `blocked` 时自动推卡片到群里；一轮正常结束会发一行 `✅ Done`（不用自己再 notify 说"做完了"）；`error` 默认不推（`notifyStates` 可开）。
+- 本终端 agent 进入 `blocked` 时自动推卡片到群里；一轮正常结束会发一行 `✅ Done`（不用自己再 notify 说"做完了"）——从飞书发起的轮次必发，用户在终端里敲出来的轮次只有他开了 `rex-lark monitor on` 才发；`error` 默认不推（`notifyStates` 可开）。
 
 ## 看到【rex-lark 飞书投递】开头的消息
 
@@ -26,6 +26,7 @@ rex-lark reply "<回答，Lark markdown>"
 
 ## 用户要求"绑到飞书 / 把进展发到飞书"
 
+- 用户说要离开、要做完提醒：运行 `rex-lark monitor on`（回来 `monitor off`）。
 - 绑定：运行 `rex-lark bind`，把打印的那行原样告诉用户，例如「在飞书里对 Rex on Air 发：bind K7Q2XF」（不用 @；10 分钟内有效，一次性）。
 - 主动汇报：`rex-lark notify "<文字>"`。只在用户要求时用，不要自行推送。
 

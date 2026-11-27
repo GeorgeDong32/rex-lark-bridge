@@ -29,13 +29,18 @@ export const BIND_TTL_MS = 10 * 60 * 1000;
 /** `rex-lark reply` nests under the last @bot message of the group if it is this recent; otherwise top-level. */
 export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 
-const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `@机器人 bind <id>`；`unbind` 解除本群绑定；`status` 查看绑定";
+const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`monitor on|off` 本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
+
+/** A turn that starts this soon after an injection was started from Feishu. */
+export const REMOTE_TURN_WINDOW_MS = 60_000;
 
 export class Bridge {
   private queue: NotifyQueue;
   private chains = new Map<string, Promise<void>>();
   private lastInbound = new Map<string, { messageId: string; threadId: string; at: number }>();
   private lastAgentPost = new Map<string, number>();
+  private lastInjectedAt = new Map<string, number>();
+  private turnOrigin = new Map<string, "remote" | "local">();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
@@ -72,6 +77,11 @@ export class Bridge {
     const { db, config, log } = this.deps;
     if (!Bindings.byBlock(db, blockId)) return;
     const prev = BlockState.get(db, blockId);
+    // Remember who started this turn: a `working` right after an injection is a Feishu-started turn.
+    if (state === "working" && prev?.last_state !== "working") {
+      const injected = this.lastInjectedAt.get(blockId);
+      this.turnOrigin.set(blockId, injected !== undefined && Date.now() - injected < REMOTE_TURN_WINDOW_MS ? "remote" : "local");
+    }
     BlockState.upsert(db, { blockId, sessionId, lastState: state, lastStatusAt: record.updated_at });
     if (reason === "resync" && state === "done") return;
     if (!config.notifyStates.includes(state as ProgramState)) {
@@ -166,6 +176,14 @@ export class Bridge {
     if (!binding) return;
     const workspace = binding.label ?? basename(binding.path);
     if (ev.state === "done") {
+      const origin = this.turnOrigin.get(ev.blockId) ?? "local";
+      if (origin === "local" && !binding.monitored) {
+        // Locally started turn while the user is at the machine: no Done. Feishu-started turns and
+        // `monitor on` terminals always get one.
+        log(`[${shortId(ev.blockId)}] 本地发起的轮次结束，未开 monitor，跳过 done`);
+        BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
+        return;
+      }
       const lastPost = this.lastAgentPost.get(ev.blockId);
       if (lastPost && Date.now() - lastPost < config.doneSuppressAfterReplyMs) {
         // The agent just spoke in the group; a Done right behind it is noise.
@@ -311,7 +329,7 @@ export class Bridge {
         PendingBinds.remove(db, code);
         return reply(
           `✅ 已绑定 ${pending.label}（终端 ${shortId(pending.block_id)}）→ 本群。\n` +
-            "这个终端的 agent 状态会发在这里；在这里直接说话即可注入到它（不用 @）。",
+            "这个终端的 blocked 会发在这里，从飞书发起的轮次结束也会发 ✅ Done；在这里直接说话即可注入到它（不用 @）。离开前在终端里 rex-lark monitor on，本地轮次的 Done 也会发。",
         );
       }
       case "unbind": {
@@ -324,6 +342,14 @@ export class Bridge {
       }
       case "status":
         return reply(describeStatus(db, { credentials: "ok", chatId: msg.chatId }));
+      case "monitor": {
+        const binding = Bindings.byChat(db, msg.chatId);
+        if (!binding) return reply("本群没有绑定，先 bind。");
+        const on = arg.trim().toLowerCase() === "on";
+        if (arg.trim().toLowerCase() !== "off" && !on) return reply("用法：monitor on | off");
+        Bindings.setMonitored(db, msg.chatId, on);
+        return reply(on ? "已开启：本地在终端发起的轮次结束也会发 ✅ Done（离开前开）。" : "已关闭：只有从飞书发起的轮次结束才发 ✅ Done。");
+      }
     }
   }
 
@@ -371,7 +397,10 @@ export class Bridge {
       for (let attempt = 1; ; attempt++) {
         await cli.sendKey(blockId, sessionId, "enter");
         const verdict = await this.submitted(blockId, sessionId, stateBefore, safe);
-        if (verdict === "yes") return { ok: true };
+        if (verdict === "yes") {
+        this.lastInjectedAt.set(blockId, Date.now());
+        return { ok: true };
+      }
         if (verdict === "gone") return { ok: false, reason: "终端已退出" };
         if (attempt >= 2) return { ok: false, reason: "按了两次回车，输入框里仍有文字（可能未提交），请到终端看一眼" };
         this.deps.log(`[${shortId(blockId)}] 回车后输入框仍有文字，再补一次回车`);

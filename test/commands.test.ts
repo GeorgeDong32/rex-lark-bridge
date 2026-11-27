@@ -43,6 +43,7 @@ describe("inbound text", () => {
   test("commands are recognised only by their first word after the mention", () => {
     expect(parseCommand("@rex-mini bind K7Q2XF")).toEqual({ name: "bind", arg: "K7Q2XF" });
     expect(parseCommand("@_user_1 status")).toEqual({ name: "status", arg: "" });
+    expect(parseCommand("monitor on")).toEqual({ name: "monitor", arg: "on" });
     expect(parseCommand("help")).toEqual({ name: "help", arg: "" });
     expect(parseCommand("@rex-mini binder is loose")).toBeNull();
     expect(parseCommand("@rex-mini default")).toBeNull();
