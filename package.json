@@ -1,6 +1,6 @@
 {
   "name": "rex-lark-bridge",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Rex terminal agent status -> Feishu bridge (one bot per machine, one group per directory)",
