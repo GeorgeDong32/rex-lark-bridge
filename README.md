@@ -29,8 +29,8 @@ git clone https://github.com/GeorgeDong32/rex-lark-bridge && cd rex-lark-bridge 
 rex-lark init
 export LARK_APP_ID=cli_xxx LARK_APP_SECRET=xxx     # init 会打印这两行
 
-# 2. 给你的 agent 装 skill，让它知道怎么 reply
-rex-lark skill install          # 软链到 ~/.pi/agent/skills/rex-lark；其他 agent 把 skill/SKILL.md 放进它的 skills 目录
+# 2.（可选）给 agent 装 skill。不装也行：注入模板自带「默认用 rex-lark reply 回复」提示，rex-lark --help 里有全部命令
+rex-lark skill install          # 软链到 ~/.pi/agent/skills/rex-lark；其他 agent 用 --dir 指定它的 skills 目录
 
 # 3. 前台跑一次看看
 rex-lark start                  # Ctrl-C 停；--dry-run 只打印卡片不连飞书
