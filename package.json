@@ -1,9 +1,8 @@
 {
   "name": "rex-lark-bridge",
-  "version": "1.0.0",
-  "private": true,
+  "version": "1.1.0",
   "type": "module",
-  "description": "Rex terminal agent status -> Feishu bridge (one bot per machine, one group per directory)",
+  "description": "Rex 终端 agent ↔ 飞书（Lark）双向桥：blocked/done 推卡片，飞书消息注入终端，agent 用 reply/notify 回群",
   "bin": {
     "rex-lark": "./src/cli.ts"
   },
@@ -23,5 +22,32 @@
     "@types/bun": "1.4.5",
     "@types/qrcode-terminal": "0.12.2",
     "typescript": "7.0.2"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "src",
+    "skill",
+    "DESIGN.md",
+    "README.md"
+  ],
+  "keywords": [
+    "rex",
+    "feishu",
+    "lark",
+    "agent",
+    "terminal",
+    "bridge",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GeorgeDong32/rex-lark-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GeorgeDong32/rex-lark-bridge/issues"
+  },
+  "homepage": {
+    "url": "https://github.com/GeorgeDong32/rex-lark-bridge#readme"
+  },
+  "prepublishOnly": "bun run typecheck && bun test"
 }

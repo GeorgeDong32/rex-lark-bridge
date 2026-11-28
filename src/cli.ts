@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, chmodSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
@@ -19,18 +19,20 @@ const log = (msg: string) => console.error(`[${new Date().toLocaleTimeString("zh
 const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
 
   rex-lark init                       扫码创建本机飞书 bot，打印 LARK_APP_ID / LARK_APP_SECRET 的 export 行
+  rex-lark skill install [--dir <skills 目录>]
+                                      把 agent skill 软链到 ~/.pi/agent/skills/rex-lark（其他 agent 用 --dir 指定它的 skills 目录）
   rex-lark bind [--block <id>] [--ttl <分钟>]
-                                      在目标终端里运行：打印一次性 bind id，然后去飞书群里发 @机器人 bind <id>
+                                      在目标终端里运行：打印一次性 bind id，然后去飞书（群或私聊，不用 @）发 bind <id>
   rex-lark start [--dry-run]          启动 bridge（--dry-run 只打印卡片，不连飞书）
-  rex-lark monitor [on|off]          本机全局：本地发起的轮次结束是否也发 ✅ Done（离开前 on、回来 off；不带参数显示状态）
-  rex-lark status                     查看绑定、待确认的 bind id
+  rex-lark monitor [on|off]           本机全局：本地发起的轮次结束是否也发 ✅ Done（离开前 on、回来 off；不带参数显示状态）
+  rex-lark status                     bridge 存活、绑定、每个终端的 agent 与状态、monitor
   rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>]
                                       不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）
   rex-lark send --block <id> [--session <id>] "<text>"
                                       与飞书入站相同的注入路径（含 agent 存活校验），本地调试用
   rex-lark reply "<text>" [--file <路径>[,…]] | notify "<text>" [--file …]
-                                     agent 回复/通知；--file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
-                                      agent 用：把回答/通知发回本终端绑定的飞书群（经正在跑的 bridge）
+                                      agent 用：把回答/通知发回本终端绑定的飞书群（经正在跑的 bridge）；
+                                      --file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
   rex-lark launchd install | uninstall
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
                                       install 把当前 shell 里的 LARK_APP_ID / LARK_APP_SECRET 写进 ~/.config/rex-lark/env.sh（600）
@@ -411,6 +413,29 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
   }
 }
 
+/** `rex-lark skill install`: symlink the bundled agent skill into an agent's skills directory. */
+async function cmdSkillInstall(args: string[]): Promise<number> {
+  const dir = flag(args, "--dir") ?? join(homedir(), ".pi", "agent", "skills");
+  const source = join(import.meta.dir, "..", "skill");
+  const target = join(dir, "rex-lark");
+  if (!existsSync(join(source, "SKILL.md"))) {
+    console.error(`找不到 skill：${source}`);
+    return 1;
+  }
+  mkdirSync(dir, { recursive: true });
+  if (existsSync(target)) {
+    if (realpathSync(target) === realpathSync(source)) {
+      console.log(`已经装好：${target} → ${source}`);
+      return 0;
+    }
+    console.error(`${target} 已存在且不是本包的 skill，先处理它`);
+    return 1;
+  }
+  symlinkSync(source, target);
+  console.log(`已安装：${target} → ${source}`);
+  return 0;
+}
+
 async function cmdStatus(): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
@@ -463,6 +488,10 @@ async function cmdSend(args: string[]): Promise<number> {
 }
 
 async function main(argv: string[]): Promise<number> {
+  if (typeof Bun === "undefined") {
+    console.error("rex-lark 需要 Bun 运行时（https://bun.sh）；用 bun 运行或 bun add -g 安装。");
+    return 1;
+  }
   // Everything this process creates (state db, socket, inbox files) is owner-only.
   process.umask(0o077);
   const [cmd, ...rest] = argv;
@@ -475,6 +504,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdStart(rest.includes("--dry-run"));
     case "status":
       return cmdStatus();
+    case "skill":
+      return rest[0] === "install" ? cmdSkillInstall(rest) : (console.log(USAGE), 1);
     case "bindings":
       return cmdBindings(rest);
     case "send":

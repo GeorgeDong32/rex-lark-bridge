@@ -1,0 +1,97 @@
+# rex-lark-bridge
+
+把 [Rex](https://github.com/superlogical-ai/rex) 终端里的 agent 和飞书（Lark）连起来的双向桥，Bun 单进程：
+
+- **终端 → 飞书**：agent 卡住（blocked，带截屏尾部）时推卡片到绑定的群或私聊；一轮正常结束发一行 `✅ Done`（从飞书发起的轮次必发，本地敲出来的轮次离开前 `rex-lark monitor on` 才发）。
+- **飞书 → 终端**：群里/私聊里不用 @，每句话都注入到绑定的终端；图片和文件下载到本地并把路径一起带过去。
+- **agent → 飞书**：agent 用 `rex-lark reply` 把回答作为引用回复发回去（顺手撤掉那条消息的 OK 反应），`rex-lark notify` 发顶层通知，`--file` 发图片/文件。
+
+**一会话 ↔ 一终端**：在目标终端里 `rex-lark bind` 拿一次性 bind id，去飞书里发 `bind <id>`，10 分钟内有效。一机一 bot，绑定关系按机器存。
+
+## 前置
+
+- macOS + [Rex](https://github.com/superlogical-ai/rex)（终端复用器，bridge 通过它的 CLI 读 7501 状态、打字、回车、截屏）
+- [Bun](https://bun.sh) ≥ 1.4（运行时；不依赖 Node）
+- 飞书账号（能自建企业自建应用）；agent 可以是 pi、Devin、Antigravity、Claude Code 等任何会发 OSC 7501 状态的 TUI
+
+## 安装
+
+```sh
+bun add -g rex-lark-bridge        # npm 发布后
+# 或者从源码：
+git clone https://github.com/GeorgeDong32/rex-lark-bridge && cd rex-lark-bridge && bun install && bun link
+```
+
+## 5 步上手
+
+```sh
+# 1. 扫码创建本机 bot（权限和事件订阅由扫码流程自动配置），拿到凭据
+rex-lark init
+export LARK_APP_ID=cli_xxx LARK_APP_SECRET=xxx     # init 会打印这两行
+
+# 2. 给你的 agent 装 skill，让它知道怎么 reply
+rex-lark skill install          # 软链到 ~/.pi/agent/skills/rex-lark；其他 agent 把 skill/SKILL.md 放进它的 skills 目录
+
+# 3. 前台跑一次看看
+rex-lark start                  # Ctrl-C 停；--dry-run 只打印卡片不连飞书
+
+# 4. 在要让飞书看到的那个 agent 终端里运行，然后去飞书（群或私聊都行）发 bind <id>
+rex-lark bind                   # 不用 @ 机器人
+
+# 5. 满意后装成 launchd 常驻（登录即起、崩溃自动拉起）
+rex-lark launchd install        # 把当前 shell 里的 LARK_APP_ID/SECRET 写进 ~/.config/rex-lark/env.sh（600）
+rex-lark launchd status
+```
+
+离开机器前 `rex-lark monitor on`（本机全局）：本地发起的轮次结束也会发 `✅ Done`，并给每个绑定的终端注入一行"用户已离开"的系统提示，让 agent 把结果摘要 `rex-lark reply` 回群；回来 `rex-lark monitor off`。
+
+## 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `rex-lark init` | 扫码创建本机飞书 bot |
+| `rex-lark bind [--block <id>] [--ttl <分钟>]` | 在目标终端里运行，打印一次性 bind id |
+| `rex-lark start [--dry-run]` | 启动 bridge |
+| `rex-lark status` | bridge 存活、绑定、每个绑定终端的 agent 与状态、monitor |
+| `rex-lark monitor [on\|off]` | 本机全局开关 |
+| `rex-lark bindings ls \| rm <chat_id> \| add …` | 不经飞书管理绑定 |
+| `rex-lark send --block <id> "<text>"` | 走与飞书入站相同的注入路径，调试用 |
+| `rex-lark reply "<text>" [--file <路径>[,…]]` | agent 回答：引用回复最近一条飞书消息 |
+| `rex-lark notify "<text>" [--file …]` | agent 通知：顶层卡片 |
+| `rex-lark launchd install \| uninstall \| restart \| status` | 常驻 |
+
+飞书里的命令（不用 @）：`bind <id>`、`unbind`、`status`、`monitor on|off`、`help`。
+
+## 配置
+
+`~/.config/rex-lark/config.json`，非敏感；密钥只在环境变量 `LARK_APP_ID` / `LARK_APP_SECRET`（launchd 安装时写进 `env.sh`，权限 600）。常用项：
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `notifyStates` | `["blocked", "done"]` | 哪些状态推卡片（`error` 可加） |
+| `inboundTemplate` | `{prefix}（默认用 rex-lark reply 回复）{text}` | 注入终端的单行模板；提示在前、写明"默认"，用户原文在最后 |
+| `monitorBroadcast` | `true` | `monitor on` 时向所有绑定终端注入离开提示 |
+| `doneSuppressAfterReplyMs` | `60000` | agent 刚 reply/notify 过就跳过 Done |
+| `remoteTurnWindowMs` | `60000` | 注入后多久内进入 working 算飞书发起的轮次 |
+| `inboxMaxBytes` | `209715200` | 附件目录总量上限，超了从最旧的删（保留 7 天，每天 03:00 清） |
+| `submitDelayMs` / `submitVerifyMs` | `1200` / `2500` | 打字后到回车的间隔、回车后的提交验证窗口 |
+
+## 权限说明
+
+`rex-lark init` 的扫码流程会配好默认权限和事件订阅。**群里不 @ 也能收到消息**需要 `im:message.group_msg`（接收群聊中所有消息），这是敏感权限：到开发者后台「权限管理」开通，然后**创建版本并发布**才生效——企业租户通常要管理员审批。没开通时只有 @ 机器人的消息会进来。
+
+## 常见问题
+
+- **同一台机器只能跑一个 bridge**：两个实例会分摊飞书事件、重复注入。`rex-lark start` 发现 socket 上已有 bridge 会拒绝启动；`launchd install` 同理。
+- **每个部署的 bot 显示名要唯一**，否则飞书里拉群、搜索时分不清。
+- **注入失败提示"按了两次回车"**：bridge 已经做了打字 → 等 1.2s → 回车 → 验证 → 补回车的配方（Devin、Antigravity 等 Ink TUI 会丢弃紧跟粘贴的回车）。如果还失败，多半是终端里的 agent 没在 7501 根状态里（不是受支持的 TUI）。
+- **飞书卡片 Markdown 只认 HTML 实体**转义，`_` 要写 `&#95;`；bridge 内部已处理，自己拼卡片时注意。
+- **agent 回复后消息上的 OK 反应会撤掉**：OK 只表示"已送进终端"，留着就是"收到了还没答"。
+
+## 安全
+
+经历过两轮安全审计（源码审查），加固项见 [DESIGN.md](DESIGN.md) 第 8 节：聊天里的 `status` 不显示 bind 码和其它群的拓扑、注入文字剥控制字符、附件限额与清理、socket 请求体上限、状态库和 socket 仅本用户可读写、`umask 077`。
+
+## License
+
+待定。
