@@ -12,7 +12,7 @@ import { createLarkTransport } from "./bridge/lark.ts";
 import { startLocalServer } from "./bridge/local-server.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
 import { watchRexEvents } from "./bridge/rex-watcher.ts";
-import { describeStatus } from "./bridge/status.ts";
+import { describeLiveBindings, describeStatus } from "./bridge/status.ts";
 
 const log = (msg: string) => console.error(`[${new Date().toLocaleTimeString("zh-CN", { hour12: false })}] ${msg}`);
 
@@ -107,7 +107,16 @@ async function cmdBindings(args: string[]): Promise<number> {
   try {
     if (sub === "ls" || sub === "list" || sub === undefined) {
       const list = Bindings.list(db);
-      console.log(list.length ? list.map((b) => `${b.chat_id}\t${b.label ?? b.path}\t终端 ${shortId(b.block_id)}`).join("\n") : "没有绑定");
+      if (!list.length) {
+        console.log("没有绑定");
+        return 0;
+      }
+      const config = loadConfig();
+      const cli = new RexCli(resolveRexBin(config.rexBin));
+      for (const b of list) {
+        const live = (await describeLiveBindings(cli, [b])).trim();
+        console.log(`${b.chat_id}\t${b.label ?? b.path}\t${live.replace(/^.*终端 \w+：/, "")}`);
+      }
       return 0;
     }
     if (!target) {
@@ -385,15 +394,25 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
 async function cmdStatus(): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
-  const rexBin = (() => {
-    try {
-      return resolveRexBin(config.rexBin);
-    } catch (err) {
-      return `不可用：${err instanceof Error ? err.message : String(err)}`;
-    }
-  })();
+  let rexBin: string | null = null;
+  let rexBinError: string | null = null;
+  try {
+    rexBin = resolveRexBin(config.rexBin);
+  } catch (err) {
+    rexBinError = err instanceof Error ? err.message : String(err);
+  }
   console.log(await bridgeStatus());
-  console.log(describeStatus(db, { rexBin, credentials: readCredentials() ? "ok" : "missing" }));
+  const bindings = Bindings.list(db);
+  console.log(
+    describeStatus(db, {
+      rexBin: rexBin ?? `不可用：${rexBinError}`,
+      credentials: readCredentials() ? "ok" : "missing",
+    }),
+  );
+  if (bindings.length && rexBin) {
+    console.log("终端现状：");
+    console.log(await describeLiveBindings(new RexCli(rexBin), bindings));
+  }
   db.close();
   return 0;
 }

@@ -187,8 +187,8 @@ CREATE TABLE block_state (
 | `rex-lark bind [--block <id>] [--ttl <分钟>]` | 在目标终端里运行，打印一次性 bind id |
 | `rex-lark start [--dry-run]` | 启动 bridge（含 Unix socket）；`--dry-run` 用 console transport |
 | `rex-lark monitor [on\|off]` | 本机全局：本地发起的轮次结束是否也发 ✅ Done；不带参数显示状态 |
-| `rex-lark status` | 绑定（含 monitor 状态）、待确认 bind id、rex 路径、凭据是否就位 |
-| `rex-lark bindings ls \| rm <chat_id> \| add --block <id> --chat <chat_id>` | 不经飞书直接管理绑定（dry-run / 测试） |
+| `rex-lark status` | bridge 存活、绑定（含 monitor 状态）、待确认 bind id、rex 路径、凭据是否就位，以及每个绑定终端的**现状**（7501 的 app 或前台进程名 · 状态，或"终端已关闭"） |
+| `rex-lark bindings ls \| rm <chat_id> \| add --block <id> --chat <chat_id>` | 不经飞书直接管理绑定（dry-run / 测试）；`ls` 每行带终端现状（agent · 状态） |
 | `rex-lark send --block <id> [--session <id>] "<text>"` | 与入站相同的 `injectText()`（含归属校验），本地调试 |
 | `rex-lark reply "<text>"` / `notify "<text>"` | agent 用：发回本终端绑定的群 |
 | `rex-lark launchd install \| uninstall \| restart \| status` | 装成 launchd 用户代理（`~/Library/LaunchAgents/rex-lark-bridge.plist`，登录即起、崩溃拉起）；密钥写 `~/.config/rex-lark/env.sh`（600）由 wrapper source；日志 `~/Library/Logs/rex-lark-bridge.log`；`status` 经 socket `GET /v1/status` 看 bridge 活没活 |
