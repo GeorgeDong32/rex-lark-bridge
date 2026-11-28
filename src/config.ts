@@ -20,6 +20,10 @@ export interface Config {
   doneSuppressAfterReplyMs: number;
   /** Total budget for downloaded attachments; the oldest are evicted beyond it. */
   inboxMaxBytes: number;
+  /** Tell every bound terminal when the user leaves or comes back (one injected line each). */
+  monitorBroadcast: boolean;
+  monitorAwayText: string;
+  monitorBackText: string;
   rexBin: string | null;
   debounceMs: number;
   tailLines: number;
@@ -41,6 +45,9 @@ export const DEFAULT_CONFIG: Config = {
   submitVerifyMs: 2500,
   doneSuppressAfterReplyMs: 60_000,
   inboxMaxBytes: 200 * 1024 * 1024,
+  monitorBroadcast: true,
+  monitorAwayText: "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。",
+  monitorBackText: "【rex-lark 系统提示】用户回来了（monitor off），无需回复这条。",
   rexBin: null,
   debounceMs: 800,
   tailLines: 30,
@@ -83,6 +90,9 @@ export function loadConfig(): Config {
     submitVerifyMs: typeof raw.submitVerifyMs === "number" ? raw.submitVerifyMs : DEFAULT_CONFIG.submitVerifyMs,
     doneSuppressAfterReplyMs: typeof raw.doneSuppressAfterReplyMs === "number" ? raw.doneSuppressAfterReplyMs : DEFAULT_CONFIG.doneSuppressAfterReplyMs,
     inboxMaxBytes: typeof raw.inboxMaxBytes === "number" ? raw.inboxMaxBytes : DEFAULT_CONFIG.inboxMaxBytes,
+    monitorBroadcast: typeof raw.monitorBroadcast === "boolean" ? raw.monitorBroadcast : DEFAULT_CONFIG.monitorBroadcast,
+    monitorAwayText: typeof raw.monitorAwayText === "string" ? raw.monitorAwayText : DEFAULT_CONFIG.monitorAwayText,
+    monitorBackText: typeof raw.monitorBackText === "string" ? raw.monitorBackText : DEFAULT_CONFIG.monitorBackText,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),

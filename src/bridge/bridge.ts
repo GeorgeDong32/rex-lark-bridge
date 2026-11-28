@@ -41,6 +41,8 @@ export class Bridge {
   private lastAgentPost = new Map<string, number>();
   private lastInjectedAt = new Map<string, number>();
   private turnOrigin = new Map<string, "remote" | "local">();
+  /** Terminals whose next Done is just the acknowledgement of a monitor broadcast. */
+  private suppressNextDone = new Set<string>();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
@@ -176,6 +178,11 @@ export class Bridge {
     if (!binding) return;
     const workspace = binding.label ?? basename(binding.path);
     if (ev.state === "done") {
+      if (this.suppressNextDone.delete(ev.blockId)) {
+        log(`[${shortId(ev.blockId)}] 广播触发的确认轮，跳过 done`);
+        BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
+        return;
+      }
       const origin = this.turnOrigin.get(ev.blockId) ?? "local";
       if (origin === "local" && !Monitor.get(db)) {
         // Locally started turn while the user is at the machine: no Done. Feishu-started turns
@@ -347,9 +354,43 @@ export class Bridge {
         const on = arg.trim().toLowerCase() === "on";
         if (arg.trim().toLowerCase() !== "off" && !on) return reply("用法：monitor on | off");
         Monitor.set(db, on);
-        return reply(on ? "monitor on（本机全局）：所有终端本地发起的轮次结束也会发 ✅ Done（离开前开）。" : "monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
+        await reply(on ? "monitor on（本机全局）：所有终端本地发起的轮次结束也会发 ✅ Done。" : "monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
+        if (this.deps.config.monitorBroadcast) {
+          const r = await this.broadcastMonitor(on);
+          if (r.delivered.length || r.skipped.length) {
+            await reply(`已通知 ${r.delivered.length} 个终端${r.skipped.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}。`);
+          }
+        }
       }
     }
+  }
+
+  /**
+   * `monitor on|off`: tell every bound terminal. The injected line makes each idle agent run a short
+   * turn, so that turn's Done card is suppressed; a terminal that is already working gets the line
+   * queued and keeps its own Done.
+   */
+  async broadcastMonitor(on: boolean): Promise<{ delivered: string[]; skipped: string[] }> {
+    const { cli, config, db } = this.deps;
+    const text = on ? config.monitorAwayText : config.monitorBackText;
+    const delivered: string[] = [];
+    const skipped: string[] = [];
+    for (const b of Bindings.list(db)) {
+      const name = `${b.label ?? b.path}（${shortId(b.block_id)}）`;
+      if (!(await cli.inspectBlock(b.block_id, b.session_id).catch(() => null))) {
+        skipped.push(`${name}：已关闭`);
+        continue;
+      }
+      const root = rootRecord((await cli.programStatus(b.block_id, b.session_id).catch(() => ({ records: [] }))).records);
+      if (root?.state !== "working") this.suppressNextDone.add(b.block_id);
+      const r = await this.injectText(b.block_id, b.session_id, text);
+      if (r.ok) delivered.push(name);
+      else {
+        this.suppressNextDone.delete(b.block_id);
+        skipped.push(`${name}：${r.reason}`);
+      }
+    }
+    return { delivered, skipped };
   }
 
   /** Run `fn` after everything already queued for this block. */

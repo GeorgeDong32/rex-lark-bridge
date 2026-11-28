@@ -190,6 +190,10 @@ async function cmdStart(dryRun: boolean): Promise<number> {
     sockPath: sockPath(),
     status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
     send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind),
+    monitor: async (on) => {
+      Monitor.set(db, on);
+      return config.monitorBroadcast ? bridge.broadcastMonitor(on) : { delivered: [], skipped: [] };
+    },
   });
   log(`${dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${sockPath()}`);
 
@@ -383,8 +387,21 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
       console.log(USAGE);
       return 1;
     }
-    Monitor.set(db, arg === "on");
-    console.log(arg === "on" ? "monitor on（本机全局）：所有终端本地轮次结束也会发 ✅ Done（回来记得 off）" : "monitor off（本机全局）：只有飞书发起的轮次结束才发 ✅ Done");
+    const on = arg === "on";
+    // Through the running bridge when possible: it owns the broadcast and the Done suppression.
+    let viaBridge = false;
+    try {
+      const res = await fetch("http://rex-lark/v1/monitor", { unix: sockPath(), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }), signal: AbortSignal.timeout(120_000) });
+      if (res.ok) {
+        const r = (await res.json()) as { delivered: number; skipped: string[] };
+        console.log(`monitor ${arg}（本机全局，经 bridge）：已通知 ${r.delivered} 个终端${r.skipped.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}`);
+        viaBridge = true;
+      }
+    } catch {
+      // no bridge: fall through to the local switch
+    }
+    Monitor.set(db, on);
+    if (!viaBridge) console.log(`monitor ${arg}（本机全局）：bridge 未运行，只切了开关、没有通知终端`);
     return 0;
   } finally {
     db.close();
