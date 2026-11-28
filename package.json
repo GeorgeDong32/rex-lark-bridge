@@ -23,7 +23,7 @@
     "@types/qrcode-terminal": "0.12.2",
     "typescript": "7.0.2"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "files": [
     "src",
     "skill",

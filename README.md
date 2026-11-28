@@ -94,4 +94,4 @@ rex-lark launchd status
 
 ## License
 
-待定。
+[MIT](LICENSE)
