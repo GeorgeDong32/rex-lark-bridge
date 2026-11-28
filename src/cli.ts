@@ -190,7 +190,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   const server = await startLocalServer({
     sockPath: sockPath(),
     status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
-    send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind),
+    send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? []),
     monitor: async (on) => {
       Monitor.set(db, on);
       return on && config.monitorBroadcast ? bridge.broadcastMonitor() : null;
