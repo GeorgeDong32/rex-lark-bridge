@@ -192,7 +192,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
     send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind),
     monitor: async (on) => {
       Monitor.set(db, on);
-      return config.monitorBroadcast ? bridge.broadcastMonitor(on) : { delivered: [], skipped: [] };
+      return on && config.monitorBroadcast ? bridge.broadcastMonitor() : null;
     },
   });
   log(`${dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${sockPath()}`);
@@ -393,8 +393,8 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
     try {
       const res = await fetch("http://rex-lark/v1/monitor", { unix: sockPath(), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }), signal: AbortSignal.timeout(120_000) });
       if (res.ok) {
-        const r = (await res.json()) as { delivered: number; skipped: string[] };
-        console.log(`monitor ${arg}（本机全局，经 bridge）：已通知 ${r.delivered} 个终端${r.skipped.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}`);
+        const r = (await res.json()) as { delivered?: string[]; skipped?: string[] };
+        console.log(`monitor ${arg}（本机全局）${r.delivered ? `：已通知 ${r.delivered.length} 个终端${r.skipped?.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}` : "：只有从飞书发起的轮次结束才发 ✅ Done"}`);
         viaBridge = true;
       }
     } catch {

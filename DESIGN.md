@@ -87,7 +87,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `notifyStates`（默认 `blocked` + `done`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
 4. 去重：`updated_at` 不晚于该终端最近一次已通知的 `updated_at` → 跳过（对账与实时流重叠时靠它）。
 5. 每个终端一个 **800ms 防抖**：新的可通知状态替换待发项；`program_status_removed`（`ids` 含 `""`）只取消待发的 `blocked`（`done` / `error` 按协议在进程退出后存活，照发），并置 `last_state = null`。
-6. `done` 按**轮次来源**决定发不发：进入 `working` 时若紧跟在一次飞书注入之后（`REMOTE_TURN_WINDOW_MS`，60s）记为 remote，否则 local。remote 轮一定发（人在手机上）；local 轮只有本机 `monitor on`（全局开关，`rex-lark monitor on` 或聊天里 `monitor on`）才发——在机器前面干活时不刷 Done；离开时一键全开、回来一键全关。开着 `monitorBroadcast`（默认）时，`monitor on|off` 还会向本机每个绑定终端注入一行系统提示（`monitorAwayText` / `monitorBackText`："用户已离开…之后每轮结束用 rex-lark reply 发摘要" / "用户回来了，无需回复这条"），让 agent 知道人在不在；注入前若该终端不在 `working`，则它为这条提示跑的确认轮**不发 Done**（`suppressNextDone`），正在干活的终端则是排队消费、Done 照常。终端已关闭或 agent 不在则跳过。`rex-lark monitor` 经 bridge 的 socket `POST /v1/monitor` 执行，广播与抑制都在 bridge 进程内；bridge 未运行时只切开关。`blocked` 不受此门控。要发的 `done` 不抓屏：`✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
+6. `done` 按**轮次来源**决定发不发：进入 `working` 时若紧跟在一次飞书注入之后（`REMOTE_TURN_WINDOW_MS`，60s）记为 remote，否则 local。remote 轮一定发（人在手机上）；local 轮只有本机 `monitor on`（全局开关，`rex-lark monitor on` 或聊天里 `monitor on`）才发——在机器前面干活时不刷 Done；离开时一键全开、回来一键全关。开着 `monitorBroadcast`（默认）时，`monitor on` 还会向本机每个绑定终端注入一行系统提示（`monitorAwayText`："用户已离开…之后每轮结束用 rex-lark reply 发摘要；用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要"）；`monitor off` 只切开关、不打扰任何 agent（用户回来后会直接和 agent 说话，agent 自己能感知）；注入前若该终端不在 `working`，则它为这条提示跑的确认轮**不发 Done**（`suppressNextDone`），正在干活的终端则是排队消费、Done 照常。终端已关闭或 agent 不在则跳过。`rex-lark monitor` 经 bridge 的 socket `POST /v1/monitor` 执行，广播与抑制都在 bridge 进程内；bridge 未运行时只切开关。`blocked` 不受此门控。要发的 `done` 不抓屏：`✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
 7. `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"（`notifyBlockClosed`），删状态行和绑定。
 
 卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；末尾一行 `> {工作区} · {终端 label}-{短 id} on {hostLabel} · HH:mm` 引用块放元信息。`rex-lark reply` 的卡片没有标题、正文就是 agent 的话（`notify` 带 `📢 通知` 标题），元信息同样放末尾引用块。
@@ -165,8 +165,7 @@ CREATE TABLE block_state (
   "doneSuppressAfterReplyMs": 60000,
   "inboxMaxBytes": 209715200,
   "monitorBroadcast": true,
-  "monitorAwayText": "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。",
-  "monitorBackText": "【rex-lark 系统提示】用户回来了（monitor off），无需回复这条。",
+  "monitorAwayText": "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要。",
   "notifyBlockClosed": true,
   "inboundPrefix": "【rex-lark 飞书投递】",
   "inboundTemplate": "{prefix}（默认用 rex-lark reply 回复）{text}",

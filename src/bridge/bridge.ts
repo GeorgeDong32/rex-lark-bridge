@@ -354,9 +354,10 @@ export class Bridge {
         const on = arg.trim().toLowerCase() === "on";
         if (arg.trim().toLowerCase() !== "off" && !on) return reply("用法：monitor on | off");
         Monitor.set(db, on);
-        await reply(on ? "monitor on（本机全局）：所有终端本地发起的轮次结束也会发 ✅ Done。" : "monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
+        if (!on) return reply("monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
+        await reply("monitor on（本机全局）：所有终端本地发起的轮次结束也会发 ✅ Done。");
         if (this.deps.config.monitorBroadcast) {
-          const r = await this.broadcastMonitor(on);
+          const r = await this.broadcastMonitor();
           if (r.delivered.length || r.skipped.length) {
             await reply(`已通知 ${r.delivered.length} 个终端${r.skipped.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}。`);
           }
@@ -366,13 +367,13 @@ export class Bridge {
   }
 
   /**
-   * `monitor on|off`: tell every bound terminal. The injected line makes each idle agent run a short
-   * turn, so that turn's Done card is suppressed; a terminal that is already working gets the line
-   * queued and keeps its own Done.
+   * `monitor on`: tell every bound terminal the user left. The injected line makes each idle agent run
+   * a short turn, so that turn's Done card is suppressed; a terminal that is already working gets the
+   * line queued and keeps its own Done. Coming back is silent: the user simply talks to the agents.
    */
-  async broadcastMonitor(on: boolean): Promise<{ delivered: string[]; skipped: string[] }> {
+  async broadcastMonitor(): Promise<{ delivered: string[]; skipped: string[] }> {
     const { cli, config, db } = this.deps;
-    const text = on ? config.monitorAwayText : config.monitorBackText;
+    const text = config.monitorAwayText;
     const delivered: string[] = [];
     const skipped: string[] = [];
     for (const b of Bindings.list(db)) {

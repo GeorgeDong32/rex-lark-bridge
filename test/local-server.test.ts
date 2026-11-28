@@ -11,7 +11,7 @@ describe("local server", () => {
     const server = await startLocalServer({
       sockPath,
       status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 2, botName: "Rex on Air" }),
-      monitor: async (on) => ({ delivered: on ? ["a", "b", "c"] : [], skipped: on ? [] : ["x：已关闭"] }),
+      monitor: async (on) => (on ? { delivered: ["a", "b", "c"], skipped: [] } : null),
       send: async (b) => {
         seen.push(b);
         return b.text === "fail" ? { ok: false, reason: "no binding" } : { ok: true, chatId: "oc" };

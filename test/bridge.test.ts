@@ -179,11 +179,12 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await sleep(90);
     expect(h.posted.cards.at(-1)!.spec.title).toBe("✅ Done");
     await h.emit(inbound("monitor off"));
-    await bridge.handle(status("working", "2026-11-25T10:00:10.000000+08:00"));
-    await bridge.handle(status("blocked", "2026-11-25T10:00:15.000000+08:00"));
+    // Well past the remote window: these turns are typed at the keyboard.
+    await bridge.handle(status("working", "2026-11-25T10:05:00.000000+08:00"));
+    await bridge.handle(status("blocked", "2026-11-25T10:05:05.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards.at(-1)!.spec.title).toBe("⛔ blocked · permission"); // blocked always goes out
-    await bridge.handle(status("done", "2026-11-25T10:00:16.000000+08:00"));
+    await bridge.handle(status("done", "2026-11-25T10:05:06.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards.at(-1)!.spec.title).toBe("⛔ blocked · permission"); // local done stays silent
     await bridge.stop();
@@ -193,7 +194,9 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     const { h, bridge, db } = await setup();
     await h.emit(inbound("monitor on"));
     expect(Monitor.get(db)).toBe(true);
-    expect(h.sent).toEqual(["【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。"]);
+    expect(h.sent).toEqual([
+      "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要。",
+    ]);
     expect(h.posted.texts.at(-1)).toContain("已通知 1 个终端");
     await bridge.handle(status("working", "2026-11-25T10:00:00.000000+08:00"));
     await bridge.handle(status("done", "2026-11-25T10:00:05.000000+08:00")); // the agent acknowledging
@@ -204,13 +207,14 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await sleep(90);
     expect(h.posted.cards.at(-1)!.spec.title).toBe("✅ Done");
     await h.emit(inbound("monitor off"));
-    expect(h.sent.at(-1)).toBe("【rex-lark 系统提示】用户回来了（monitor off），无需回复这条。");
+    expect(h.sent).toHaveLength(1); // coming back is silent: the user just talks to the agents
+    expect(Monitor.get(db)).toBe(false);
     await bridge.stop();
   });
 
   test("a closed bound terminal is skipped by the broadcast", async () => {
     const { h, bridge } = await setup({ inspectBlock: async () => null });
-    const r = await bridge.broadcastMonitor(true);
+    const r = await bridge.broadcastMonitor();
     expect(r.delivered).toEqual([]);
     expect(r.skipped[0]).toContain("已关闭");
     expect(h.sent).toEqual([]);
