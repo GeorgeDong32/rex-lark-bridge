@@ -31,8 +31,6 @@ export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 
 const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`monitor on|off` 本机所有终端本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
 
-/** A turn that starts this soon after an injection was started from Feishu. */
-export const REMOTE_TURN_WINDOW_MS = 60_000;
 
 export class Bridge {
   private queue: NotifyQueue;
@@ -82,7 +80,8 @@ export class Bridge {
     // Remember who started this turn: a `working` right after an injection is a Feishu-started turn.
     if (state === "working" && prev?.last_state !== "working") {
       const injected = this.lastInjectedAt.get(blockId);
-      this.turnOrigin.set(blockId, injected !== undefined && Date.now() - injected < REMOTE_TURN_WINDOW_MS ? "remote" : "local");
+      const window = config.remoteTurnWindowMs;
+      this.turnOrigin.set(blockId, injected !== undefined && Date.now() - injected < window ? "remote" : "local");
     }
     BlockState.upsert(db, { blockId, sessionId, lastState: state, lastStatusAt: record.updated_at });
     if (reason === "resync" && state === "done") return;

@@ -164,7 +164,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
   });
 
   test("monitor on (machine-wide) sends Done for local turns too; blocked is never gated", async () => {
-    const { h, bridge, db } = await setup();
+    const { h, bridge, db } = await setup({}, { remoteTurnWindowMs: 40 });
     await h.emit(inbound("monitor on"));
     expect(Monitor.get(db)).toBe(true);
     expect(h.posted.texts.some((t) => t.includes("monitor on"))).toBe(true);
@@ -179,7 +179,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await sleep(90);
     expect(h.posted.cards.at(-1)!.spec.title).toBe("✅ Done");
     await h.emit(inbound("monitor off"));
-    // Well past the remote window: these turns are typed at the keyboard.
+    await sleep(60); // past the remote window: what follows is typed at the keyboard
     await bridge.handle(status("working", "2026-11-25T10:05:00.000000+08:00"));
     await bridge.handle(status("blocked", "2026-11-25T10:05:05.000000+08:00"));
     await sleep(90);

@@ -18,6 +18,8 @@ export interface Config {
   submitVerifyMs: number;
   /** Skip the Done card when the agent already posted a reply or notice this recently: no stacked cards. */
   doneSuppressAfterReplyMs: number;
+  /** A `working` that starts this soon after an injection counts as a Feishu-started turn. */
+  remoteTurnWindowMs: number;
   /** Total budget for downloaded attachments; the oldest are evicted beyond it. */
   inboxMaxBytes: number;
   /** Tell every bound terminal when the user leaves (one injected line each); coming back is silent. */
@@ -43,6 +45,7 @@ export const DEFAULT_CONFIG: Config = {
   submitDelayMs: 1200,
   submitVerifyMs: 2500,
   doneSuppressAfterReplyMs: 60_000,
+  remoteTurnWindowMs: 60_000,
   inboxMaxBytes: 200 * 1024 * 1024,
   monitorBroadcast: true,
   monitorAwayText: "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要。",
@@ -87,6 +90,7 @@ export function loadConfig(): Config {
     submitDelayMs: typeof raw.submitDelayMs === "number" ? raw.submitDelayMs : DEFAULT_CONFIG.submitDelayMs,
     submitVerifyMs: typeof raw.submitVerifyMs === "number" ? raw.submitVerifyMs : DEFAULT_CONFIG.submitVerifyMs,
     doneSuppressAfterReplyMs: typeof raw.doneSuppressAfterReplyMs === "number" ? raw.doneSuppressAfterReplyMs : DEFAULT_CONFIG.doneSuppressAfterReplyMs,
+    remoteTurnWindowMs: typeof raw.remoteTurnWindowMs === "number" ? raw.remoteTurnWindowMs : DEFAULT_CONFIG.remoteTurnWindowMs,
     inboxMaxBytes: typeof raw.inboxMaxBytes === "number" ? raw.inboxMaxBytes : DEFAULT_CONFIG.inboxMaxBytes,
     monitorBroadcast: typeof raw.monitorBroadcast === "boolean" ? raw.monitorBroadcast : DEFAULT_CONFIG.monitorBroadcast,
     monitorAwayText: typeof raw.monitorAwayText === "string" ? raw.monitorAwayText : DEFAULT_CONFIG.monitorAwayText,
