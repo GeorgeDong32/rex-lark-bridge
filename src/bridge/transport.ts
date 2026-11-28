@@ -30,6 +30,8 @@ export interface Transport {
   onMessage(handler: InboundHandler): void;
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */
   fetchResources?(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
+  /** `rex-lark reply --file`: upload a local file and post it as an image / file message. */
+  postFile?(chatId: string, path: string): Promise<{ kind: "image" | "file"; name: string }>;
   /** Bot name as Feishu shows it; absent on transports that cannot look it up. */
   botName?(): Promise<string | undefined>;
 }

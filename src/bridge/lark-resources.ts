@@ -23,7 +23,7 @@ export interface ResourceFetcher {
 export interface ResourceFetcherOptions {
   appId: string;
   appSecret: string;
-  domain: "feishu" | "lark";
+  domain: LarkDomain;
   dir: string;
   /** Total inbox budget; the oldest files go first once it is exceeded. */
   maxBytes?: number;
@@ -139,11 +139,17 @@ const EXT_BY_TYPE: Record<string, string> = {
  * The one place that talks to Feishu's REST API directly: the Chat SDK adapter exposes which
  * resources a message carries but offers no way to download them. Everything else stays on the adapter.
  */
-export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
-  const base = opts.domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
-  let token: { value: string; expiresAt: number } | null = null;
+export type LarkDomain = "feishu" | "lark";
 
-  async function tenantToken(): Promise<string> {
+export function larkBase(domain: LarkDomain): string {
+  return domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
+}
+
+/** Tenant token with a one-minute safety margin; shared by the download and upload modules. */
+export function createTenantTokenProvider(opts: { appId: string; appSecret: string; domain: LarkDomain }): () => Promise<string> {
+  const base = larkBase(opts.domain);
+  let token: { value: string; expiresAt: number } | null = null;
+  return async function tenantToken(): Promise<string> {
     if (token && token.expiresAt > Date.now() + 60_000) return token.value;
     const res = await fetch(`${base}/open-apis/auth/v3/tenant_access_token/internal`, {
       method: "POST",
@@ -154,7 +160,12 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
     if (!body.tenant_access_token) throw new Error(`取 tenant_access_token 失败：${body.code ?? res.status}`);
     token = { value: body.tenant_access_token, expiresAt: Date.now() + (body.expire ?? 3600) * 1000 };
     return token.value;
-  }
+  };
+}
+
+export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
+  const base = larkBase(opts.domain);
+  const tenantToken = createTenantTokenProvider(opts);
 
   async function download(messageId: string, ref: ResourceRef, index: number): Promise<FetchedResource> {
     const bearer = await tenantToken();

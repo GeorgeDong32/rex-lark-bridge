@@ -37,3 +37,5 @@ rex-lark reply "<回答，Lark markdown>"
 
 - `rex-lark status` 看绑定、待确认的 bind id、桥接是否就位。
 - `reply` / `notify` 报"bridge 未运行" → 需要 `rex-lark start` 在跑；报"没有绑定" → 先走绑定流程。照实告诉用户，不要假装已发送。
+
+- `rex-lark reply "<text>" --file <绝对路径>[,路径…]`：文字卡片后紧跟图片/文件消息（图片 ≤10 MiB、文件 ≤30 MiB、一次 ≤4 个）；`notify --file` 同理。不要自己拿应用凭证调 OpenAPI。

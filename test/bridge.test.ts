@@ -3,6 +3,9 @@ import { openDb, Bindings, Monitor, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge } from "../src/bridge/bridge.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/transport.ts";
 import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { ProgramState } from "../src/types.ts";
@@ -33,7 +36,7 @@ function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
 }
 
 interface Harness {
-  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[]; unreacts: string[] };
+  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[]; unreacts: string[]; files: { chatId: string; path: string }[] };
   sent: string[];
   keys: string[];
   fetched: { messageId: string; keys: string[] }[];
@@ -50,6 +53,10 @@ function recordingTransport(h: Harness): Transport {
     postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
     react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
     removeReact: async (threadId, messageId, emoji) => void h.posted.unreacts.push(`${threadId} ${messageId} ${emoji}`),
+    postFile: async (chatId, path) => {
+      h.posted.files.push({ chatId, path });
+      return { kind: path.endsWith(".png") ? "image" : "file", name: basename(path) };
+    },
     onMessage: (fn) => void (mention = fn),
     fetchResources: async (messageId, refs) => {
       h.fetched.push({ messageId, keys: refs.map((r) => r.fileKey) });
@@ -60,7 +67,7 @@ function recordingTransport(h: Harness): Transport {
 
 async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Partial<typeof DEFAULT_CONFIG> = {}, bound = true, monitored = false) {
   const h: Harness = {
-    posted: { cards: [], texts: [], reactions: [], unreacts: [] },
+    posted: { cards: [], texts: [], reactions: [], unreacts: [], files: [] },
     sent: [],
     keys: [],
     fetched: [],
@@ -437,11 +444,29 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
   test("posts the agent's text as a top-level card in the bound group", async () => {
     const { h, bridge } = await setup();
     const r = await bridge.sendFromAgent(BLOCK, "改好了，**请验收**", "reply");
-    expect(r).toEqual({ ok: true, chatId: CHAT });
+    expect(r).toEqual({ ok: true, chatId: CHAT, files: { sent: [], failed: [] } });
     expect(h.posted.cards).toHaveLength(1);
     expect(h.posted.cards[0]!.spec.title).toBeUndefined();
     expect(h.posted.cards[0]!.spec.paragraphs).toEqual(["改好了，**请验收**"]);
     expect(h.posted.cards[0]!.replyTo).toBeUndefined(); // nothing to answer yet: top-level
+    await bridge.stop();
+  });
+
+  test("--file: the card goes top-level and each file follows; bad paths are reported per file", async () => {
+    const { h, bridge } = await setup();
+    const png = join(mkdtempSync(join(tmpdir(), "rlb-file-")), "shot.png");
+    writeFileSync(png, Buffer.alloc(10));
+    await h.emit(inbound("@rex-mini 看图"));
+    const r = await bridge.sendFromAgent(BLOCK, "结果见图", "reply", [png, "/tmp/does-not-exist.png", "relative.png"]);
+    expect(r).toEqual({ ok: true, chatId: CHAT, files: { sent: ["shot.png"], failed: [expect.stringContaining("does-not-exist.png：文件不存在"), "relative.png：路径必须是绝对路径"] } });
+    expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined(); // top-level so the image sits right under it
+    expect(h.posted.files).toEqual([{ chatId: CHAT, path: png }]);
+    expect(h.posted.unreacts).toHaveLength(0); // not an answer to a specific message any more
+    const only = await bridge.sendFromAgent(BLOCK, "", "notify", [png]);
+    expect(only.ok).toBe(true);
+    expect(h.posted.files).toHaveLength(2);
+    expect(await bridge.sendFromAgent(BLOCK, "", "reply", ["/nope"])).toMatchObject({ ok: false });
+    expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [png, png, png, png, png])).toMatchObject({ ok: true, files: { sent: ["shot.png", "shot.png", "shot.png", "shot.png"], failed: [expect.stringContaining("最多 4 个")] } });
     await bridge.stop();
   });
 

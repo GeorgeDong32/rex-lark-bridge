@@ -5,6 +5,7 @@ import { createLarkAdapter } from "@larksuite/vercel-chat-adapter";
 import { renderCard } from "./cards.tsx";
 import { parseThreadId, threadId } from "./commands.ts";
 import { createResourceFetcher, type ResourceRef } from "./lark-resources.ts";
+import { createUploader } from "./lark-upload.ts";
 import type { InboundHandler, InboundMessage, Transport } from "./transport.ts";
 
 export interface LarkTransportOptions {
@@ -42,6 +43,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
   });
 
   let onMessage: InboundHandler = async () => {};
+  const uploader = createUploader({ appId: opts.appId, appSecret: opts.appSecret, domain: opts.domain });
   const resources = createResourceFetcher({
     appId: opts.appId,
     appSecret: opts.appSecret,
@@ -111,6 +113,9 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       onMessage = handler;
     },
     fetchResources: (messageId, refs) => resources.fetch(messageId, refs),
+    postFile: (chatId, path) => uploader.send(chatId, path).catch((err) => {
+      throw new Error(err instanceof Error ? err.message : String(err));
+    }),
     botName: () => resources.botName(),
   };
 }

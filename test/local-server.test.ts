@@ -26,10 +26,15 @@ describe("local server", () => {
     expect(fail.status).toBe(409);
     expect(await fail.json()).toEqual({ ok: false, reason: "no binding" });
     expect(seen).toEqual([
-      { blockId: "block:1", text: "hello", kind: "reply" },
-      { blockId: "block:1", text: "fail", kind: "notify" },
+      { blockId: "block:1", text: "hello", kind: "reply", files: [] },
+      { blockId: "block:1", text: "fail", kind: "notify", files: [] },
     ]);
     expect((await post({ text: "x" })).status).toBe(400);
+    expect((await post({ blockId: "block:1", text: "", kind: "reply" })).status).toBe(400); // nothing to send
+    expect((await post({ blockId: "block:1", text: "", kind: "reply", files: ["a", "b", "c", "d", "e"] })).status).toBe(400); // too many files
+    const fileOnly = await post({ blockId: "block:1", text: "", kind: "reply", files: ["/tmp/a.png"] });
+    expect(fileOnly.status).toBe(200);
+    expect(seen.at(-1)).toEqual({ blockId: "block:1", text: "", kind: "reply", files: ["/tmp/a.png"] });
     const big = await post({ blockId: "block:1", text: "x".repeat(70 * 1024) });
     expect(big.status).toBe(413);
     const mon = await fetch("http://rex-lark/v1/monitor", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true }) });

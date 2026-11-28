@@ -12,7 +12,9 @@ export interface LocalServerOptions {
   status: () => { bindings: number; startedAt: string; botName?: string };
   /** `rex-lark monitor on` arrives here so the broadcast and its Done suppression run in-process; off only flips the switch. */
   monitor?: (on: boolean) => Promise<{ delivered: string[]; skipped: string[] } | null>;
-  send: (body: { blockId: string; text: string; kind: "reply" | "notify" }) => Promise<{ ok: true; chatId: string } | { ok: false; reason: string }>;
+  send: (body: { blockId: string; text: string; kind: "reply" | "notify"; files?: string[] }) => Promise<
+    { ok: true; chatId: string; files?: { sent: string[]; failed: string[] } } | { ok: false; reason: string }
+  >;
 }
 
 export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop(): Promise<void> }> {
@@ -44,10 +46,13 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       } catch {
         return new Response("invalid json\n", { status: 400 });
       }
-      const b = body as { blockId?: unknown; text?: unknown; kind?: unknown };
+      const b = body as { blockId?: unknown; text?: unknown; kind?: unknown; files?: unknown };
+      const files = Array.isArray(b.files) ? b.files : [];
       if (typeof b.blockId !== "string" || typeof b.text !== "string") return new Response("blockId and text required\n", { status: 400 });
+      if (!b.text && files.length === 0) return new Response("text or files required\n", { status: 400 });
+      if (files.length > 4 || files.some((f) => typeof f !== "string")) return new Response("files: at most 4 paths\n", { status: 400 });
       const kind = b.kind === "notify" ? "notify" : "reply";
-      const result = await opts.send({ blockId: b.blockId, text: b.text, kind });
+      const result = await opts.send({ blockId: b.blockId, text: b.text, kind, files: files as string[] });
       return Response.json(result, { status: result.ok ? 200 : 409 });
     },
   });

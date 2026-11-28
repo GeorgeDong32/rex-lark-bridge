@@ -28,7 +28,8 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）
   rex-lark send --block <id> [--session <id>] "<text>"
                                       与飞书入站相同的注入路径（含 agent 存活校验），本地调试用
-  rex-lark reply "<text>" | notify "<text>"
+  rex-lark reply "<text>" [--file <路径>[,…]] | notify "<text>" [--file …]
+                                     agent 回复/通知；--file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
                                       agent 用：把回答/通知发回本终端绑定的飞书群（经正在跑的 bridge）
   rex-lark launchd install | uninstall
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
@@ -222,8 +223,9 @@ async function cmdStart(dryRun: boolean): Promise<number> {
 /** `rex-lark reply` / `notify`: hand the text to the running bridge over its Unix socket. */
 async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<number> {
   const blockId = flag(args, "--block") ?? process.env.REX_BLOCK;
-  const text = args.filter((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--block").join(" ").trim();
-  if (!blockId || !text) {
+  const files = args.flatMap((a, i) => (args[i - 1] === "--file" ? a.split(",").map((f) => f.trim()).filter(Boolean) : []));
+  const text = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--block" && args[i - 1] !== "--file").join(" ").trim();
+  if (!blockId || (!text && files.length === 0)) {
     console.log(USAGE);
     return 1;
   }
@@ -232,11 +234,12 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
       unix: sockPath(),
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ blockId, text, kind }),
+      body: JSON.stringify({ blockId, text, kind, files }),
     });
-    const body = (await res.json()) as { ok: boolean; chatId?: string; reason?: string };
+    const body = (await res.json()) as { ok: boolean; chatId?: string; reason?: string; files?: { sent: string[]; failed: string[] } };
     if (body.ok) {
-      console.log(`已发到飞书群 ${body.chatId}`);
+      console.log(`已发到飞书群 ${body.chatId}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
+      for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);
       return 0;
     }
     console.error(`未发送：${body.reason}`);

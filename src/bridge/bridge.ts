@@ -7,6 +7,7 @@ import { shortId } from "../rex-bin.ts";
 import { cleanCapture, draftPending, escapeLarkMarkdown, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
+import { classifyUpload } from "./lark-upload.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
@@ -28,6 +29,11 @@ export type InjectResult = { ok: true } | { ok: false; reason: string };
 export const BIND_TTL_MS = 10 * 60 * 1000;
 /** `rex-lark reply` nests under the last @bot message of the group if it is this recent; otherwise top-level. */
 export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
+/** Reaction that marks a Feishu message as delivered to the terminal; removed once the agent answers. */
+const DELIVERED_REACTION = "OK";
+/** Files per `rex-lark reply --file`. */
+export const MAX_AGENT_FILES = 4;
+export type AgentSendResult = { ok: true; chatId: string; files: { sent: string[]; failed: string[] } } | { ok: false; reason: string };
 
 const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`monitor on|off` 本机所有终端本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
 
@@ -236,35 +242,69 @@ export class Bridge {
   }
 
   /** `rex-lark reply` / `rex-lark notify`: the agent's own words, posted top-level into its bound group. */
-  async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify"): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
+  /**
+   * `rex-lark reply|notify [--file]`: the text goes out as the usual card (top-level when files follow,
+   * so they stay adjacent), then each file as an image / file message. Files that cannot be sent are
+   * reported per file; the call fails only when nothing went out.
+   */
+  async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify", files: string[] = []): Promise<AgentSendResult> {
     const { db, config, transport } = this.deps;
     const binding = Bindings.byBlock(db, blockId);
-    if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 @机器人 bind <id>" };
-    if (!text.trim()) return { ok: false, reason: "文本为空" };
-    const target = kind === "reply" ? this.lastInbound.get(binding.chat_id) : undefined;
-    const replyTo = target && Date.now() - target.at < REPLY_TARGET_TTL_MS ? target.messageId : undefined;
-    await transport.postCard(
-      binding.chat_id,
-      agentMessageCard({
-        kind,
-        text,
-        workspace: binding.label ?? basename(binding.path),
-        blockLabel: await this.blockLabel(blockId, binding.session_id),
-        blockId: shortId(blockId),
-        hostLabel: config.hostLabel,
-        time: formatTime(new Date().toISOString()),
-      }),
-      replyTo,
-    );
-    this.lastAgentPost.set(blockId, Date.now());
-    this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
-    if (replyTo && target) {
-      // The ✅ meant "delivered to the terminal"; once answered, the quote is the acknowledgement.
-      await this.deps.transport.removeReact(target.threadId, replyTo, "OK").catch((err: unknown) => {
-        this.deps.log(`撤掉 ✅ 失败（可能已撤过）: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 bind <id>" };
+    const trimmed = text.trim();
+    if (!trimmed && files.length === 0) return { ok: false, reason: "文本为空（或用 --file <路径>）" };
+    const result = { sent: [] as string[], failed: [] as string[] };
+    const valid: string[] = [];
+    for (const f of files.slice(0, MAX_AGENT_FILES)) {
+      try {
+        classifyUpload(f);
+        valid.push(f);
+      } catch (err) {
+        result.failed.push(`${f}：${err instanceof Error ? err.message : String(err)}`);
+      }
     }
-    return { ok: true, chatId: binding.chat_id };
+    if (files.length > MAX_AGENT_FILES) result.failed.push(`一次最多 ${MAX_AGENT_FILES} 个文件，多出的 ${files.length - MAX_AGENT_FILES} 个未发`);
+    if (trimmed) {
+      const target = kind === "reply" && valid.length === 0 ? this.lastInbound.get(binding.chat_id) : undefined;
+      const replyTo = target && Date.now() - target.at < REPLY_TARGET_TTL_MS ? target.messageId : undefined;
+      await transport.postCard(
+        binding.chat_id,
+        agentMessageCard({
+          kind,
+          text: trimmed,
+          workspace: binding.label ?? basename(binding.path),
+          blockLabel: await this.blockLabel(blockId, binding.session_id),
+          blockId: shortId(blockId),
+          hostLabel: config.hostLabel,
+          time: formatTime(new Date().toISOString()),
+        }),
+        replyTo,
+      );
+      this.lastAgentPost.set(blockId, Date.now());
+      this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
+      if (replyTo && target) {
+        await transport.removeReact(target.threadId, target.messageId, DELIVERED_REACTION).catch(() => undefined);
+        this.lastInbound.delete(binding.chat_id);
+      }
+    }
+    if (valid.length) {
+      if (!transport.postFile) {
+        result.failed.push(...valid.map((f) => `${f}：当前 transport 不支持发文件`));
+      } else {
+        for (const f of valid) {
+          try {
+            const meta = await transport.postFile(binding.chat_id, f);
+            result.sent.push(meta.name);
+          } catch (err) {
+            result.failed.push(`${f}：${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        this.lastAgentPost.set(blockId, Date.now());
+        this.deps.log(`agent files → ${binding.chat_id}：成功 ${result.sent.length}，失败 ${result.failed.length}（${shortId(blockId)}）`);
+      }
+    }
+    if (!trimmed && result.sent.length === 0) return { ok: false, reason: result.failed.join("；") || "没有可发的内容" };
+    return { ok: true, chatId: binding.chat_id, files: result };
   }
 
   // ---- inbound ----
@@ -293,7 +333,7 @@ export class Bridge {
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
       const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles));
       if (result.ok) {
-        await this.deps.transport.react(msg.threadId, msg.messageId, "OK");
+        await this.deps.transport.react(msg.threadId, msg.messageId, DELIVERED_REACTION);
       } else {
         await this.deps.transport.postText(msg.threadId, `注入失败：${result.reason}`);
         if (result.reason === "终端已退出") Bindings.remove(db, msg.chatId);
