@@ -1,6 +1,6 @@
 # rex-lark-bridge
 
-把 [Rex](https://github.com/superlogical-ai/rex) 终端里的 agent 和飞书（Lark）连起来的双向桥，Bun 单进程：
+把 [Rex](https://superlogical.com/rex) 终端里的 agent 和飞书（Lark）连起来的双向桥，Bun 单进程：
 
 - **终端 → 飞书**：agent 卡住（blocked，带截屏尾部）时推卡片到绑定的群或私聊；一轮正常结束发一行 `✅ Done`（从飞书发起的轮次必发，本地敲出来的轮次离开前 `rex-lark monitor on` 才发）。
 - **飞书 → 终端**：群里/私聊里不用 @，每句话都注入到绑定的终端；图片和文件下载到本地并把路径一起带过去。
@@ -10,7 +10,7 @@
 
 ## 前置
 
-- macOS + [Rex](https://github.com/superlogical-ai/rex)（终端复用器，bridge 通过它的 CLI 读 7501 状态、打字、回车、截屏）
+- macOS + [Rex](https://superlogical.com/rex)（终端复用器，bridge 通过它的 CLI 读 7501 状态、打字、回车、截屏）
 - [Bun](https://bun.sh) ≥ 1.4（运行时；不依赖 Node）
 - 飞书账号（能自建企业自建应用）；agent 可以是 pi、Devin、Antigravity、Claude Code 等任何会发 OSC 7501 状态的 TUI
 
