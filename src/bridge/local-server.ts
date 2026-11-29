@@ -3,6 +3,7 @@
  * message to the running bridge, which owns the single Feishu connection.
  */
 import { unlinkSync } from "node:fs";
+import { MAX_AGENT_FILES, ROUTES, type BridgeStatus, type MonitorBroadcast, type SendRequest, type SendResponse, type StatusResponse } from "./protocol.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
 /** How long whoever owns the socket gets to answer before we refuse to touch the socket file. */
@@ -10,13 +11,11 @@ const PROBE_MS = 3000;
 
 export interface LocalServerOptions {
   sockPath: string;
-  /** Served on GET /v1/status so `rex-lark status` can tell whether a bridge owns the socket. */
-  status: () => { bindings: number; startedAt: string; botName?: string };
+  /** Served on GET status so `rex-lark status` can tell whether a bridge owns the socket. */
+  status: () => BridgeStatus;
   /** `rex-lark monitor on` arrives here so the broadcast and its Done suppression run in-process; off only flips the switch. */
-  monitor?: (on: boolean) => Promise<{ delivered: string[]; skipped: string[] } | null>;
-  send: (body: { blockId: string; text: string; kind: "reply" | "notify"; files?: string[] }) => Promise<
-    { ok: true; chatId: string; files?: { sent: string[]; failed: string[] } } | { ok: false; reason: string }
-  >;
+  monitor?: (on: boolean) => Promise<MonitorBroadcast | null>;
+  send: (body: SendRequest) => Promise<SendResponse>;
 }
 
 /** Something answers on the socket, or something is there that neither answers nor is clearly stale: the file is left alone. */
@@ -36,7 +35,7 @@ export function isStaleSocketCode(code: string): boolean {
  * has the last word on who serves it, whatever flag the caller was given.
  */
 async function refuseIfOwned(sockPath: string): Promise<void> {
-  const probe = await fetch("http://rex-lark/v1/status", { unix: sockPath, signal: AbortSignal.timeout(PROBE_MS) }).then(
+  const probe = await fetch(`http://rex-lark${ROUTES.status}`, { unix: sockPath, signal: AbortSignal.timeout(PROBE_MS) }).then(
     () => "live",
     (err: Error & { code?: string }) => err.code ?? "unknown",
   );
@@ -72,15 +71,18 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
     unix: opts.sockPath,
     async fetch(req) {
       const url = new URL(req.url);
-      if (url.pathname === "/v1/status" && req.method === "GET") return Response.json({ ok: true, pid: process.pid, ...opts.status() });
-      if (url.pathname === "/v1/monitor" && req.method === "POST") {
+      if (url.pathname === ROUTES.status && req.method === "GET") {
+        const status: StatusResponse = { ok: true, pid: process.pid, ...opts.status() };
+        return Response.json(status);
+      }
+      if (url.pathname === ROUTES.monitor && req.method === "POST") {
         if (!opts.monitor) return new Response("monitor not supported\n", { status: 404 });
         const body = await readJsonBody(req);
         if (!body.ok) return bodyError(body);
         if (typeof (body.body as { on?: unknown } | null)?.on !== "boolean") return new Response("on (boolean) required\n", { status: 400 });
         return Response.json((await opts.monitor((body.body as { on: boolean }).on)) ?? { ok: true });
       }
-      if (url.pathname !== "/v1/send") return new Response("not found\n", { status: 404 });
+      if (url.pathname !== ROUTES.send) return new Response("not found\n", { status: 404 });
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
       const body = await readJsonBody(req);
       if (!body.ok) return bodyError(body);
@@ -88,7 +90,7 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       const files = Array.isArray(b.files) ? b.files : [];
       if (typeof b.blockId !== "string" || typeof b.text !== "string") return new Response("blockId and text required\n", { status: 400 });
       if (!b.text && files.length === 0) return new Response("text or files required\n", { status: 400 });
-      if (files.length > 4 || files.some((f) => typeof f !== "string")) return new Response("files: at most 4 paths\n", { status: 400 });
+      if (files.length > MAX_AGENT_FILES || files.some((f) => typeof f !== "string")) return new Response(`files: at most ${MAX_AGENT_FILES} paths\n`, { status: 400 });
       const kind = b.kind === "notify" ? "notify" : "reply";
       const result = await opts.send({ blockId: b.blockId, text: b.text, kind, files: files as string[] });
       return Response.json(result, { status: result.ok ? 200 : 409 });

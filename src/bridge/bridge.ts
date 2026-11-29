@@ -9,6 +9,7 @@ import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
 import { classifyUpload } from "./lark-upload.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
+import { MAX_AGENT_FILES, type SendResponse } from "./protocol.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
@@ -31,9 +32,6 @@ export const BIND_TTL_MS = 10 * 60 * 1000;
 export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 /** Reaction that marks a Feishu message as delivered to the terminal; removed once the agent answers. */
 const DELIVERED_REACTION = "OK";
-/** Files per `rex-lark reply --file`. */
-export const MAX_AGENT_FILES = 4;
-export type AgentSendResult = { ok: true; chatId: string; files: { sent: string[]; failed: string[] } } | { ok: false; reason: string };
 
 const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`monitor on|off` 本机所有终端本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
 
@@ -249,7 +247,7 @@ export class Bridge {
    * so they stay adjacent), then each file as an image / file message. Files that cannot be sent are
    * reported per file; the call fails only when nothing went out.
    */
-  async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify", files: string[] = []): Promise<AgentSendResult> {
+  async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify", files: string[] = []): Promise<SendResponse> {
     const { db, config, transport } = this.deps;
     const binding = Bindings.byBlock(db, blockId);
     if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 bind <id>" };

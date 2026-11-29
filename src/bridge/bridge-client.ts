@@ -1,0 +1,55 @@
+/**
+ * The CLI's side of the bridge's Unix socket: `rex-lark status / reply / notify / monitor` run in
+ * another process (often inside an agent's tab) and hand the work to the running bridge.
+ */
+import { ROUTES, type MonitorBroadcast, type SendRequest, type SendResponse, type StatusResponse } from "./protocol.ts";
+
+export type MonitorOutcome = { reached: true; broadcast: MonitorBroadcast | null } | { reached: false };
+
+export interface BridgeClient {
+  /** Null when nothing answers on the socket (the bridge is not running). */
+  status(): Promise<StatusResponse | null>;
+  /** Throws when nothing answers; a refusal from the bridge comes back as `ok: false`. */
+  send(req: SendRequest): Promise<SendResponse>;
+  /** `reached: false` when nothing answers or the call failed; the broadcast may take a while (one injection per terminal). */
+  monitor(on: boolean): Promise<MonitorOutcome>;
+}
+
+export function createBridgeClient(sockPath: string, timeoutMs = 1500): BridgeClient {
+  const post = async <T>(route: string, body: unknown, timeout: number): Promise<T | null> => {
+    try {
+      const res = await fetch(`http://rex-lark${route}`, {
+        unix: sockPath,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      });
+      return res.ok ? ((await res.json()) as T) : null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    async status() {
+      try {
+        const res = await fetch(`http://rex-lark${ROUTES.status}`, { unix: sockPath, signal: AbortSignal.timeout(timeoutMs) });
+        return res.ok ? ((await res.json()) as StatusResponse) : null;
+      } catch {
+        return null;
+      }
+    },
+    send(req) {
+      return fetch(`http://rex-lark${ROUTES.send}`, {
+        unix: sockPath,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(req),
+      }).then((res) => res.json() as Promise<SendResponse>);
+    },
+    async monitor(on) {
+      const r = await post<MonitorBroadcast | { ok: true }>(ROUTES.monitor, { on }, 120_000);
+      return r === null ? { reached: false } : { reached: true, broadcast: "delivered" in r ? r : null };
+    },
+  };
+}

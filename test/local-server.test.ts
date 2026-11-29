@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SocketInUseError, isStaleSocketCode, startLocalServer } from "../src/bridge/local-server.ts";
+import { createBridgeClient } from "../src/bridge/bridge-client.ts";
 
 const opts = (sockPath: string) => ({
   sockPath,
@@ -11,6 +12,26 @@ const opts = (sockPath: string) => ({
 });
 
 describe("local server", () => {
+  test("the CLI client and the server agree on every route; nothing listening means null", async () => {
+    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+    expect(await createBridgeClient(sockPath).status()).toBeNull();
+    const server = await startLocalServer({
+      sockPath,
+      status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 1, botName: "Rex" }),
+      monitor: async (on) => (on ? { delivered: ["a"], skipped: ["b：已关闭"] } : null),
+      send: async (b) => (b.text === "no" ? { ok: false, reason: "nope" } : { ok: true, chatId: "oc", files: { sent: [], failed: [] } }),
+    });
+    const client = createBridgeClient(sockPath);
+    expect(await client.status()).toEqual({ ok: true, pid: process.pid, startedAt: "2026-11-26T00:00:00.000Z", bindings: 1, botName: "Rex" });
+    expect(await client.send({ blockId: "block:1", text: "hi", kind: "reply" })).toEqual({ ok: true, chatId: "oc", files: { sent: [], failed: [] } });
+    expect(await client.send({ blockId: "block:1", text: "no", kind: "notify" })).toEqual({ ok: false, reason: "nope" });
+    expect(await client.monitor(true)).toEqual({ reached: true, broadcast: { delivered: ["a"], skipped: ["b：已关闭"] } });
+    expect(await client.monitor(false)).toEqual({ reached: true, broadcast: null });
+    await server.stop();
+    expect(await client.status()).toBeNull();
+    expect(await createBridgeClient(sockPath).monitor(true)).toEqual({ reached: false });
+  });
+
   test("only a missing, non-socket or refused listener counts as stale; anything uncertain is not touched", () => {
     expect(isStaleSocketCode("ENOENT")).toBe(true); // no file (or same-process stale)
     expect(isStaleSocketCode("ENOTSOCK")).toBe(true); // a plain file where the socket should be

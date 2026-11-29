@@ -7,6 +7,7 @@ import { openDb, Bindings, Monitor } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge, BIND_TTL_MS } from "./bridge/bridge.ts";
 import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
+import { createBridgeClient } from "./bridge/bridge-client.ts";
 import { workspaceRoot } from "./bridge/commands.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
@@ -179,7 +180,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       log,
     });
   }
-  if ((await bridgeStatus()).includes("运行中")) {
+  if ((await createBridgeClient(sockPath()).status()) !== null) {
     log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它");
     return 1;
   }
@@ -244,13 +245,7 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
     return 1;
   }
   try {
-    const res = await fetch("http://rex-lark/v1/send", {
-      unix: sockPath(),
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ blockId, text, kind, files }),
-    });
-    const body = (await res.json()) as { ok: boolean; chatId?: string; reason?: string; files?: { sent: string[]; failed: string[] } };
+    const body = await createBridgeClient(sockPath()).send({ blockId, text, kind, files });
     if (body.ok) {
       console.log(`已发到飞书群 ${body.chatId}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
       for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);
@@ -266,23 +261,14 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
 
 /** Bot name as the running bridge reports it; undefined when no bridge is up. */
 async function botNameFromBridge(): Promise<string | undefined> {
-  try {
-    const res = await fetch("http://rex-lark/v1/status", { unix: sockPath(), signal: AbortSignal.timeout(1500) });
-    return ((await res.json()) as { botName?: string }).botName;
-  } catch {
-    return undefined;
-  }
+  return (await createBridgeClient(sockPath()).status())?.botName;
 }
 
 /** Ask whoever owns the Unix socket; a refused connection means no bridge is running. */
 async function bridgeStatus(): Promise<string> {
-  try {
-    const res = await fetch("http://rex-lark/v1/status", { unix: sockPath(), signal: AbortSignal.timeout(1500) });
-    const b = (await res.json()) as { pid: number; startedAt: string; bindings: number; botName?: string };
-    return `bridge：运行中（pid ${b.pid}，启动于 ${new Date(b.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${b.botName ? `，bot ${b.botName}` : ""}）`;
-  } catch {
-    return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
-  }
+  const s = await createBridgeClient(sockPath()).status();
+  if (!s) return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
+  return `bridge：运行中（pid ${s.pid}，启动于 ${new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${s.botName ? `，bot ${s.botName}` : ""}）`;
 }
 
 const LAUNCHD_LABEL = "rex-lark-bridge";
@@ -336,7 +322,7 @@ async function cmdLaunchd(sub: string): Promise<number> {
     return 1;
   }
   // Two bridges would split the Feishu event stream between them and double-inject.
-  if ((await bridgeStatus()).includes("运行中") && !process.argv.includes("--force")) {
+  if ((await createBridgeClient(sockPath()).status()) !== null && !process.argv.includes("--force")) {
     console.error("已有 bridge 在运行（比如 Rex 窗格里的 rex-lark start）。先停掉它再 install，或加 --force。");
     return 1;
   }
@@ -406,19 +392,14 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
     }
     const on = arg === "on";
     // Through the running bridge when possible: it owns the broadcast and the Done suppression.
-    let viaBridge = false;
-    try {
-      const res = await fetch("http://rex-lark/v1/monitor", { unix: sockPath(), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }), signal: AbortSignal.timeout(120_000) });
-      if (res.ok) {
-        const r = (await res.json()) as { delivered?: string[]; skipped?: string[] };
-        console.log(`monitor ${arg}（本机全局）${r.delivered ? `：已通知 ${r.delivered.length} 个终端${r.skipped?.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}` : "：只有从飞书发起的轮次结束才发 ✅ Done"}`);
-        viaBridge = true;
-      }
-    } catch {
-      // no bridge: fall through to the local switch
+    const r = await createBridgeClient(sockPath()).monitor(on);
+    if (r.reached) {
+      const b = r.broadcast;
+      console.log(`monitor ${arg}（本机全局）${b ? `：已通知 ${b.delivered.length} 个终端${b.skipped.length ? `，跳过 ${b.skipped.length} 个：${b.skipped.join("；")}` : ""}` : "：只有从飞书发起的轮次结束才发 ✅ Done"}`);
+      return 0;
     }
     Monitor.set(db, on);
-    if (!viaBridge) console.log(`monitor ${arg}（本机全局）：bridge 未运行，只切了开关、没有通知终端`);
+    console.log(`monitor ${arg}（本机全局）：bridge 未运行，只切了开关、没有通知终端`);
     return 0;
   } finally {
     db.close();
