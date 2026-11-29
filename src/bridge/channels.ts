@@ -34,35 +34,26 @@ export const Home = {
   },
 };
 
+/** A label lookup never holds up a message: past the cap the chat id stands in. */
+export const LABEL_TIMEOUT_MS = 3000;
+
 export const describeChannels = (channels: Channel[]): string => channels.map((c) => `${c.label}${c.home ? "（主渠道）" : ""}（${c.chatId}）`).join("、");
 
 /**
- * Where a message goes: `--to` is "home", a chat id, a label, or a unique substring of a label. Without
- * `--to`, a tab with one channel goes there and a tab with several goes home; several channels and no home
- * is refused rather than guessed.
+ * Where a message goes: `--to` is a chat id (exactly as `rex-lark status` prints it) or "home". Labels are for
+ * people reading, never for addressing: names collide and change, ids do not. Without `--to`, a tab with one
+ * channel goes there and a tab with several goes home; several channels and no home is refused, not guessed.
  */
 export function pickChannel(channels: Channel[], to: string | undefined, homeChatId: string | null): { channel: Channel } | { error: string } {
+  const home = channels.find((c) => c.chatId === homeChatId);
   if (!to) {
     if (channels.length === 1) return { channel: channels[0]! };
-    const home = channels.find((c) => c.chatId === homeChatId);
     if (home) return { channel: home };
-    return { error: `这个终端绑了 ${channels.length} 个渠道，还没设主渠道：在主渠道里发 home，或用 --to <渠道> 指定（${describeChannels(channels)}）` };
+    return { error: `这个终端绑了 ${channels.length} 个渠道，还没设主渠道：在主渠道里发 home，或用 --to <chat_id> 指定（${describeChannels(channels)}）` };
   }
   const want = to.trim();
+  if (want === "home") return home ? { channel: home } : { error: `还没设主渠道：在主渠道里发 home（这个终端绑了：${describeChannels(channels)}）` };
   const byId = channels.find((c) => c.chatId === want);
   if (byId) return { channel: byId };
-  const lower = want.toLowerCase();
-  if (lower === "home") {
-    const home = channels.find((c) => c.chatId === homeChatId);
-    return home ? { channel: home } : { error: `还没设主渠道：在主渠道里发 home（这个终端绑了：${describeChannels(channels)}）` };
-  }
-  const byLabel = channels.filter((c) => c.label.toLowerCase() === lower);
-  if (byLabel.length === 1) return { channel: byLabel[0]! };
-  const byPart = channels.filter((c) => c.label.toLowerCase().includes(lower));
-  if (byPart.length === 1) return { channel: byPart[0]! };
-  return {
-    error: byPart.length
-      ? `「${want}」匹配多个渠道：${describeChannels(channels)}`
-      : `没有叫「${want}」的渠道，这个终端绑了：${describeChannels(channels)}`,
-  };
+  return { error: `「${want}」不是这个终端的渠道 chat_id：这个终端绑了 ${describeChannels(channels)}（--to 填 chat_id 或 home）` };
 }

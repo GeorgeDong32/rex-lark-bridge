@@ -42,7 +42,7 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       与飞书入站相同的注入路径（含 agent 存活校验），本地调试用
   rex-lark reply "<text>" [--to <渠道>] [--file <路径>[,…]] | notify "<text>" [--to <渠道>] [--file …]
                                       agent 用：把回答/通知发回本终端绑定的飞书会话（经正在跑的 bridge）；本终端绑了多个渠道时
-                                      不带 --to 发主渠道，--to 填渠道名（群名 / 私聊）或 chat_id，rex-lark status 列出渠道；
+                                      不带 --to 发主渠道，--to 填 chat_id（rex-lark status 列出「渠道名（chat_id）」）或 home；
                                       --file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
   rex-lark launchd install | uninstall
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
@@ -176,21 +176,28 @@ async function cmdBindings(args: string[]): Promise<number> {
   }
 }
 
-/** What to call each bound chat: the group's name from Feishu, 私聊 for a direct message, the chat id when nothing answers. */
-async function channelNames(bindings: Binding[]): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
+/** What to call each bound chat: the group's name from Feishu, 私聊 for a direct message, the chat id when nothing answers in time. */
+async function channelNames(bindings: Binding[], timeoutMs = 2000): Promise<Record<string, string>> {
   const profiles = loadProfiles();
   const rests = new Map<string, ReturnType<typeof createLarkRest>>();
-  for (const b of bindings) {
-    if (out[b.chat_id]) continue;
-    const creds = profiles.get(b.profile);
-    if (!creds) continue;
-    const rest = rests.get(b.profile) ?? createLarkRest({ ...creds, domain: loadConfig().domain });
-    rests.set(b.profile, rest);
-    const body = (await (await rest.get(`/open-apis/im/v1/chats/${b.chat_id}`)).json()) as { data?: { chat_mode?: string; name?: string } };
-    out[b.chat_id] = body.data?.name && body.data.chat_mode !== "p2p" ? body.data.name : body.data?.chat_mode === "p2p" ? "私聊" : b.chat_id;
-  }
-  return out;
+  const restFor = (profile: string) => {
+    const creds = profiles.get(profile);
+    if (!creds) return undefined;
+    return rests.get(profile) ?? (rests.set(profile, createLarkRest({ ...creds, domain: loadConfig().domain })), rests.get(profile));
+  };
+  const entries = await Promise.all(
+    [...new Map(bindings.map((b) => [b.chat_id, b])).values()].map(async (b): Promise<[string, string] | null> => {
+      const rest = restFor(b.profile);
+      if (!rest) return null;
+      const lookup = rest
+        .get(`/open-apis/im/v1/chats/${b.chat_id}`)
+        .then((r) => r.json() as Promise<{ data?: { chat_mode?: string; name?: string } }>)
+        .then((body) => (body.data?.name && body.data.chat_mode !== "p2p" ? body.data.name : body.data?.chat_mode === "p2p" ? "私聊" : b.chat_id))
+        .catch(() => b.chat_id);
+      return [b.chat_id, await Promise.race([lookup, Bun.sleep(timeoutMs).then(() => b.chat_id)])];
+    }),
+  );
+  return Object.fromEntries(entries.filter((e): e is [string, string] => e !== null));
 }
 
 /** `rex-lark profile add|ls|rm`: the second and later identities; `rex` stays in the environment and is not managed here. */
@@ -539,9 +546,10 @@ async function cmdStatus(): Promise<number> {
       homes: Home.all(db),
     }),
   );
-  if (bindings.length && rexBin) {
+  const tabs = [...new Map(bindings.map((b) => [b.block_id, b])).values()];
+  if (tabs.length && rexBin) {
     console.log("终端现状：");
-    for (const l of await liveBindings(new RexCli(rexBin), bindings)) console.log(formatLiveBinding(l));
+    for (const l of await liveBindings(new RexCli(rexBin), tabs)) console.log(formatLiveBinding(l));
   }
   db.close();
   return 0;

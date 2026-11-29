@@ -11,13 +11,11 @@ describe("pickChannel", () => {
     expect(pickChannel(channels, undefined, null)).toMatchObject({ error: expect.stringContaining("还没设主渠道") });
     expect(pickChannel(channels, undefined, "oc_gone")).toMatchObject({ error: expect.stringContaining("3 个渠道") });
   });
-  test("--to: chat id, home, exact label (any case), unique substring, and the refusals", () => {
+  test("--to: a chat id or home; a label, a substring or anything else is refused with the id list", () => {
     expect(pickChannel(channels, "oc_c", "oc_b")).toEqual({ channel: channels[2]! });
-    expect(pickChannel(channels, "HOME", "oc_b")).toEqual({ channel: channels[1]! });
-    expect(pickChannel(channels, "私聊", "oc_b")).toEqual({ channel: channels[1]! });
-    expect(pickChannel(channels, "weekly", "oc_b")).toEqual({ channel: channels[2]! });
-    expect(pickChannel(channels, "pr", "oc_b")).toMatchObject({ error: expect.stringContaining("匹配多个渠道") });
-    expect(pickChannel(channels, "nope", "oc_b")).toMatchObject({ error: expect.stringContaining("没有叫「nope」的渠道") });
+    expect(pickChannel(channels, "home", "oc_b")).toEqual({ channel: channels[1]! });
+    expect(pickChannel(channels, "PR 追踪", "oc_b")).toMatchObject({ error: expect.stringContaining("PR 追踪（oc_a）、私聊（主渠道）（oc_b）、Weekly PR（oc_c）") });
+    expect(pickChannel(channels, "pr", "oc_b")).toMatchObject({ error: expect.stringContaining("不是这个终端的渠道 chat_id") });
     expect(pickChannel(channels, "home", null)).toMatchObject({ error: expect.stringContaining("还没设主渠道") });
   });
 });

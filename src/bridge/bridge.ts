@@ -18,7 +18,7 @@ import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
 import type { FetchedResource } from "./lark-resources.ts";
 import { chatStatus } from "./status.ts";
-import { Home, pickChannel, type Channel } from "./channels.ts";
+import { Home, LABEL_TIMEOUT_MS, pickChannel, type Channel } from "./channels.ts";
 import type { InboundMessage, Transport } from "./transport.ts";
 
 export interface BridgeDeps {
@@ -129,17 +129,19 @@ export class Bridge {
     }
   }
 
-  /** The chats this tab is bound to, labelled the way the agent will name them; home is the tab's home chat, when set. */
+  /**
+   * The chats this tab is bound to, labelled the way the agent will name them; home is the tab's home chat, when
+   * set. A tab with one channel is the common case and makes no lookup at all: its label is the chat id.
+   */
   private async channelsOf(binding: Binding): Promise<{ channels: Channel[]; home: string | null }> {
     const transport = this.deps.transports.get(binding.profile);
     const home = Home.get(this.deps.db, binding.profile, binding.block_id);
-    const channels = await Promise.all(
-      Bindings.listByBlock(this.deps.db, binding.block_id).map(async (b): Promise<Channel> => ({
-        chatId: b.chat_id,
-        label: (await transport?.chatLabel?.(b.chat_id).catch(() => undefined)) ?? b.chat_id,
-        home: b.chat_id === home,
-      })),
-    );
+    const rows = Bindings.listByBlock(this.deps.db, binding.block_id);
+    const label = async (chatId: string): Promise<string> => {
+      if (rows.length === 1 || !transport?.chatLabel) return chatId;
+      return Promise.race([transport.chatLabel(chatId).catch(() => chatId), Bun.sleep(LABEL_TIMEOUT_MS).then(() => chatId)]);
+    };
+    const channels = await Promise.all(rows.map(async (b): Promise<Channel> => ({ chatId: b.chat_id, label: await label(b.chat_id), home: b.chat_id === home })));
     return { channels, home };
   }
 
@@ -313,7 +315,7 @@ export class Bridge {
       const body = text || (files.length ? `发了 ${files.length} 个附件` : "发了附件，但没能下载");
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
       const several = Bindings.listByBlock(db, binding.block_id).length > 1;
-      const channel = several ? ((await transport.chatLabel?.(msg.chatId).catch(() => undefined)) ?? msg.chatId) : undefined;
+      const channel = several ? await Promise.race([transport.chatLabel?.(msg.chatId).catch(() => msg.chatId) ?? msg.chatId, Bun.sleep(LABEL_TIMEOUT_MS).then(() => msg.chatId)]) : undefined;
       const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles, channel));
       if (result.ok) {
         await transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
@@ -331,7 +333,7 @@ export class Bridge {
     const p = this.deps.config.inboundPrefix;
     const parts = [authorName, channel].filter(Boolean);
     const prefix = parts.length ? `${p.slice(0, -1)}${parts.map((x) => `·${x}`).join("")}${p.slice(-1)}` : p;
-    const hint = channel ? "（本终端绑了多个渠道：回复用 rex-lark reply --to <渠道>，不带 --to 发主渠道）" : "";
+    const hint = channel ? "（本终端绑了多个渠道：回复用 rex-lark reply --to <chat_id>，不带 --to 发主渠道）" : "";
     return this.deps.config.inboundTemplate.replace("{prefix}", () => prefix + hint).replace("{text}", () => text);
   }
 
@@ -388,7 +390,7 @@ export class Bridge {
         Home.set(db, profile, b.block_id, msg.chatId);
         const n = Bindings.listByBlock(db, b.block_id).length;
         return reply(
-          `已把本群设为 ${escapeLarkMarkdown(b.label ?? b.path)}（终端 ${shortId(b.block_id)}）的主渠道：rex-lark reply / notify 不带 --to 时发到这里${n > 1 ? `，发其他渠道用 --to <渠道>（共 ${n} 个）` : ""}。`,
+          `已把本群设为 ${escapeLarkMarkdown(b.label ?? b.path)}（终端 ${shortId(b.block_id)}）的主渠道：rex-lark reply / notify 不带 --to 时发到这里${n > 1 ? `，发其他渠道用 --to <chat_id>（共 ${n} 个，rex-lark status 查看）` : ""}。`,
         );
       }
       case "monitor": {

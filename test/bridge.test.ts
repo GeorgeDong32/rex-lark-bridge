@@ -48,6 +48,7 @@ interface Harness {
   injected: string[];
   logs: string[];
   chatLabels: Record<string, string>;
+  labelLookups: string[];
   byProfile: Record<string, Harness["posted"]>;
   emit: (msg: InboundMessage) => Promise<void>;
   emitAs: (profile: string, msg: InboundMessage) => Promise<void>;
@@ -61,7 +62,10 @@ function recordingTransport(h: Harness, profile: string): Transport {
   return {
     start: async () => undefined,
     stop: async () => undefined,
-    chatLabel: async (chatId) => h.chatLabels[chatId] ?? chatId,
+    chatLabel: async (chatId) => {
+      h.labelLookups.push(chatId);
+      return h.chatLabels[chatId] ?? chatId;
+    },
     postCard: async (chatId, spec, replyTo) => void posted.cards.push({ chatId, spec, replyTo }),
     postText: async (chatId, text, replyTo) => void posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
     react: async (chatId, messageId, emoji) => void posted.reactions.push(`${chatId} ${messageId} ${emoji}`),
@@ -94,6 +98,7 @@ async function setup(
     injected: [],
     logs: [],
     chatLabels: { oc_group: "Group", oc_dm: "私聊" },
+    labelLookups: [],
     emit: async () => undefined,
     emitAs: async () => undefined,
   };
@@ -646,13 +651,11 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     Home.set(db, ALT, BLOCK, "oc_dm");
   };
 
-  test("reply, notify and status cards go home by default; --to picks by label, substring, chat id or 'home'", async () => {
+  test("reply, notify and status cards go home by default; --to takes a chat id or home", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, [ALT]);
     twoChannels(db);
     expect(ok(await bridge.sendFromAgent(BLOCK, "a", "reply")).chatId).toBe("oc_dm");
-    expect(ok(await bridge.sendFromAgent(BLOCK, "b", "reply", [], "Group")).channel).toBe("Group");
-    expect(ok(await bridge.sendFromAgent(BLOCK, "c", "notify", [], "gro")).chatId).toBe("oc_group");
-    expect(ok(await bridge.sendFromAgent(BLOCK, "d", "notify", [], "oc_group")).chatId).toBe("oc_group");
+    expect(ok(await bridge.sendFromAgent(BLOCK, "b", "reply", [], "oc_group")).channel).toBe("Group");
     expect(ok(await bridge.sendFromAgent(BLOCK, "e", "notify", [], "home")).chatId).toBe("oc_dm");
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
@@ -661,10 +664,10 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     await bridge.stop();
   });
 
-  test("an unknown or ambiguous --to is refused with the channel list; nothing is sent", async () => {
+  test("a --to that is not a chat id of this tab is refused with the id list; nothing is sent", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, [ALT]);
     twoChannels(db);
-    const r = await bridge.sendFromAgent(BLOCK, "x", "reply", [], "nowhere");
+    const r = await bridge.sendFromAgent(BLOCK, "x", "reply", [], "Group");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain("Group（oc_group）、私聊（主渠道）（oc_dm）");
     expect(h.byProfile.alt!.cards).toHaveLength(0);
@@ -690,7 +693,7 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     twoChannels(db);
     await h.emitAs(ALT, inbound("从群里来", { chatId: "oc_group", authorName: "Ada" }));
     await h.emitAs(ALT, inbound("从私聊来", { chatId: "oc_dm" }));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递·Ada·Group】（本终端绑了多个渠道：回复用 rex-lark reply --to <渠道>，不带 --to 发主渠道）（默认用 rex-lark reply 回复）从群里来$/);
+    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递·Ada·Group】（本终端绑了多个渠道：回复用 rex-lark reply --to <chat_id>，不带 --to 发主渠道）（默认用 rex-lark reply 回复）从群里来$/);
     expect(h.sent[1]).toMatch(/^【rex-lark 飞书投递·私聊】（本终端绑了多个渠道/);
     await bridge.stop();
     const single = await setup();
@@ -732,6 +735,32 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     expect(Bindings.listByBlock(db, BLOCK)).toEqual([]);
     expect(Home.get(db, ALT, BLOCK)).toBeNull();
     expect(h.byProfile.alt!.cards.map((c) => c.chatId).sort()).toEqual(["oc_dm", "oc_group"]);
+    await bridge.stop();
+  });
+});
+
+describe("Bridge channels: a tab with one channel behaves exactly as before", () => {
+  test("inbound, reply, notify and status cards make no label lookup and keep the plain prefix", async () => {
+    const { h, bridge, db } = await setup();
+    expect(Bindings.listByBlock(db, BLOCK)).toHaveLength(1);
+    await h.emit(inbound("hello"));
+    const r = await bridge.sendFromAgent(BLOCK, "answer", "reply");
+    expect(r).toMatchObject({ ok: true, chatId: CHAT, channel: CHAT });
+    await bridge.sendFromAgent(BLOCK, "notice", "notify");
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.sent[0]).toBe("【rex-lark 飞书投递】（默认用 rex-lark reply 回复）hello");
+    expect(h.labelLookups).toEqual([]);
+    expect(h.posted.cards.map((c) => c.spec.title)).toEqual([undefined, "📢 通知", "⛔ blocked · permission"]);
+    await bridge.stop();
+  });
+
+  test("with several channels, a label lookup that fails falls back to the chat id and addressing still works", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, ["alt"]);
+    delete h.chatLabels.oc_group;
+    Bindings.add(db, { profile: "alt", chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [], "oc_group")).toMatchObject({ ok: true, channel: "oc_group" });
+    expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [], "Group")).toMatchObject({ ok: false });
     await bridge.stop();
   });
 });

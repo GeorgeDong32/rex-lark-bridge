@@ -40,7 +40,7 @@
 ## 3. 核心概念
 
 - **profile（身份）**：一个飞书应用 = 一个 bot。`rex` 是默认身份，凭据走 `LARK_APP_ID` / `LARK_APP_SECRET` 环境变量（存量 shell / launchd 不动）；其他 profile 用 `rex-lark profile add <名字> --env-file <.env>` 把凭据拷进 `~/.config/rex-lark/profiles.json`（600）。**身份是绑定的属性，不是每条消息的选择**：bridge 为每个 profile 各开一条 websocket，消息到达哪个 bot 就只路由给该 profile 档下的绑定；出站按发起 block 的绑定选 profile，`rex-lark reply` / `notify` 不需要新参数。
-- **渠道（channel）/ 主渠道（home）**：同一终端在同一 profile 下可绑多个会话，每个会话是一个渠道；主渠道是终端的属性（settings 表 `home:<profile>:<block>` → chat_id，`bind --home` 或聊天里的 `home` 命令设置）。出站不带 `--to` 发主渠道，只绑一个会话时就是它；`--to <渠道名 | chat_id | home>` 指定；多渠道且无主渠道时 reply / notify 拒绝并列出渠道，状态卡发最新绑定的渠道并记日志。多渠道终端的入站前缀带渠道名。渠道名实时查 `GET /im/v1/chats/:id`（每个 transport 缓存 10 分钟），私聊显示「私聊」。
+- **渠道（channel）/ 主渠道（home）**：同一终端在同一 profile 下可绑多个会话，每个会话是一个渠道；主渠道是终端的属性（settings 表 `home:<profile>:<block>` → chat_id，`bind --home` 或聊天里的 `home` 命令设置）。出站不带 `--to` 发主渠道，只绑一个会话时就是它；`--to <chat_id | home>` 指定——渠道名只用于显示，群名会重复会改，寻址只认 id；多渠道且无主渠道时 reply / notify 拒绝并列出渠道，状态卡发最新绑定的渠道并记日志。多渠道终端的入站前缀带渠道名。渠道名实时查 `GET /im/v1/chats/:id`（每个 transport 缓存 10 分钟），私聊显示「私聊」。
 - **终端（block）**：Rex 的一个 tab，`block:<uuid>`，事件里带 `session_id`。`REX_BLOCK` 环境变量在每个 tab 里自动存在。
 - **绑定（binding）**：`bindings((profile, chat_id) PK → block_id)`。同一 profile 下一个群对应恰好一个终端，再 bind 另一个终端就是切换；一个终端只能属于一个 profile（在另一个 profile 里 bind 它会被拒绝，先 unbind）。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
 - **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。
@@ -71,7 +71,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/notify-queue.ts` | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked |
 | `bridge/commands.ts` | 纯函数：命令解析、入站文本规范化、bind 码生成（Lark 的 thread id 文法只在 `lark.ts` 里） |
 | `profiles.ts` | profile 清单：`rex` 来自环境变量，其余来自 `profiles.json`（600）；`parseEnvFile`、`isKnownProfile` |
-| `bridge/channels.ts` | 主渠道的存取（settings）与 `pickChannel`：`--to` 的解析与缺省规则 |
+| `bridge/channels.ts` | 主渠道的存取（settings）与 `pickChannel`：`--to <chat_id \| home>` 的解析与缺省规则 |
 | `bridge/bind.ts` | `rex-lark bind [--profile]`：为 tab 铸带 profile 的一次性码并登记 pending_bind |
 | `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处） |
 | `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`；启动前探测 socket 防多实例 |
