@@ -68,7 +68,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/rex-watcher.ts` | 解析 NDJSON、拆 `session_event → block_event` 包裹、产出 `status` / `removed` / `closed`；断线退避重连；`resyncBound` 对账 |
 | `bridge/turn.ts` | 一个轮次谁发起的（飞书注入 / 本地）、agent 刚发过言、广播确认——「这轮结束发不发 Done」的规则只在这里 |
 | `bridge/notify-queue.ts` | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked |
-| `bridge/commands.ts` | 纯函数：threadId 解析、命令解析、入站文本规范化、bind 码生成 |
+| `bridge/commands.ts` | 纯函数：命令解析、入站文本规范化、bind 码生成（Lark 的 thread id 文法只在 `lark.ts` 里） |
 | `bridge/bind.ts` | `rex-lark bind`：为 tab 铸一次性码并登记 pending_bind |
 | `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处） |
 | `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`；启动前探测 socket 防多实例 |
@@ -83,7 +83,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/lark-resources.ts` | 下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`（经 lark-rest；每条 ≤10 个、单个 ≤20 MiB 流式到上限即停） |
 | `bridge/inbox.ts` | inbox 策略：文件名净化 `inboxFileName`、7 天 + `inboxMaxBytes` 保留 `pruneInbox`、每日 03:00 `scheduleDaily` |
 | `bridge/lark-upload.ts` | `rex-lark reply --file`：分类、上传、发消息（经 lark-rest） |
-| `bridge/status.ts` | `rex-lark status` 与 `@bot status` 的文案；终端现状 |
+| `bridge/status.ts` | `chatStatus(db, chatId)`（码不在输入里，聊天输出拿不到）/ `localStatus(db, extra)`（含活码，只给本机）/ `liveBindings` 返回三态事实（live / gone / failed，按绑定顺序），排版函数分开 |
 | `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → Turn 判决 → 渲染 → 发送；入站 → 命令或经 RexTerminal 注入；agent 消息；monitor 开关与广播 |
 | `skill/SKILL.md` | 给 agent 的约定：【rex-lark 飞书投递】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
 

@@ -12,7 +12,7 @@ import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/tr
 import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
-import { describeStatus } from "../src/bridge/status.ts";
+import { localStatus } from "../src/bridge/status.ts";
 
 const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
@@ -192,7 +192,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     expect(Monitor.get(db)).toBe(true);
     expect(h.posted.texts.some((t) => t.includes("monitor on"))).toBe(true);
     expect(h.sent).toHaveLength(1); // the broadcast line
-    expect(describeStatus(db, { credentials: "ok" })).toContain("monitor：on");
+    expect(localStatus(db, { credentials: "ok" })).toContain("monitor：on");
     await bridge.handle(status("working", "2026-11-25T10:00:00.000000+08:00"));
     await bridge.handle(status("done", "2026-11-25T10:00:05.000000+08:00")); // ack of the broadcast: muted
     await sleep(90);
@@ -436,7 +436,7 @@ describe("bind id flow", () => {
     expect(chatStatus).toContain("本群绑定：");
     expect(chatStatus).toContain("待确认的 bind id：1 个");
     expect(chatStatus).not.toContain(req.code); // chat output never carries a live bind code
-    expect(describeStatus(db, { credentials: "ok" })).toContain(req.code); // the operator CLI still does
+    expect(localStatus(db, { credentials: "ok" })).toContain(req.code); // the operator CLI still does
     PendingBinds.remove(db, req.code);
     await h.emit(inbound("@rex-mini unbind"));
     expect(Bindings.byChat(db, CHAT)).toBeNull();

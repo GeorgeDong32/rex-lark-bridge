@@ -16,7 +16,7 @@ import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
 import type { FetchedResource } from "./lark-resources.ts";
-import { describeStatus } from "./status.ts";
+import { chatStatus } from "./status.ts";
 import type { InboundMessage, Transport } from "./transport.ts";
 
 export interface BridgeDeps {
@@ -346,7 +346,7 @@ export class Bridge {
         return reply(`已解除 ${escapeLarkMarkdown(prev.label ?? prev.path)}（终端 ${shortId(prev.block_id)}）的绑定。`);
       }
       case "status":
-        return reply(describeStatus(db, { credentials: "ok", chatId: msg.chatId }));
+        return reply(chatStatus(db, msg.chatId));
       case "monitor": {
         if (!Bindings.list(db).length) return reply("本机还没有任何绑定，先 bind。");
         const on = arg.trim().toLowerCase() === "on";

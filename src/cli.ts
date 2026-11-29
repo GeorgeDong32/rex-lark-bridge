@@ -14,7 +14,7 @@ import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
 import { watchRexEvents } from "./bridge/rex-watcher.ts";
-import { describeLiveBindings, describeStatus } from "./bridge/status.ts";
+import { formatLiveBinding, liveBindings, liveStateText, localStatus } from "./bridge/status.ts";
 
 const log = (msg: string) => console.error(`[${new Date().toLocaleTimeString("zh-CN", { hour12: false })}] ${msg}`);
 
@@ -118,8 +118,8 @@ async function cmdBindings(args: string[]): Promise<number> {
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
       for (const b of list) {
-        const live = (await describeLiveBindings(cli, [b])).trim();
-        console.log(`${b.chat_id}\t${b.label ?? b.path}\t${live.replace(/^.*终端 \w+：/, "")}`);
+        const [live] = await liveBindings(cli, [b]);
+        console.log(`${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live!)}`);
       }
       return 0;
     }
@@ -437,14 +437,14 @@ async function cmdStatus(): Promise<number> {
   console.log(await bridgeStatus());
   const bindings = Bindings.list(db);
   console.log(
-    describeStatus(db, {
+    localStatus(db, {
       rexBin: rexBin ?? `不可用：${rexBinError}`,
       credentials: readCredentials() ? "ok" : "missing",
     }),
   );
   if (bindings.length && rexBin) {
     console.log("终端现状：");
-    console.log(await describeLiveBindings(new RexCli(rexBin), bindings));
+    for (const l of await liveBindings(new RexCli(rexBin), bindings)) console.log(formatLiveBinding(l));
   }
   db.close();
   return 0;
