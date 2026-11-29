@@ -15,7 +15,7 @@ import { createTurns, type DoneSkip, type Turns } from "./turn.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
-import { stripResourcePlaceholders, type FetchedResource } from "./lark-resources.ts";
+import type { FetchedResource } from "./lark-resources.ts";
 import { describeStatus } from "./status.ts";
 import type { InboundMessage, Transport } from "./transport.ts";
 
@@ -40,7 +40,7 @@ const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id�
 export class Bridge {
   private queue: NotifyQueue;
   private terminal: RexTerminal;
-  private lastInbound = new Map<string, { messageId: string; threadId: string; at: number }>();
+  private lastInbound = new Map<string, { messageId: string; replyTo?: string; at: number }>();
   private turns: Turns;
 
   constructor(private deps: BridgeDeps) {
@@ -237,7 +237,7 @@ export class Bridge {
       this.turns.agentPosted(blockId);
       this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
       if (replyTo && target) {
-        await transport.removeReact(target.threadId, target.messageId, DELIVERED_REACTION).catch(() => undefined);
+        await transport.removeReact(binding.chat_id, target.messageId, DELIVERED_REACTION).catch(() => undefined);
         this.lastInbound.delete(binding.chat_id);
       }
     }
@@ -271,7 +271,7 @@ export class Bridge {
       if (cmd) {
         // Before a binding exists only `bind` (and help) make sense: the other commands act on this chat's terminal.
         if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, msg.chatId)) return await this.runCommand(cmd.name, cmd.arg, msg);
-        return await this.deps.transport.postText(msg.threadId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。");
+        return await this.deps.transport.postText(msg.chatId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。", msg.replyTo);
       }
       const binding = Bindings.byChat(db, msg.chatId);
       if (!binding) {
@@ -279,9 +279,9 @@ export class Bridge {
         return;
       }
       const refs = msg.resources ?? [];
-      const text = normalizeInboundText(stripResourcePlaceholders(msg.text));
+      const text = normalizeInboundText(msg.text);
       if (!text && !refs.length) return;
-      this.lastInbound.set(msg.chatId, { messageId: msg.messageId, threadId: msg.threadId, at: Date.now() });
+      this.lastInbound.set(msg.chatId, { messageId: msg.messageId, replyTo: msg.replyTo, at: Date.now() });
       // Images and files are fetched to local paths so the agent can open them with its read tool.
       const files = refs.length ? ((await this.deps.transport.fetchResources?.(msg.messageId, refs).catch((err: unknown) => {
         log(`附件下载失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -291,9 +291,9 @@ export class Bridge {
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
       const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles));
       if (result.ok) {
-        await this.deps.transport.react(msg.threadId, msg.messageId, DELIVERED_REACTION);
+        await this.deps.transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
       } else {
-        await this.deps.transport.postText(msg.threadId, `注入失败：${result.reason}`);
+        await this.deps.transport.postText(msg.chatId, `注入失败：${result.reason}`, msg.replyTo);
         if (result.gone) Bindings.remove(db, msg.chatId);
       }
     } catch (err) {
@@ -310,7 +310,7 @@ export class Bridge {
 
   private async runCommand(name: CommandName, arg: string, msg: InboundMessage): Promise<void> {
     const { db, cli, transport } = this.deps;
-    const reply = (text: string) => transport.postText(msg.threadId, text);
+    const reply = (text: string) => transport.postText(msg.chatId, text, msg.replyTo);
     switch (name) {
       case "help":
         return reply(USAGE);

@@ -1,11 +1,12 @@
 import type { CardSpec } from "./cards.ts";
 import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
 
+/** A message that arrived from the chat platform. Platform-neutral: no thread-id grammar, no placeholder syntax. */
 export interface InboundMessage {
-  /** `lark:{chatId}:{rootIdOrMessageId}`: replying here nests under the message that triggered us. */
-  threadId: string;
   chatId: string;
   messageId: string;
+  /** The message this one sits under (its own id for a top-level message); answers nest under the same one. */
+  replyTo?: string;
   text: string;
   authorIsMe: boolean;
   authorName?: string;
@@ -21,11 +22,11 @@ export interface Transport {
   stop(): Promise<void>;
   /** Card in the group: top-level, or nested under `replyTo` (a message id) when answering a specific message. */
   postCard(chatId: string, spec: CardSpec, replyTo?: string): Promise<void>;
-  /** Short reply nested under the message that triggered it (command confirmations, failures). */
-  postText(threadId: string, text: string): Promise<void>;
-  /** Acknowledgement on the message that was injected; taken off again once the agent has answered. */
-  react(threadId: string, messageId: string, emoji: string): Promise<void>;
-  removeReact(threadId: string, messageId: string, emoji: string): Promise<void>;
+  /** Short reply in the group, nested under `replyTo` when given (command confirmations, failures). */
+  postText(chatId: string, text: string, replyTo?: string): Promise<void>;
+  /** Acknowledgement on a message; taken off again once the agent has answered. */
+  react(chatId: string, messageId: string, emoji: string): Promise<void>;
+  removeReact(chatId: string, messageId: string, emoji: string): Promise<void>;
   /** Every message in a group the bot is in (the channel is configured not to require @mentions). */
   onMessage(handler: InboundHandler): void;
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */

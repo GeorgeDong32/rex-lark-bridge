@@ -10,14 +10,14 @@ export function createConsoleTransport(print: (s: string) => void = console.log)
     async postCard(chatId, spec, replyTo) {
       card(`CARD → chat ${chatId}${replyTo ? ` (reply to ${replyTo})` : ""}`, spec);
     },
-    async postText(threadId, text) {
-      print(`[dry-run] TEXT → thread ${threadId}: ${text}`);
+    async postText(chatId, text, replyTo) {
+      print(`[dry-run] TEXT → chat ${chatId}${replyTo ? ` (reply to ${replyTo})` : ""}: ${text}`);
     },
-    async react(threadId, messageId, emoji) {
-      print(`[dry-run] REACT ${emoji} on ${messageId} (${threadId})`);
+    async react(chatId, messageId, emoji) {
+      print(`[dry-run] REACT ${emoji} on ${messageId} (${chatId})`);
     },
-    async removeReact(threadId, messageId, emoji) {
-      print(`[dry-run] UNREACT ${emoji} on ${messageId} (${threadId})`);
+    async removeReact(chatId, messageId, emoji) {
+      print(`[dry-run] UNREACT ${emoji} on ${messageId} (${chatId})`);
     },
     onMessage(_handler: InboundHandler) {},
   };

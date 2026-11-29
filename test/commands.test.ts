@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, parseThreadId, threadId } from "../src/bridge/commands.ts";
+import { newBindCode, normalizeCode, normalizeInboundText, parseCommand } from "../src/bridge/commands.ts";
 import { workspaceRoot } from "../src/bridge/rex-terminal.ts";
-import { stripResourcePlaceholders } from "../src/bridge/lark-resources.ts";
+import { stripResourcePlaceholders } from "../src/bridge/lark.ts";
 
 describe("workspaceRoot", () => {
   test("walks up to .git, else the cwd itself", () => {
@@ -13,15 +13,6 @@ describe("workspaceRoot", () => {
     mkdirSync(join(tmp, "repo", "packages", "a"), { recursive: true });
     expect(workspaceRoot(join(tmp, "repo", "packages", "a"))).toBe(join(tmp, "repo"));
     expect(workspaceRoot(tmp)).toBe(tmp);
-  });
-});
-
-describe("thread ids", () => {
-  test("round trip, reject malformed", () => {
-    expect(parseThreadId(threadId("oc_1", "om_2"))).toEqual({ chatId: "oc_1", rootId: "om_2" });
-    expect(parseThreadId("lark:oc_1:")).toEqual({ chatId: "oc_1", rootId: "" });
-    expect(parseThreadId("lark:oc_1")).toBeNull();
-    expect(parseThreadId("slack:C1:x")).toBeNull();
   });
 });
 

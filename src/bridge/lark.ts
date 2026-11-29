@@ -3,11 +3,30 @@ import { createMemoryState } from "@chat-adapter/state-memory";
 import { createLarkChannel } from "@larksuite/channel";
 import { createLarkAdapter } from "@larksuite/vercel-chat-adapter";
 import { renderCard } from "./cards.tsx";
-import { parseThreadId, threadId } from "./commands.ts";
 import { createResourceFetcher, type ResourceRef } from "./lark-resources.ts";
 import { createUploader } from "./lark-upload.ts";
 import { createLarkRest } from "./lark-rest.ts";
 import type { InboundHandler, InboundMessage, Transport } from "./transport.ts";
+
+/** The SDK's thread grammar: `lark:{chatId}:{rootIdOrMessageId}`, an empty root meaning a top-level post. */
+function threadId(chatId: string, rootId: string): string {
+  return `lark:${chatId}:${rootId}`;
+}
+
+function parseThreadId(id: string): { chatId: string; rootId: string } | null {
+  const parts = id.split(":");
+  if (parts.length !== 3 || parts[0] !== "lark" || !parts[1]) return null;
+  return { chatId: parts[1]!, rootId: parts[2]! };
+}
+
+/** Strip the channel's placeholders for resources (`![image](key)`, `<file key=… name=…/>`) from the text. */
+export function stripResourcePlaceholders(text: string): string {
+  return text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/<(?:file|audio|video|img|media)[^>]*\/>/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 export interface LarkTransportOptions {
   appId: string;
@@ -67,10 +86,10 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     const parsed = parseThreadId(thread.id);
     if (!parsed) return null;
     return {
-      threadId: thread.id,
       chatId: parsed.chatId,
       messageId: message.id,
-      text: message.text,
+      replyTo: parsed.rootId,
+      text: stripResourcePlaceholders(message.text),
       authorIsMe: message.author?.isMe === true,
       authorName: authorNameOf(message),
       resources: resourceRefs(message),
@@ -98,14 +117,15 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       // Empty root id: a top-level message. A message id: the adapter sets replyTo, nesting under it.
       await chat.thread(threadId(chatId, replyTo ?? "")).post(renderCard(spec));
     },
-    async postText(tid, text) {
-      await chat.thread(tid).post(text);
+    async postText(chatId, text, replyTo) {
+      await chat.thread(threadId(chatId, replyTo ?? "")).post(text);
     },
-    async react(tid, messageId, emoji) {
-      await adapter.addReaction(tid, messageId, emoji);
+    // The adapter keys reactions by message id alone; the chat id is part of this interface for the transports that need it.
+    async react(_chatId, messageId, emoji) {
+      await adapter.addReaction("", messageId, emoji);
     },
-    async removeReact(tid, messageId, emoji) {
-      await adapter.removeReaction(tid, messageId, emoji);
+    async removeReact(_chatId, messageId, emoji) {
+      await adapter.removeReaction("", messageId, emoji);
     },
     onMessage(handler) {
       onMessage = handler;

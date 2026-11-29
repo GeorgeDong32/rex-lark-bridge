@@ -1,13 +1,3 @@
-export function threadId(chatId: string, rootId: string): string {
-  return `lark:${chatId}:${rootId}`;
-}
-
-export function parseThreadId(id: string): { chatId: string; rootId: string } | null {
-  const parts = id.split(":");
-  if (parts.length !== 3 || parts[0] !== "lark" || !parts[1]) return null;
-  return { chatId: parts[1]!, rootId: parts[2]! };
-}
-
 export const COMMANDS = ["bind", "unbind", "status", "monitor", "help"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 

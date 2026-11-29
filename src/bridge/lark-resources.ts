@@ -108,12 +108,3 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
     },
   };
 }
-
-/** Strip the channel's placeholders for resources (`![image](key)`, `<file key=… name=…/>`) from the text. */
-export function stripResourcePlaceholders(text: string): string {
-  return text
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/<(?:file|audio|video|img|media)[^>]*\/>/g, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}

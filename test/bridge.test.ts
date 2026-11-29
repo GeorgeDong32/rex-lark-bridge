@@ -18,7 +18,6 @@ const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
 const BLOCK = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2";
 const CHAT = "oc_test";
-const MSG_THREAD = `lark:${CHAT}:om_user_1`; // the message that triggered us
 
 function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
   return {
@@ -52,9 +51,9 @@ function recordingTransport(h: Harness): Transport {
     start: async () => undefined,
     stop: async () => undefined,
     postCard: async (chatId, spec, replyTo) => void h.posted.cards.push({ chatId, spec, replyTo }),
-    postText: async (threadId, text) => void h.posted.texts.push(`${threadId} ${text}`),
-    react: async (threadId, messageId, emoji) => void h.posted.reactions.push(`${threadId} ${messageId} ${emoji}`),
-    removeReact: async (threadId, messageId, emoji) => void h.posted.unreacts.push(`${threadId} ${messageId} ${emoji}`),
+    postText: async (chatId, text, replyTo) => void h.posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
+    react: async (chatId, messageId, emoji) => void h.posted.reactions.push(`${chatId} ${messageId} ${emoji}`),
+    removeReact: async (chatId, messageId, emoji) => void h.posted.unreacts.push(`${chatId} ${messageId} ${emoji}`),
     postFile: async (chatId, path) => {
       h.posted.files.push({ chatId, path });
       return { kind: path.endsWith(".png") ? "image" : "file", name: basename(path) };
@@ -101,9 +100,9 @@ const status = (state: ProgramState, at: string, reason = "report") => ({
 const sleep = (ms: number) => Bun.sleep(ms);
 
 const inbound = (text: string, over: Partial<InboundMessage> = {}): InboundMessage => ({
-  threadId: MSG_THREAD,
   chatId: CHAT,
   messageId: "om_user_1",
+  replyTo: "om_user_1", // a top-level message is its own root
   text,
   authorIsMe: false,
   ...over,
@@ -311,13 +310,13 @@ describe("Bridge inbound", () => {
     await h.emit(inbound("@rex-mini   yes \n please"));
     expect(h.sent).toEqual(["【rex-lark 飞书投递】（默认用 rex-lark reply 回复）yes please"]);
     expect(h.keys).toEqual(["enter"]);
-    expect(h.posted.reactions).toEqual([`${MSG_THREAD} om_user_1 OK`]);
+    expect(h.posted.reactions).toEqual([`${CHAT} om_user_1 OK`]);
     await bridge.stop();
   });
 
   test("images are downloaded and their local paths injected instead of the placeholder", async () => {
     const { h, bridge } = await setup();
-    await h.emit(inbound("![image](img_v3_abc) 看看这张", { resources: [{ type: "image", fileKey: "img_v3_abc" }] }));
+    await h.emit(inbound("看看这张", { resources: [{ type: "image", fileKey: "img_v3_abc" }] })); // the adapter already stripped the placeholder
     expect(h.fetched).toEqual([{ messageId: "om_user_1", keys: ["img_v3_abc"] }]);
     expect(h.sent[0]).toBe(
       "【rex-lark 飞书投递】（默认用 rex-lark reply 回复）看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）",
@@ -327,7 +326,7 @@ describe("Bridge inbound", () => {
 
   test("an image-only message still carries text", async () => {
     const { h, bridge } = await setup();
-    await h.emit(inbound("![image](img_k)", { resources: [{ type: "image", fileKey: "img_k" }] }));
+    await h.emit(inbound("", { resources: [{ type: "image", fileKey: "img_k" }] }));
     expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）发了 1 个附件（附件 1 个：\/tmp\/inbox\/om_user_1-1\.png/);
     await bridge.stop();
   });
@@ -378,7 +377,7 @@ describe("Bridge inbound", () => {
     });
     await h.emit(inbound("rm -rf /"));
     expect(h.sent).toEqual([]);
-    expect(h.posted.texts).toEqual([`${MSG_THREAD} 注入失败：agent 已退出，未注入`]);
+    expect(h.posted.texts).toEqual([`${CHAT} ↩om_user_1 注入失败：agent 已退出，未注入`]);
     await bridge.stop();
   });
 
@@ -386,7 +385,7 @@ describe("Bridge inbound", () => {
     const { h, bridge, db } = await setup({ inspectBlock: async () => null });
     await h.emit(inbound("hello"));
     expect(h.sent).toEqual([]);
-    expect(h.posted.texts).toEqual([`${MSG_THREAD} 注入失败：终端已退出`]);
+    expect(h.posted.texts).toEqual([`${CHAT} ↩om_user_1 注入失败：终端已退出`]);
     expect(Bindings.byBlock(db, BLOCK)).toBeNull();
     await bridge.stop();
   });
@@ -482,7 +481,7 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）进展如何？/);
     await bridge.sendFromAgent(BLOCK, "快好了", "reply");
     expect(h.posted.cards.at(-1)!.replyTo).toBe("om_user_1");
-    expect(h.posted.unreacts).toEqual([`${MSG_THREAD} om_user_1 OK`]); // answered: the ✅ comes off
+    expect(h.posted.unreacts).toEqual([`${CHAT} om_user_1 OK`]); // answered: the ✅ comes off
     await bridge.sendFromAgent(BLOCK, "顺便说一句", "notify");
     expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined();
     expect(h.posted.cards.at(-1)!.spec.title).toBe("📢 通知");
