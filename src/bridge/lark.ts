@@ -6,6 +6,7 @@ import { renderCard } from "./cards.tsx";
 import { parseThreadId, threadId } from "./commands.ts";
 import { createResourceFetcher, type ResourceRef } from "./lark-resources.ts";
 import { createUploader } from "./lark-upload.ts";
+import { createLarkRest } from "./lark-rest.ts";
 import type { InboundHandler, InboundMessage, Transport } from "./transport.ts";
 
 export interface LarkTransportOptions {
@@ -17,8 +18,6 @@ export interface LarkTransportOptions {
   inboxMaxBytes?: number;
   log: (msg: string) => void;
 }
-
-export const OK_EMOJI = "OK"; // Lark emoji_type for ✅
 
 /**
  * Feishu via the Chat SDK adapter. A chat (group or direct message) is bound 1:1 to one terminal, so
@@ -43,11 +42,10 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
   });
 
   let onMessage: InboundHandler = async () => {};
-  const uploader = createUploader({ appId: opts.appId, appSecret: opts.appSecret, domain: opts.domain });
+  const rest = createLarkRest(opts);
+  const uploader = createUploader({ rest });
   const resources = createResourceFetcher({
-    appId: opts.appId,
-    appSecret: opts.appSecret,
-    domain: opts.domain,
+    rest,
     dir: opts.inboxDir,
     maxBytes: opts.inboxMaxBytes,
     onError: (m) => opts.log(`附件下载失败: ${m}`),
@@ -116,6 +114,6 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     postFile: (chatId, path) => uploader.send(chatId, path).catch((err) => {
       throw new Error(err instanceof Error ? err.message : String(err));
     }),
-    botName: () => resources.botName(),
+    botName: () => rest.botName(),
   };
 }

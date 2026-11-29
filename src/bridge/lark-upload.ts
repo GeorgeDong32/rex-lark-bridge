@@ -1,11 +1,10 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute } from "node:path";
-import { createTenantTokenProvider, larkBase, type LarkDomain } from "./lark-resources.ts";
+import type { LarkRest } from "./lark-rest.ts";
 
 /**
- * The second (and last) place that talks to Feishu's REST API directly: `rex-lark reply --file`.
- * The Chat SDK adapter can neither upload nor send binary messages, so this mirrors the download
- * side — one module, nothing else calls the REST API.
+ * `rex-lark reply --file`: upload a local file through the REST adapter (the Chat SDK can neither upload
+ * nor send binary messages) and post it as an image / file message.
  */
 
 export type UploadKind = "image" | "file";
@@ -42,10 +41,7 @@ export interface Uploader {
   send(chatId: string, path: string): Promise<UploadMeta>;
 }
 
-export function createUploader(opts: { appId: string; appSecret: string; domain: LarkDomain }): Uploader {
-  const base = larkBase(opts.domain);
-  const tenantToken = createTenantTokenProvider(opts);
-
+export function createUploader(opts: { rest: LarkRest }): Uploader {
   async function upload(path: string, meta: UploadMeta): Promise<string> {
     const form = new FormData();
     const blob = new Blob([await Bun.file(path).bytes()]);
@@ -57,14 +53,13 @@ export function createUploader(opts: { appId: string; appSecret: string; domain:
       form.set("file_name", meta.name);
       form.set("file", blob, meta.name);
     }
-    const res = await fetch(`${base}/open-apis/im/v1/${meta.kind}s`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${await tenantToken()}` },
-      body: form,
-    });
-    const body = (await res.json()) as { code?: number; msg?: string; data?: Record<string, string> };
+    const body = (await (await opts.rest.postForm(`/open-apis/im/v1/${meta.kind}s`, form)).json()) as {
+      code?: number;
+      msg?: string;
+      data?: Record<string, string>;
+    };
     const key = meta.kind === "image" ? body.data?.image_key : body.data?.file_key;
-    if (!key) throw new Error(`上传 ${meta.name} 失败：${body.code ?? res.status} ${body.msg ?? ""}`.trim());
+    if (!key) throw new Error(`上传 ${meta.name} 失败：${body.code ?? ""} ${body.msg ?? ""}`.trim());
     return key;
   }
 
@@ -73,13 +68,11 @@ export function createUploader(opts: { appId: string; appSecret: string; domain:
       const meta = classifyUpload(path);
       const key = await upload(path, meta);
       const content = meta.kind === "image" ? { image_key: key } : { file_key: key };
-      const res = await fetch(`${base}/open-apis/im/v1/messages?receive_id_type=chat_id`, {
-        method: "POST",
-        headers: { "content-type": "application/json", Authorization: `Bearer ${await tenantToken()}` },
-        body: JSON.stringify({ receive_id: chatId, msg_type: meta.kind, content: JSON.stringify(content) }),
-      });
-      const body = (await res.json()) as { code?: number; msg?: string };
-      if (body.code !== 0) throw new Error(`发送 ${meta.name} 失败：${body.code ?? res.status} ${body.msg ?? ""}`.trim());
+      const body = (await (await opts.rest.postJson("/open-apis/im/v1/messages?receive_id_type=chat_id", { receive_id: chatId, msg_type: meta.kind, content: JSON.stringify(content) })).json()) as {
+        code?: number;
+        msg?: string;
+      };
+      if (body.code !== 0) throw new Error(`发送 ${meta.name} 失败：${body.code ?? ""} ${body.msg ?? ""}`.trim());
       return meta;
     },
   };

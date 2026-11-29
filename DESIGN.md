@@ -31,7 +31,7 @@
 | 出站：agent `rex-lark reply` / `notify` → 该群 | 飞书原生 API（建群、拉人、列群） |
 | 绑定：`rex-lark bind` + `@bot bind <id>`、`unbind`、`status` | 跨机中心、多机负载均衡 |
 | 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要、launchd（P2+） |
-| 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（飞书原生 API 只在 `lark-resources.ts` / `lark-upload.ts` 两处，共用一个 tenant token provider） | 其它任何飞书原生 API |
+| 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（唯一出口 `lark-rest.ts`，一个 tenant token 缓存） | 其它任何飞书原生 API |
 | 群消息不要求 @：用 adapter 的 `channelFactory`（`@internal`，依赖已锁版本）关掉底层 channel 的 `requireMention` | 多群广播、按人过滤 |
 | `start --dry-run`、`rex-lark send` / `bindings` 调试命令 | |
 
@@ -79,8 +79,10 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/transport.ts` | 接口 `{ postCard(chatId, spec, replyTo?), postText(threadId), react, onMessage, fetchResources?, postFile?, botName? }` |
 | `bridge/lark.ts` | Chat SDK + adapter 实现 transport |
 | `bridge/console.ts` | dry-run 实现：打印到 stdout |
-| `bridge/lark-resources.ts` | 飞书原生 REST：tenant token、下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`、inbox 保留策略 |
-| `bridge/lark-upload.ts` | 飞书原生 REST：`rex-lark reply --file` 的上传与发送（第二个直接调 REST 的文件，与上一行共用 token provider） |
+| `bridge/lark-rest.ts` | 唯一直接调飞书 REST 的 adapter：tenant token（一个缓存）、get / postForm / postJson、botName；`appSecret` 只被它和 SDK 看到 |
+| `bridge/lark-resources.ts` | 下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`（经 lark-rest；每条 ≤10 个、单个 ≤20 MiB 流式到上限即停） |
+| `bridge/inbox.ts` | inbox 策略：文件名净化 `inboxFileName`、7 天 + `inboxMaxBytes` 保留 `pruneInbox`、每日 03:00 `scheduleDaily` |
+| `bridge/lark-upload.ts` | `rex-lark reply --file`：分类、上传、发消息（经 lark-rest） |
 | `bridge/status.ts` | `rex-lark status` 与 `@bot status` 的文案；终端现状 |
 | `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → Turn 判决 → 渲染 → 发送；入站 → 命令或经 RexTerminal 注入；agent 消息；monitor 开关与广播 |
 | `skill/SKILL.md` | 给 agent 的约定：【rex-lark 飞书投递】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
