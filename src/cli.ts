@@ -459,12 +459,23 @@ exec "${bin}" start >> "${logPath()}" 2>&1
 `,
   );
   sh(["launchctl", "bootout", `${domain}/${LAUNCHD_LABEL}`]);
-  const r = sh(["launchctl", "bootstrap", domain, launchdPlist()]);
+  // launchd finishes a bootout asynchronously; bootstrapping before the old service is gone fails with
+  // "Input/output error" and leaves nothing running, so wait for it to go and retry the bootstrap.
+  for (let i = 0; i < 50 && sh(["launchctl", "print", `${domain}/${LAUNCHD_LABEL}`]).code === 0; i++) await Bun.sleep(100);
+  let r = sh(["launchctl", "bootstrap", domain, launchdPlist()]);
+  for (let i = 0; r.code !== 0 && i < 3; i++) {
+    await Bun.sleep(1000);
+    r = sh(["launchctl", "bootstrap", domain, launchdPlist()]);
+  }
   if (r.code !== 0) {
     console.error(`launchctl bootstrap 失败：${r.out}`);
     return 1;
   }
-  await Bun.sleep(2500);
+  for (let i = 0; i < 100 && !(await anotherBridgeIsRunning()); i++) await Bun.sleep(100);
+  if (!(await anotherBridgeIsRunning())) {
+    console.error(`launchd 代理已装上但 bridge 没有应答；看日志 ${logPath()}`);
+    return 1;
+  }
   console.log(`已安装并启动 launchd 代理 ${LAUNCHD_LABEL}
   plist：${launchdPlist()}
   密钥：${envShPath()}（600）
