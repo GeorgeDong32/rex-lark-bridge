@@ -12,7 +12,7 @@ export interface StatusEvent {
 }
 
 export interface NotifyQueue {
-  /** A new root status for a block. Notifiable states replace the pending item; working/idle cancel it. */
+  /** A new notifiable root status for a block: replaces the pending one. Other states never get here (the caller filters). */
   push(ev: StatusEvent): void;
   /** The record vanished (process exit, new prompt, clear): only a pending `blocked` is cancelled. */
   cancelBlocked(blockId: string): void;
@@ -36,10 +36,6 @@ export function createNotifyQueue(debounceMs: number, onFlush: (ev: StatusEvent)
     push(ev) {
       const prev = pending.get(ev.blockId);
       if (prev) clearTimeout(prev.timer);
-      if (ev.state !== "blocked" && ev.state !== "error" && ev.state !== "done") {
-        pending.delete(ev.blockId);
-        return;
-      }
       const timer = setTimeout(() => void flush(ev.blockId, ev), debounceMs);
       pending.set(ev.blockId, { ev, timer });
     },

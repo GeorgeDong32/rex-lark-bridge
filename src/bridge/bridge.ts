@@ -5,12 +5,13 @@ import type { ProgramState } from "../types.ts";
 import { Bindings, BlockState, Monitor, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 import { cleanCapture, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, truncateTail } from "./capture-clean.ts";
-import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
+import { agentMessageCard, noticeCard, statusCard, type CardSpec } from "./cards.ts";
 import { normalizeCode, normalizeInboundText, parseCommand, type CommandName } from "./commands.ts";
 import { classifyUpload } from "./lark-upload.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
 import { MAX_AGENT_FILES, type SendResponse } from "./protocol.ts";
 import { createRexTerminal, type InjectResult, type RexTerminal } from "./rex-terminal.ts";
+import { createTurns, type DoneSkip, type Turns } from "./turn.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
@@ -40,15 +41,12 @@ export class Bridge {
   private queue: NotifyQueue;
   private terminal: RexTerminal;
   private lastInbound = new Map<string, { messageId: string; threadId: string; at: number }>();
-  private lastAgentPost = new Map<string, number>();
-  private lastInjectedAt = new Map<string, number>();
-  private turnOrigin = new Map<string, "remote" | "local">();
-  /** Terminals whose next Done is just the acknowledgement of a monitor broadcast. */
-  private suppressNextDone = new Set<string>();
+  private turns: Turns;
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
     this.terminal = createRexTerminal(deps.cli, { submitDelayMs: deps.config.submitDelayMs, submitVerifyMs: deps.config.submitVerifyMs, log: deps.log });
+    this.turns = createTurns(deps.config);
   }
 
   /** Wire the transport's inbound handler. Call once before `start`. */
@@ -82,12 +80,8 @@ export class Bridge {
     const { db, config, log } = this.deps;
     if (!Bindings.byBlock(db, blockId)) return;
     const prev = BlockState.get(db, blockId);
-    // Remember who started this turn: a `working` right after an injection is a Feishu-started turn.
-    if (state === "working" && prev?.last_state !== "working") {
-      const injected = this.lastInjectedAt.get(blockId);
-      const window = config.remoteTurnWindowMs;
-      this.turnOrigin.set(blockId, injected !== undefined && Date.now() - injected < window ? "remote" : "local");
-    }
+    // Entering `working` decides who started this turn (see turn.ts).
+    if (state === "working" && prev?.last_state !== "working") this.turns.started(blockId);
     BlockState.upsert(db, { blockId, sessionId, lastState: state, lastStatusAt: record.updated_at });
     if (reason === "resync" && state === "done") return;
     if (!config.notifyStates.includes(state as ProgramState)) {
@@ -114,6 +108,7 @@ export class Bridge {
   private async handleClosed(blockId: string): Promise<void> {
     const { db, config, log } = this.deps;
     this.queue.drop(blockId);
+    this.turns.drop(blockId);
     BlockState.delete(db, blockId);
     const binding = Bindings.byBlock(db, blockId);
     if (!binding) return;
@@ -153,61 +148,50 @@ export class Bridge {
     const binding = Bindings.byBlock(db, ev.blockId);
     if (!binding) return;
     const workspace = binding.label ?? basename(binding.path);
-    if (ev.state === "done") {
-      if (this.suppressNextDone.delete(ev.blockId)) {
-        log(`[${shortId(ev.blockId)}] 广播触发的确认轮，跳过 done`);
-        BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
-        return;
+    const card = async (): Promise<{ spec: CardSpec; log: string } | { verdict: DoneSkip }> => {
+      if (ev.state !== "done") {
+        const raw = await this.terminal.screen(ev.blockId, ev.sessionId);
+        // The screen can still show a `rex-lark bind` / `status` line: live codes never leave the machine in a card.
+        const codes = PendingBinds.list(db).flatMap((p) => [p.code, p.code.toLowerCase()]);
+        const tail = truncateTail(cleanCapture(redactCodes(raw, codes)), config);
+        return {
+          spec: statusCard({
+            state: ev.state,
+            kind: ev.kind,
+            app: ev.app,
+            msg: ev.msg === undefined ? undefined : redactCodes(ev.msg, codes),
+            workspace,
+            blockLabel: await this.terminal.label(ev.blockId, ev.sessionId),
+            blockId: shortId(ev.blockId),
+            tail: tail.lines,
+            omitted: tail.omitted,
+            hostLabel: config.hostLabel,
+            time: formatTime(ev.updatedAt),
+          }),
+          log: `已发送 ${ev.state} → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`,
+        };
       }
-      const origin = this.turnOrigin.get(ev.blockId) ?? "local";
-      if (origin === "local" && !Monitor.get(db)) {
-        // Locally started turn while the user is at the machine: no Done. Feishu-started turns
-        // always get one; `monitor on` (machine-wide, set when leaving) adds the local ones.
-        log(`[${shortId(ev.blockId)}] 本地发起的轮次结束，未开 monitor，跳过 done`);
-        BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
-        return;
-      }
-      const lastPost = this.lastAgentPost.get(ev.blockId);
-      if (lastPost && Date.now() - lastPost < config.doneSuppressAfterReplyMs) {
-        // The agent just spoke in the group; a Done right behind it is noise.
-        log(`[${shortId(ev.blockId)}] 刚发过 reply/notify，跳过 done`);
-        BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt });
-        return;
-      }
+      const verdict = this.turns.finished(ev.blockId, Monitor.get(db));
+      if (!verdict.send) return { verdict };
       // A finished turn needs no screen: one line saying which terminal is done.
-      await transport.postCard(
-        binding.chat_id,
-        noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.terminal.label(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
-      );
-      log(`已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`);
-      BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt, lastNotifiedAt: ev.updatedAt });
-      return;
+      return {
+        spec: noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.terminal.label(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
+        log: `已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`,
+      };
+    };
+    const outcome = await card();
+    if ("verdict" in outcome) {
+      log(`[${shortId(ev.blockId)}] ${outcome.verdict.reason}`);
+    } else {
+      await transport.postCard(binding.chat_id, outcome.spec);
+      log(outcome.log);
     }
-    const raw = await this.terminal.screen(ev.blockId, ev.sessionId);
-    // The screen can still show a `rex-lark bind` / `status` line: live codes never leave the machine in a card.
-    const codes = PendingBinds.list(db).flatMap((p) => [p.code, p.code.toLowerCase()]);
-    const tail = truncateTail(cleanCapture(redactCodes(raw, codes)), config);
-    const spec = statusCard({
-      state: ev.state,
-      kind: ev.kind,
-      app: ev.app,
-      msg: ev.msg === undefined ? undefined : redactCodes(ev.msg, codes),
-      workspace,
-      blockLabel: await this.terminal.label(ev.blockId, ev.sessionId),
-      blockId: shortId(ev.blockId),
-      tail: tail.lines,
-      omitted: tail.omitted,
-      hostLabel: config.hostLabel,
-      time: formatTime(ev.updatedAt),
-    });
-    await transport.postCard(binding.chat_id, spec);
-    log(`已发送 ${ev.state} → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`);
     BlockState.upsert(db, {
       blockId: ev.blockId,
       sessionId: ev.sessionId,
       lastState: ev.state,
       lastStatusAt: ev.updatedAt,
-      lastNotifiedAt: ev.updatedAt,
+      lastNotifiedAt: "verdict" in outcome ? null : ev.updatedAt,
     });
   }
 
@@ -250,7 +234,7 @@ export class Bridge {
         }),
         replyTo,
       );
-      this.lastAgentPost.set(blockId, Date.now());
+      this.turns.agentPosted(blockId);
       this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
       if (replyTo && target) {
         await transport.removeReact(target.threadId, target.messageId, DELIVERED_REACTION).catch(() => undefined);
@@ -269,7 +253,7 @@ export class Bridge {
             result.failed.push(`${f}：${err instanceof Error ? err.message : String(err)}`);
           }
         }
-        this.lastAgentPost.set(blockId, Date.now());
+        this.turns.agentPosted(blockId);
         this.deps.log(`agent files → ${binding.chat_id}：成功 ${result.sent.length}，失败 ${result.failed.length}（${shortId(blockId)}）`);
       }
     }
@@ -358,6 +342,7 @@ export class Bridge {
         Bindings.remove(db, msg.chatId);
         // A card already queued for the old terminal must not land in a chat that just opted out.
         this.queue.drop(prev.block_id);
+        this.turns.drop(prev.block_id);
         return reply(`已解除 ${escapeLarkMarkdown(prev.label ?? prev.path)}（终端 ${shortId(prev.block_id)}）的绑定。`);
       }
       case "status":
@@ -366,14 +351,14 @@ export class Bridge {
         if (!Bindings.list(db).length) return reply("本机还没有任何绑定，先 bind。");
         const on = arg.trim().toLowerCase() === "on";
         if (arg.trim().toLowerCase() !== "off" && !on) return reply("用法：monitor on | off");
-        Monitor.set(db, on);
-        if (!on) return reply("monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
+        if (!on) {
+          await this.setMonitor(false);
+          return reply("monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done。");
+        }
         await reply("monitor on（本机全局）：所有终端本地发起的轮次结束也会发 ✅ Done。");
-        if (this.deps.config.monitorBroadcast) {
-          const r = await this.broadcastMonitor();
-          if (r.delivered.length || r.skipped.length) {
-            await reply(`已通知 ${r.delivered.length} 个终端${r.skipped.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}。`);
-          }
+        const r = (await this.setMonitor(true)) ?? { delivered: [], skipped: [] };
+        if (r.delivered.length || r.skipped.length) {
+          await reply(`已通知 ${r.delivered.length} 个终端${r.skipped.length ? `，跳过 ${r.skipped.length} 个：${r.skipped.join("；")}` : ""}。`);
         }
       }
     }
@@ -384,6 +369,12 @@ export class Bridge {
    * a short turn, so that turn's Done card is suppressed; a terminal that is already working gets the
    * line queued and keeps its own Done. Coming back is silent: the user simply talks to the agents.
    */
+  /** The machine-wide switch, flipped from the chat or the socket; `on` also tells every bound terminal when configured. */
+  async setMonitor(on: boolean): Promise<{ delivered: string[]; skipped: string[] } | null> {
+    Monitor.set(this.deps.db, on);
+    return on && this.deps.config.monitorBroadcast ? this.broadcastMonitor() : null;
+  }
+
   async broadcastMonitor(): Promise<{ delivered: string[]; skipped: string[] }> {
     const { cli, config, db } = this.deps;
     const text = config.monitorAwayText;
@@ -396,11 +387,11 @@ export class Bridge {
         continue;
       }
       const root = rootRecord((await cli.programStatus(b.block_id, b.session_id).catch(() => ({ records: [] }))).records);
-      if (root?.state !== "working") this.suppressNextDone.add(b.block_id);
+      if (root?.state !== "working") this.turns.acknowledged(b.block_id);
       const r = await this.injectText(b.block_id, b.session_id, text);
       if (r.ok) delivered.push(name);
       else {
-        this.suppressNextDone.delete(b.block_id);
+        this.turns.notAcknowledged(b.block_id);
         skipped.push(`${name}：${r.reason}`);
       }
     }
@@ -411,7 +402,7 @@ export class Bridge {
   injectText(blockId: string, sessionId: string, text: string): Promise<InjectResult> {
     return this.terminal.inject(blockId, sessionId, text).then((r) => {
       if (!r.ok && r.gone) BlockState.delete(this.deps.db, blockId);
-      else if (r.ok) this.lastInjectedAt.set(blockId, Date.now());
+      else if (r.ok) this.turns.injected(blockId);
       return r;
     });
   }

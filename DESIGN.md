@@ -31,7 +31,7 @@
 | 出站：agent `rex-lark reply` / `notify` → 该群 | 飞书原生 API（建群、拉人、列群） |
 | 绑定：`rex-lark bind` + `@bot bind <id>`、`unbind`、`status` | 跨机中心、多机负载均衡 |
 | 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要、launchd（P2+） |
-| 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（唯一一处飞书原生 API，隔离在 `lark-resources.ts`） | 其它任何飞书原生 API |
+| 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（飞书原生 API 只在 `lark-resources.ts` / `lark-upload.ts` 两处，共用一个 tenant token provider） | 其它任何飞书原生 API |
 | 群消息不要求 @：用 adapter 的 `channelFactory`（`@internal`，依赖已锁版本）关掉底层 channel 的 `requireMention` | 多群广播、按人过滤 |
 | `start --dry-run`、`rex-lark send` / `bindings` 调试命令 | |
 
@@ -43,7 +43,7 @@
 - **终端（block）**：Rex 的一个 tab，`block:<uuid>`，事件里带 `session_id`。`REX_BLOCK` 环境变量在每个 tab 里自动存在。
 - **绑定（binding）**：`bindings(chat_id PK → block_id)`。一个群对应恰好一个终端；同一群再 bind 另一个终端就是切换。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
 - **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。
-- **卡片一律顶层**：状态卡片、agent 的 `reply` / `notify`、终端退出通知都是群里的顶层消息，平铺好读；只有命令确认和"注入失败"作为对你那条消息的回复贴在下面。bridge 从不订阅线程，每条消息都经 `onNewMention` / `onNewMessage` 到达。
+- **卡片平铺**：状态卡片、`notify`、终端退出通知是群里的顶层消息，平铺好读；`reply`（含 `--file`）与命令确认、"注入失败"作为对你那条消息的回复贴在下面（`postCard(…, replyTo)` 嵌套）。通道层已关 `requireMention`，群里不用 @：每条消息都经 `onNewMention` / `onNewMessage` 到达同一个 handler。
 
 ---
 
@@ -59,22 +59,30 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 
 | 文件（`src/`） | 职责 |
 | --- | --- |
-| `cli.ts` | 子命令 `init` / `bind` / `start [--dry-run]` / `status` / `bindings` / `send` / `reply` / `notify` |
+| `cli.ts` | 子命令 `init` / `bind` / `start [--dry-run]` / `status` / `bindings` / `send` / `reply` / `notify` / `monitor` / `launchd` / `skill`；只做参数解析、组装依赖和打印 |
 | `config.ts` | `~/.config/rex-lark/config.json` 读写、默认值、校验；凭据只从 env 读 |
-| `db.ts` | `bun:sqlite` 打开、建表；bindings / pending_binds / block_state 的 CRUD |
+| `db.ts` | `bun:sqlite` 打开、建表；bindings / pending_binds / block_state / settings 的 CRUD |
 | `rex-bin.ts` | 解析 rex 可执行文件：`config.rexBin` → `$REX_BIN_DIR/rex` → `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex` → `PATH`；短 id |
 | `bridge/rex-cli.ts` | 唯一的 Rex 出口：`events()` 流、`capture()`、`inspectBlock()`、`blockProcess()`、`programStatus()`、`listSessions()`、`listBlocks()`、`send()`、`sendKey()` |
+| `bridge/rex-terminal.ts` | 对一个终端 tab 做事：workspace 解析、读屏幕、注入一行（剥控制字符、owner 校验、type→Enter→校验、按 tab 串行） |
 | `bridge/rex-watcher.ts` | 解析 NDJSON、拆 `session_event → block_event` 包裹、产出 `status` / `removed` / `closed`；断线退避重连；`resyncBound` 对账 |
-| `bridge/commands.ts` | 纯函数：threadId 解析、命令解析、入站文本规范化、bind 码生成、`workspaceRoot` |
-| `bridge/capture-clean.ts` | 纯函数：去 ANSI、去框线、折叠空行、截断、Lark markdown 转义 |
+| `bridge/turn.ts` | 一个轮次谁发起的（飞书注入 / 本地）、agent 刚发过言、广播确认——「这轮结束发不发 Done」的规则只在这里 |
+| `bridge/notify-queue.ts` | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked |
+| `bridge/commands.ts` | 纯函数：threadId 解析、命令解析、入站文本规范化、bind 码生成 |
+| `bridge/bind.ts` | `rex-lark bind`：为 tab 铸一次性码并登记 pending_bind |
+| `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处） |
+| `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`；启动前探测 socket 防多实例 |
+| `bridge/bridge-client.ts` | CLI 侧的 socket client：`status()` / `send()` / `monitor()` |
+| `bridge/capture-clean.ts` | 纯函数：去 ANSI、去框线、折叠空行、截断、Lark markdown 转义、活码打码 |
 | `bridge/cards.ts` | 纯函数：状态卡片 / agent 消息卡片 / 通知卡片的 `CardSpec` |
 | `bridge/cards.tsx` | `CardSpec` → Chat SDK JSX（`Card` / `CardText`） |
-| `bridge/transport.ts` | 接口 `{ postCard(chatId), postText(threadId), react, onMention }` |
+| `bridge/transport.ts` | 接口 `{ postCard(chatId, spec, replyTo?), postText(threadId), react, onMessage, fetchResources?, postFile?, botName? }` |
 | `bridge/lark.ts` | Chat SDK + adapter 实现 transport |
 | `bridge/console.ts` | dry-run 实现：打印到 stdout |
-| `bridge/local-server.ts` | Unix socket `POST /v1/send`，供 `rex-lark reply` / `notify` 把文字交给正在跑的 bridge |
-| `bridge/lark-resources.ts` | 下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`（`im/v1/messages/{id}/resources/{key}`，自带 tenant token 缓存）；本项目唯一一处飞书原生 API |
-| `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → 渲染 → 顶层发送；入站 → 命令或注入；bind id 兑换；agent 消息 |
+| `bridge/lark-resources.ts` | 飞书原生 REST：tenant token、下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`、inbox 保留策略 |
+| `bridge/lark-upload.ts` | 飞书原生 REST：`rex-lark reply --file` 的上传与发送（第二个直接调 REST 的文件，与上一行共用 token provider） |
+| `bridge/status.ts` | `rex-lark status` 与 `@bot status` 的文案；终端现状 |
+| `bridge/bridge.ts` | 编排：watcher 事件 → 绑定过滤 → 防抖 → Turn 判决 → 渲染 → 发送；入站 → 命令或经 RexTerminal 注入；agent 消息；monitor 开关与广播 |
 | `skill/SKILL.md` | 给 agent 的约定：【rex-lark 飞书投递】前缀的含义、`reply` / `notify` / `bind` 怎么用 |
 
 ---

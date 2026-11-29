@@ -21,16 +21,6 @@ describe("notify queue debounce", () => {
     expect(flushed).toEqual(["done"]);
   });
 
-  test("working cancels a pending blocked (answered within the window)", async () => {
-    const flushed: string[] = [];
-    const q = createNotifyQueue(20, async (e) => void flushed.push(e.state), () => {});
-    q.push(ev("blocked", "1"));
-    q.push(ev("working", "2"));
-    await sleep(60);
-    expect(flushed).toEqual([]);
-    expect(q.pendingState("b")).toBeUndefined();
-  });
-
   test("removed only cancels a pending blocked, never done or error", async () => {
     const flushed: string[] = [];
     const q = createNotifyQueue(20, async (e) => void flushed.push(e.state), () => {});
