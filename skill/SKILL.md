@@ -22,7 +22,7 @@ rex-lark reply "<回答，Lark markdown>"
 ```
 
 - 卡片会引用回复对方最近那条消息；`rex-lark notify` 则是群里的顶层消息。
-- 前缀里带渠道名（如 `【rex-lark 飞书投递·名字·某群】`）说明本终端绑了多个渠道：不带 `--to` 的 reply / notify 发到**主渠道**；要发到别的渠道用 `rex-lark reply "<text>" --to <chat_id>`（`rex-lark status` 列出「渠道名（chat_id）」和主渠道；`--to home` 即主渠道）。
+- 前缀里带渠道名（如 `【rex-lark 飞书投递·名字·某群】`）说明本终端绑了多个渠道：不带 `--to` 的 reply / notify 发到**主渠道**；不带 `--to` 的 reply 回到对方最近那条消息所在的渠道，notify 发主渠道；要发到别的渠道用 `rex-lark reply "<text>" --to <chat_id>`（`rex-lark status` 列出「渠道名（chat_id）」和主渠道；`--to home` 即主渠道）。
 - `rex-lark reply "<text>" --file <绝对路径>[,路径…]`：文字卡片后紧跟图片/文件消息（图片 ≤10 MiB、文件 ≤30 MiB、一次 ≤4 个）；`notify --file` 同理。不要自己拿应用凭证调 OpenAPI。
 - 对方发的图片/文件会下载到本机，消息里带「附件：/path…」——用 read 工具打开就能看图。
 - 回答自包含、简短；长输出只给结论，需要时分几条 reply。

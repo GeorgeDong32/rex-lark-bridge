@@ -77,7 +77,7 @@ rex-lark bind --profile assistant                                     # 在要�
 
 同一终端在同一身份下可以绑多个会话（每个会话各发一次 `bind <id>`，或 `rex-lark bindings add …`）。其中一个可设为**主渠道**：`rex-lark bind --home` 铸码并在主渠道兑换，或绑定后在那个会话里对机器人发 `home`。
 
-- `rex-lark reply` / `notify` 不带参数时发到主渠道（只绑了一个会话时就是它）；blocked / Done 卡片同样发到主渠道。
+- `rex-lark reply` 不带 `--to` 时**回到最近一条入站消息所在的渠道**（30 分钟内；群里问就群里答），否则主渠道；`notify` 和 blocked / Done 卡片发到主渠道。只绑了一个会话时以上都是那个会话。
 - 发到其他渠道：`rex-lark reply "<text>" --to <chat_id>`（`--to home` 即主渠道）。渠道名只用于显示——群名会重复、会改，所以寻址只认 `rex-lark status` 里列出的 chat_id。
 - `rex-lark status` 列出每个终端的渠道（`渠道名（chat_id）`）和主渠道。绑了多个渠道时，注入到终端的消息前缀会带渠道名，例如 `【rex-lark 飞书投递·名字·某群】`。
 - 绑了多个渠道又没设主渠道时，不带 `--to` 的 reply / notify 会被拒绝并列出渠道（不猜）；状态卡发到最新绑定的渠道并记日志。

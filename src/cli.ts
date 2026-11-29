@@ -287,7 +287,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
     server = await startLocalServer({
       sockPath: sockPath(),
       status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: connected }),
-      send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? []),
+      send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? [], b.to),
       monitor: (on) => bridge.setMonitor(on),
     });
   } catch (err) {

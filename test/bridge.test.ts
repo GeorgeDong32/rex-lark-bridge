@@ -667,6 +667,24 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     await bridge.stop();
   });
 
+  test("a reply without --to answers in the channel the latest message came from; notify still goes home; a stale message falls back to home", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, [ALT]);
+    twoChannels(db);
+    await h.emitAs(ALT, inbound("群里问", { chatId: "oc_group", messageId: "om_g1" }));
+    expect(ok(await bridge.sendFromAgent(BLOCK, "答群里", "reply")).chatId).toBe("oc_group");
+    expect(h.byProfile.alt!.cards.at(-1)!.replyTo).toBe("om_g1");
+    expect(ok(await bridge.sendFromAgent(BLOCK, "公告", "notify")).chatId).toBe("oc_dm");
+    await h.emitAs(ALT, inbound("私聊又问", { chatId: "oc_dm", messageId: "om_d1" }));
+    expect(ok(await bridge.sendFromAgent(BLOCK, "答私聊", "reply")).chatId).toBe("oc_dm");
+    expect(ok(await bridge.sendFromAgent(BLOCK, "群里问", "reply", [], "oc_group")).chatId).toBe("oc_group"); // --to still wins
+    const key = `${ALT}:oc_dm`;
+    const stale = (bridge as unknown as { lastInbound: Map<string, { at: number }> }).lastInbound.get(key)!;
+    (bridge as unknown as { lastInbound: Map<string, { at: number }> }).lastInbound.set(key, { ...stale, at: Date.now() - 31 * 60_000 });
+    (bridge as unknown as { lastInbound: Map<string, { at: number }> }).lastInbound.set(`${ALT}:oc_group`, { ...stale, at: Date.now() - 31 * 60_000 });
+    expect(ok(await bridge.sendFromAgent(BLOCK, "太久没动静", "reply")).chatId).toBe("oc_dm");
+    await bridge.stop();
+  });
+
   test("a --to that is not a chat id of this tab is refused with the id list; nothing is sent", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, [ALT]);
     twoChannels(db);
@@ -696,7 +714,7 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     twoChannels(db);
     await h.emitAs(ALT, inbound("从群里来", { chatId: "oc_group", authorName: "Ada" }));
     await h.emitAs(ALT, inbound("从私聊来", { chatId: "oc_dm" }));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递·Ada·Group】（本终端绑了多个渠道：回复用 rex-lark reply --to <chat_id>，不带 --to 发主渠道）（默认用 rex-lark reply 回复）从群里来$/);
+    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递·Ada·Group】（本终端绑了多个渠道：不带 --to 的 reply 回到最近一条消息的渠道，notify 发主渠道；--to <chat_id> 指定）（默认用 rex-lark reply 回复）从群里来$/);
     expect(h.sent[1]).toMatch(/^【rex-lark 飞书投递·私聊】（本终端绑了多个渠道/);
     await bridge.stop();
     const single = await setup();
