@@ -1,4 +1,4 @@
-export const COMMANDS = ["bind", "unbind", "status", "monitor", "help"] as const;
+export const COMMANDS = ["bind", "unbind", "status", "monitor", "home", "help"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 /** Mentions arrive as a leading `@name` token (whatever placeholder the channel keeps). */

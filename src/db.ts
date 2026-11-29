@@ -125,6 +125,10 @@ export const Bindings = {
   byChat(db: Database, profile: string, chatId: string): Binding | null {
     return (db.query("SELECT * FROM bindings WHERE profile = ? AND chat_id = ?").get(profile, chatId) as Binding | null) ?? null;
   },
+  /** Every chat this tab is bound to, oldest binding first (all under one profile: a tab has one identity). */
+  listByBlock(db: Database, blockId: string): Binding[] {
+    return db.query("SELECT * FROM bindings WHERE block_id = ? ORDER BY bound_at").all(blockId) as Binding[];
+  },
   byBlock(db: Database, blockId: string): Binding | null {
     return (db.query("SELECT * FROM bindings WHERE block_id = ? ORDER BY bound_at DESC LIMIT 1").get(blockId) as Binding | null) ?? null;
   },
@@ -182,13 +186,22 @@ export const PendingBinds = {
     );
   },
   remove(db: Database, code: string): boolean {
+    Settings.set(db, `bind-home:${code}`, "0");
     return db.query("DELETE FROM pending_binds WHERE code = ?").run(code).changes > 0;
   },
   list(db: Database): PendingBind[] {
     return db.query("SELECT * FROM pending_binds ORDER BY created_at DESC").all() as PendingBind[];
   },
+  /** `rex-lark bind --home`: the chat that redeems the code becomes its tab's home channel. */
+  wantsHome(db: Database, code: string): boolean {
+    return Settings.get(db, `bind-home:${code}`) === "1";
+  },
+  setWantsHome(db: Database, code: string): void {
+    Settings.set(db, `bind-home:${code}`, "1");
+  },
   purgeExpired(db: Database, now = Date.now()): void {
     db.query("DELETE FROM pending_binds WHERE expires_at < ?").run(now);
+    db.query("DELETE FROM settings WHERE key LIKE 'bind-home:%' AND substr(key, 11) NOT IN (SELECT code FROM pending_binds)").run();
   },
 };
 

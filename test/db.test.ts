@@ -109,14 +109,14 @@ describe("schema migration (v1 → v2: profiles)", () => {
     v1Db(path);
     const db = openDb(path);
     const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
-    Bindings.add(db, { profile: "pots", chat_id: "oc_a", block_id: "block:ppp", session_id: s, path: "/repo/pots", label: "pots" });
-    expect(Bindings.byChat(db, "pots", "oc_a")?.block_id).toBe("block:ppp");
+    Bindings.add(db, { profile: "alt", chat_id: "oc_a", block_id: "block:ppp", session_id: s, path: "/repo/alt", label: "alt" });
+    expect(Bindings.byChat(db, "alt", "oc_a")?.block_id).toBe("block:ppp");
     expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:aaa");
     Bindings.add(db, { profile: "rex", chat_id: "oc_a", block_id: "block:new", session_id: s, path: "/repo/new", label: "new" });
     expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:new");
     expect(Bindings.list(db).filter((b) => b.chat_id === "oc_a")).toHaveLength(2);
-    expect(Bindings.remove(db, "pots", "oc_a")).toBe(true);
-    expect(Bindings.remove(db, "pots", "oc_a")).toBe(false);
+    expect(Bindings.remove(db, "alt", "oc_a")).toBe(true);
+    expect(Bindings.remove(db, "alt", "oc_a")).toBe(false);
     expect(Bindings.byChat(db, "rex", "oc_a")).not.toBeNull();
     expect(Bindings.removeChat(db, "oc_a")).toBe(1);
     expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_b", "oc_c"]);

@@ -29,13 +29,15 @@ export interface SendRequest {
   text: string;
   kind: "reply" | "notify";
   files?: string[];
+  /** Where to send when the tab is bound to several chats: "home", a chat id, or a channel label. */
+  to?: string;
 }
 
 /** Files per `rex-lark reply --file`. */
 export const MAX_AGENT_FILES = 4;
 
 /** The bridge always reports `files` on success; the CLI reads it optionally so older bridges stay compatible. */
-export type SendResponse = { ok: true; chatId: string; files?: { sent: string[]; failed: string[] } } | { ok: false; reason: string };
+export type SendResponse = { ok: true; chatId: string; channel?: string; files?: { sent: string[]; failed: string[] } } | { ok: false; reason: string };
 
 /** `monitor on` through the bridge: what the broadcast did. `off` only flips the switch. */
 export interface MonitorBroadcast {

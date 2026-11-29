@@ -17,11 +17,13 @@ export async function requestBind(
   sessionId: string,
   profile = DEFAULT_PROFILE,
   ttlMs = BIND_TTL_MS,
+  opts: { home?: boolean } = {},
 ): Promise<{ code: string; profile: string; path: string; label: string; expiresAt: number }> {
   const { path, label } = await terminal.workspace(blockId, sessionId);
   PendingBinds.purgeExpired(db);
   const code = newBindCode();
   const expiresAt = Date.now() + ttlMs;
   PendingBinds.add(db, { code, profile, block_id: blockId, session_id: sessionId, path, label, expires_at: expiresAt });
+  if (opts.home) PendingBinds.setWantsHome(db, code);
   return { code, profile, path, label, expiresAt };
 }

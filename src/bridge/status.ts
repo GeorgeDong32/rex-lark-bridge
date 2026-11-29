@@ -3,9 +3,11 @@ import type { Binding } from "../types.ts";
 import { Bindings, Monitor, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
 import { rootRecord } from "./capture-clean.ts";
+import { Home } from "./channels.ts";
 import type { RexCli } from "./rex-cli.ts";
 
-const bindingLine = (b: Binding) => `${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`;
+const bindingLine = (b: Binding, names: Record<string, string> = {}, homes: Set<string> = new Set()) =>
+  `${names[b.chat_id] ? `${names[b.chat_id]}（${b.chat_id}）` : b.chat_id}${homes.has(b.chat_id) ? " [主渠道]" : ""} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`;
 const monitorLine = (on: boolean) =>
   on ? "monitor：on（本机全局，本地轮次结束也发 ✅ Done）" : "monitor：off（只有飞书发起的轮次结束才发 ✅ Done）";
 
@@ -17,7 +19,7 @@ const monitorLine = (on: boolean) =>
 export function chatStatus(db: Database, profile: string, chatId: string): string {
   const binding = Bindings.byChat(db, profile, chatId);
   const lines = [binding ? `本群绑定（${profile}）：` : `本群绑定（${profile}）：无`];
-  if (binding) lines.push(`  ${bindingLine(binding)}`);
+  if (binding) lines.push(`  ${bindingLine(binding, {}, new Set(Home.get(db, profile, binding.block_id) === chatId ? [chatId] : []))}`);
   lines.push(monitorLine(Monitor.get(db)));
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db).length;
@@ -30,13 +32,17 @@ export interface LocalStatusExtra {
   credentials: "ok" | "missing";
   /** Profiles the bridge is configured with, for one summary line. */
   profiles?: string[];
+  /** Channel labels by chat id, as `channelNames()` resolves them. */
+  chatNames?: Record<string, string>;
+  /** Chat ids that are some tab's home channel. */
+  homes?: Set<string>;
 }
 
 /** `rex-lark status`: every binding by profile, the live bind codes, the profiles, the rex binary and the credentials. Never posted to a chat. */
 export function localStatus(db: Database, extra: LocalStatusExtra): string {
   const lines = ["绑定（profile · 群 → 终端）："];
   const bindings = Bindings.list(db);
-  for (const b of bindings) lines.push(`  ${b.profile} · ${bindingLine(b)}`);
+  for (const b of bindings) lines.push(`  ${b.profile} · ${bindingLine(b, extra.chatNames, extra.homes)}`);
   if (!bindings.length) lines[0] = "绑定：无";
   lines.push(monitorLine(Monitor.get(db)));
   PendingBinds.purgeExpired(db);

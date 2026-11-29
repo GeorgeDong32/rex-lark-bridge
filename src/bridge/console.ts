@@ -8,6 +8,7 @@ export function createConsoleTransport(profile: string, print: (s: string) => vo
   return {
     start: async () => print(`${tag} bridge 启动（不连飞书）`),
     stop: async () => print("[dry-run] bridge 停止"),
+    chatLabel: async (chatId) => chatId,
     async postCard(chatId, spec, replyTo) {
       card(`CARD → chat ${chatId}${replyTo ? ` (reply to ${replyTo})` : ""}`, spec);
     },

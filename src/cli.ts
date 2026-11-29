@@ -12,6 +12,9 @@ import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
 import { createBridgeClient } from "./bridge/bridge-client.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
+import { createLarkRest } from "./bridge/lark-rest.ts";
+import { Home } from "./bridge/channels.ts";
+import type { Binding } from "./types.ts";
 import type { Transport } from "./bridge/transport.ts";
 import { DEFAULT_PROFILE, isKnownProfile, loadProfiles, parseEnvFile, profilesPath, removeProfile, saveProfile, storedProfiles } from "./profiles.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
@@ -25,9 +28,9 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
   rex-lark init                       扫码创建本机飞书 bot，打印 LARK_APP_ID / LARK_APP_SECRET 的 export 行
   rex-lark skill install [--dir <skills 目录>]
                                       把 agent skill 软链到 ~/.pi/agent/skills/rex-lark（其他 agent 用 --dir 指定它的 skills 目录）
-  rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>]
+  rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>] [--home]
                                       在目标终端里运行：打印一次性 bind id，然后去飞书（群或私聊，不用 @）对 profile 的机器人发 bind <id>
-                                      --profile 缺省 rex；其他身份先 rex-lark profile add
+                                      --profile 缺省 rex；其他身份先 rex-lark profile add；--home 把兑换的会话设为该终端的主渠道
   rex-lark start [--dry-run]          启动 bridge（--dry-run 只打印卡片，不连飞书）
   rex-lark monitor [on|off]           本机全局：本地发起的轮次结束是否也发 ✅ Done（离开前 on、回来 off；不带参数显示状态）
   rex-lark status                     bridge 存活、按 profile 分档的绑定、每个终端的 agent 与状态、monitor
@@ -37,8 +40,9 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       第二个飞书身份：把它的 FEISHU_APP_ID / FEISHU_APP_SECRET 拷进 ~/.config/rex-lark/profiles.json（600）
   rex-lark send --block <id> [--session <id>] "<text>"
                                       与飞书入站相同的注入路径（含 agent 存活校验），本地调试用
-  rex-lark reply "<text>" [--file <路径>[,…]] | notify "<text>" [--file …]
-                                      agent 用：把回答/通知发回本终端绑定的飞书群（经正在跑的 bridge）；
+  rex-lark reply "<text>" [--to <渠道>] [--file <路径>[,…]] | notify "<text>" [--to <渠道>] [--file …]
+                                      agent 用：把回答/通知发回本终端绑定的飞书会话（经正在跑的 bridge）；本终端绑了多个渠道时
+                                      不带 --to 发主渠道，--to 填渠道名（群名 / 私聊）或 chat_id，rex-lark status 列出渠道；
                                       --file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
   rex-lark launchd install | uninstall
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
@@ -104,9 +108,10 @@ async function cmdBind(args: string[]): Promise<number> {
       console.error(`找不到窗格 ${blockId}`);
       return 1;
     }
-    const req = await requestBind(db, createRexTerminal(cli, { ...config, log }), blockId, sessionId, profile, ttlMin * 60_000);
+    const home = args.includes("--home");
+    const req = await requestBind(db, createRexTerminal(cli, { ...config, log }), blockId, sessionId, profile, ttlMin * 60_000, { home });
     const botName = await botNameFromBridge(profile);
-    console.log(`bind id: ${req.code}   （profile ${req.profile}，${ttlMin} 分钟内有效，一次性）`);
+    console.log(`bind id: ${req.code}   （profile ${req.profile}${home ? "，兑换后设为主渠道" : ""}，${ttlMin} 分钟内有效，一次性）`);
     console.log(`目标终端: ${shortId(blockId)} · ${req.path}`);
     console.log(`\n在飞书里对 ${botName ?? (profile === DEFAULT_PROFILE ? "机器人" : `${profile} 机器人`)} 发（群或私聊，不用 @）：bind ${req.code}`);
     return 0;
@@ -127,9 +132,10 @@ async function cmdBindings(args: string[]): Promise<number> {
       }
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
+      const names = await channelNames(list);
       for (const b of list) {
         const [live] = await liveBindings(cli, [b]);
-        console.log(`${b.profile}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live!)}`);
+        console.log(`${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live!)}${Home.get(db, b.profile, b.block_id) === b.chat_id ? "\t主渠道" : ""}`);
       }
       return 0;
     }
@@ -139,6 +145,7 @@ async function cmdBindings(args: string[]): Promise<number> {
     }
     if (sub === "rm" || sub === "remove") {
       const n = Bindings.removeChat(db, target);
+      Home.clearChat(db, target);
       console.log(n ? `已解除 ${target}（${n} 个 profile）` : `没有绑定 ${target}`);
       return 0;
     }
@@ -158,7 +165,8 @@ async function cmdBindings(args: string[]): Promise<number> {
       }
       const { path, label } = await createRexTerminal(cli, { ...config, log }).workspace(target, sessionId);
       Bindings.add(db, { profile, chat_id: chatId, block_id: target, session_id: sessionId, path, label });
-      console.log(`已绑定 ${profile}/${chatId} → ${path}（终端 ${shortId(target)}）`);
+      if (args.includes("--home")) Home.set(db, profile, target, chatId);
+      console.log(`已绑定 ${profile}/${chatId} → ${path}（终端 ${shortId(target)}）${args.includes("--home") ? "，主渠道" : ""}`);
       return 0;
     }
     console.log(USAGE);
@@ -166,6 +174,23 @@ async function cmdBindings(args: string[]): Promise<number> {
   } finally {
     db.close();
   }
+}
+
+/** What to call each bound chat: the group's name from Feishu, 私聊 for a direct message, the chat id when nothing answers. */
+async function channelNames(bindings: Binding[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const profiles = loadProfiles();
+  const rests = new Map<string, ReturnType<typeof createLarkRest>>();
+  for (const b of bindings) {
+    if (out[b.chat_id]) continue;
+    const creds = profiles.get(b.profile);
+    if (!creds) continue;
+    const rest = rests.get(b.profile) ?? createLarkRest({ ...creds, domain: loadConfig().domain });
+    rests.set(b.profile, rest);
+    const body = (await (await rest.get(`/open-apis/im/v1/chats/${b.chat_id}`)).json()) as { data?: { chat_mode?: string; name?: string } };
+    out[b.chat_id] = body.data?.name && body.data.chat_mode !== "p2p" ? body.data.name : body.data?.chat_mode === "p2p" ? "私聊" : b.chat_id;
+  }
+  return out;
 }
 
 /** `rex-lark profile add|ls|rm`: the second and later identities; `rex` stays in the environment and is not managed here. */
@@ -295,15 +320,16 @@ async function cmdStart(dryRun: boolean): Promise<number> {
 async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<number> {
   const blockId = flag(args, "--block") ?? process.env.REX_BLOCK;
   const files = args.flatMap((a, i) => (args[i - 1] === "--file" ? a.split(",").map((f) => f.trim()).filter(Boolean) : []));
-  const text = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--block" && args[i - 1] !== "--file").join(" ").trim();
+  const to = flag(args, "--to");
+  const text = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--block" && args[i - 1] !== "--file" && args[i - 1] !== "--to").join(" ").trim();
   if (!blockId || (!text && files.length === 0)) {
     console.log(USAGE);
     return 1;
   }
   try {
-    const body = await createBridgeClient(sockPath()).send({ blockId, text, kind, files });
+    const body = await createBridgeClient(sockPath()).send({ blockId, text, kind, files, to });
     if (body.ok) {
-      console.log(`已发到飞书群 ${body.chatId}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
+      console.log(`已发到飞书${body.channel && body.channel !== body.chatId ? `「${body.channel}」（${body.chatId}）` : `群 ${body.chatId}`}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
       for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);
       return 0;
     }
@@ -509,6 +535,8 @@ async function cmdStatus(): Promise<number> {
       rexBin: rexBin ?? `不可用：${rexBinError}`,
       credentials: readCredentials() ? "ok" : "missing",
       profiles: [...new Set([DEFAULT_PROFILE, ...loadProfiles().keys(), ...storedProfiles()])].sort(),
+      chatNames: await channelNames(bindings),
+      homes: Home.all(db),
     }),
   );
   if (bindings.length && rexBin) {

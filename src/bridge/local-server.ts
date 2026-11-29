@@ -82,13 +82,14 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
       const body = await readJsonBody(req);
       if (!body.ok) return bodyError(body);
-      const b = (body.body ?? {}) as { blockId?: unknown; text?: unknown; kind?: unknown; files?: unknown };
+      const b = (body.body ?? {}) as { blockId?: unknown; text?: unknown; kind?: unknown; files?: unknown; to?: unknown };
       const files = Array.isArray(b.files) ? b.files : [];
       if (typeof b.blockId !== "string" || typeof b.text !== "string") return new Response("blockId and text required\n", { status: 400 });
       if (!b.text && files.length === 0) return new Response("text or files required\n", { status: 400 });
       if (files.length > MAX_AGENT_FILES || files.some((f) => typeof f !== "string")) return new Response(`files: at most ${MAX_AGENT_FILES} paths\n`, { status: 400 });
+      if (b.to !== undefined && (typeof b.to !== "string" || b.to.length > 128)) return new Response("to: a channel label or chat id, at most 128 characters\n", { status: 400 });
       const kind = b.kind === "notify" ? "notify" : "reply";
-      const result = await opts.send({ blockId: b.blockId, text: b.text, kind, files: files as string[] });
+      const result = await opts.send({ blockId: b.blockId, text: b.text, kind, files: files as string[], to: b.to });
       return Response.json(result, { status: result.ok ? 200 : 409 });
     },
   });

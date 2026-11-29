@@ -55,7 +55,7 @@ rex-lark launchd status
 | `rex-lark start [--dry-run]` | 启动 bridge |
 | `rex-lark status` | bridge 存活、绑定、每个绑定终端的 agent 与状态、monitor |
 | `rex-lark monitor [on\|off]` | 本机全局开关 |
-| `rex-lark bindings ls \| rm <chat_id> \| add …` | 不经飞书管理绑定 |
+| `rex-lark bindings ls \| rm <chat_id> \| add …` | 不经飞书管理绑定（`ls` 带渠道名和主渠道标记） |
 | `rex-lark send --block <id> "<text>"` | 走与飞书入站相同的注入路径，调试用 |
 | `rex-lark reply "<text>" [--file <路径>[,…]]` | agent 回答：引用回复最近一条飞书消息 |
 | `rex-lark notify "<text>" [--file …]` | agent 通知：顶层卡片 |
@@ -65,13 +65,22 @@ rex-lark launchd status
 
 ### 第二个身份（profile）
 
-身份是**绑定的属性**：`rex-lark bind --profile pots` 铸的 bind id 只能发给 pots 机器人，绑定的会话 thereafter 以 pots 身份收发；`rex-lark reply` / `notify` 不用加参数，bridge 按发起终端的绑定选身份。同一个群可以在 `rex` 和 `pots` 下各绑一个终端，消息到达哪个 bot 就进哪个终端。一个终端只能属于一个身份。`rex` 的凭据仍走 `LARK_APP_ID` / `LARK_APP_SECRET`，其他身份：
+身份是**绑定的属性**：`rex-lark bind --profile assistant` 铸的 bind id 只能发给该身份的机器人，绑定的会话此后以该身份收发；`rex-lark reply` / `notify` 不用加参数，bridge 按发起终端的绑定选身份。同一个群可以在 `rex` 和 `assistant` 下各绑一个终端，消息到达哪个 bot 就进哪个终端。一个终端只能属于一个身份。`rex` 的凭据仍走 `LARK_APP_ID` / `LARK_APP_SECRET`，其他身份：
 
 ```bash
-rex-lark profile add pots --env-file ~/.pots/.env     # 读 FEISHU_APP_ID / FEISHU_APP_SECRET，写 profiles.json（600）
-rex-lark launchd restart                               # 新身份在 bridge 重启后生效
-rex-lark bind --profile pots                           # 在要让 pots 代表的终端里运行，然后对 pots 机器人发 bind <id>
+rex-lark profile add assistant --env-file ~/.config/assistant/.env   # 读 FEISHU_APP_ID / FEISHU_APP_SECRET，写 profiles.json（600）
+rex-lark launchd restart                                              # 新身份在 bridge 重启后生效
+rex-lark bind --profile assistant                                     # 在要让该身份代表的终端里运行，然后对那个机器人发 bind <id>
 ```
+
+### 一个终端服务多个渠道
+
+同一终端在同一身份下可以绑多个会话（每个会话各发一次 `bind <id>`，或 `rex-lark bindings add …`）。其中一个可设为**主渠道**：`rex-lark bind --home` 铸码并在主渠道兑换，或绑定后在那个会话里对机器人发 `home`。
+
+- `rex-lark reply` / `notify` 不带参数时发到主渠道（只绑了一个会话时就是它）；blocked / Done 卡片同样发到主渠道。
+- 发到其他渠道：`rex-lark reply "<text>" --to <渠道名或 chat_id>`（渠道名 = 群名或「私聊」，大小写不敏感，唯一子串也行；`--to home` 即主渠道）。
+- `rex-lark status` 列出每个终端的渠道和主渠道。绑了多个渠道时，注入到终端的消息前缀会带渠道名，例如 `【rex-lark 飞书投递·名字·某群】`。
+- 绑了多个渠道又没设主渠道时，不带 `--to` 的 reply / notify 会被拒绝并列出渠道（不猜）；状态卡发到最新绑定的渠道并记日志。
 
 ## 配置
 

@@ -35,4 +35,6 @@ export interface Transport {
   postFile?(chatId: string, path: string): Promise<{ kind: "image" | "file"; name: string }>;
   /** Bot name as Feishu shows it; absent on transports that cannot look it up. */
   botName?(): Promise<string | undefined>;
+  /** What to call a chat in agent-facing text: the group's name, or 私聊 for a direct message. */
+  chatLabel?(chatId: string): Promise<string>;
 }

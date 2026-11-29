@@ -64,6 +64,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
 
   let onMessage: InboundHandler = async () => {};
   const rest = createLarkRest(opts);
+  const chatLabels = new Map<string, { label: string; at: number }>();
   const uploader = createUploader({ rest });
   const resources = createResourceFetcher({
     rest,
@@ -137,5 +138,13 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       throw new Error(err instanceof Error ? err.message : String(err));
     }),
     botName: () => rest.botName(),
+    async chatLabel(chatId) {
+      const hit = chatLabels.get(chatId);
+      if (hit && Date.now() - hit.at < 10 * 60_000) return hit.label;
+      const body = (await (await rest.get(`/open-apis/im/v1/chats/${chatId}`)).json()) as { data?: { chat_mode?: string; name?: string } };
+      const label = body.data?.name && body.data.chat_mode !== "p2p" ? body.data.name : "私聊";
+      chatLabels.set(chatId, { label, at: Date.now() });
+      return label;
+    },
   };
 }

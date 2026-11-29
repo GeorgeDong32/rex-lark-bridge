@@ -38,12 +38,12 @@ describe("localStatus", () => {
     bind(db, "oc_a", "aaa", "alpha");
     bind(db, "oc_b", "bbb", "beta");
     PendingBinds.add(db, { code: "K7Q2XF", profile: DEFAULT_PROFILE, block_id: "block:aaa", session_id: S, path: "/repo/alpha", label: "alpha", expires_at: Date.now() + 5 * 60_000 });
-    const text = localStatus(db, { rexBin: "/x/rex", credentials: "missing", profiles: ["pots", "rex"] });
+    const text = localStatus(db, { rexBin: "/x/rex", credentials: "missing", profiles: ["alt", "rex"] });
     expect(text).toContain("绑定（profile · 群 → 终端）：");
     expect(text).toContain("  rex · oc_a → alpha（终端 aaa）");
     expect(text).toContain("  rex · oc_b → beta（终端 bbb）");
     expect(text).toMatch(/K7Q2XF → rex\/alpha（终端 aaa，[45] 分钟后过期）/);
-    expect(text).toContain("profile：pots、rex");
+    expect(text).toContain("profile：alt、rex");
     expect(text).toContain("rex: /x/rex");
     expect(text).toContain("凭据：缺少 LARK_APP_ID");
     expect(text).not.toContain("凭据：LARK_APP_ID / LARK_APP_SECRET 已设置");
@@ -85,13 +85,13 @@ describe("profiles in status", () => {
   test("one group under two profiles: chat status answers per profile, local status lists both", () => {
     const db = openDb(":memory:");
     Bindings.add(db, { profile: "rex", chat_id: "oc_g", block_id: "block:aaa", session_id: S, path: "/repo/alpha", label: "alpha" });
-    Bindings.add(db, { profile: "pots", chat_id: "oc_g", block_id: "block:bbb", session_id: S, path: "/repo/beta", label: "beta" });
-    expect(chatStatus(db, "pots", "oc_g")).toContain("  oc_g → beta（终端 bbb）");
+    Bindings.add(db, { profile: "alt", chat_id: "oc_g", block_id: "block:bbb", session_id: S, path: "/repo/beta", label: "beta" });
+    expect(chatStatus(db, "alt", "oc_g")).toContain("  oc_g → beta（终端 bbb）");
     expect(chatStatus(db, "rex", "oc_g")).toContain("  oc_g → alpha（终端 aaa）");
-    expect(chatStatus(db, "pots", "oc_g")).not.toContain("alpha");
-    const text = localStatus(db, { credentials: "ok", profiles: ["pots", "rex"] });
+    expect(chatStatus(db, "alt", "oc_g")).not.toContain("alpha");
+    const text = localStatus(db, { credentials: "ok", profiles: ["alt", "rex"] });
     expect(text).toContain("  rex · oc_g → alpha（终端 aaa）");
-    expect(text).toContain("  pots · oc_g → beta（终端 bbb）");
-    expect(text).toContain("profile：pots、rex");
+    expect(text).toContain("  alt · oc_g → beta（终端 bbb）");
+    expect(text).toContain("profile：alt、rex");
   });
 });

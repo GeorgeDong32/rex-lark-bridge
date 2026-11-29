@@ -22,6 +22,7 @@ rex-lark reply "<回答，Lark markdown>"
 ```
 
 - 卡片会引用回复对方最近那条消息；`rex-lark notify` 则是群里的顶层消息。
+- 前缀里带渠道名（如 `【rex-lark 飞书投递·名字·某群】`）说明本终端绑了多个渠道：不带 `--to` 的 reply / notify 发到**主渠道**；要发到别的渠道用 `rex-lark reply "<text>" --to <渠道名或 chat_id>`，`rex-lark status` 列出所有渠道和主渠道。
 - `rex-lark reply "<text>" --file <绝对路径>[,路径…]`：文字卡片后紧跟图片/文件消息（图片 ≤10 MiB、文件 ≤30 MiB、一次 ≤4 个）；`notify --file` 同理。不要自己拿应用凭证调 OpenAPI。
 - 对方发的图片/文件会下载到本机，消息里带「附件：/path…」——用 read 工具打开就能看图。
 - 回答自包含、简短；长输出只给结论，需要时分几条 reply。
@@ -31,7 +32,7 @@ rex-lark reply "<回答，Lark markdown>"
 ## 用户要求"绑到飞书 / 把进展发到飞书"
 
 - 用户说要离开、要做完提醒：运行 `rex-lark monitor on`（本机全局；回来 `monitor off`）。
-- 绑定：运行 `rex-lark bind`，把打印的那行原样告诉用户，例如「在飞书里对 Rex on Air 发：bind K7Q2XF」（不用 @；10 分钟内有效，一次性）。用户指定了别的身份时加 `--profile <名字>`，bind id 必须发给那个身份的机器人。
+- 绑定：运行 `rex-lark bind`，把打印的那行原样告诉用户，例如「在飞书里对 Rex on Air 发：bind K7Q2XF」（不用 @；10 分钟内有效，一次性）。用户指定了别的身份时加 `--profile <名字>`，bind id 必须发给那个身份的机器人；要把这个会话设为该终端的主渠道加 `--home`（或绑定后在那个会话里对机器人发 `home`）。
 - 主动汇报：`rex-lark notify "<文字>"`。只在用户要求时用，不要自行推送。
 
 ## 排错
