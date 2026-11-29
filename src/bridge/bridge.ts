@@ -29,7 +29,7 @@ export interface BridgeDeps {
 
 export type { InjectResult } from "./rex-terminal.ts";
 
-/** `rex-lark reply` nests under the last @bot message of the group if it is this recent; otherwise top-level. */
+/** `rex-lark reply` nests under the group's last message if it is this recent; otherwise top-level. */
 export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 /** Reaction that marks a Feishu message as delivered to the terminal; removed once the agent answers. */
 const DELIVERED_REACTION = "OK";
@@ -80,12 +80,10 @@ export class Bridge {
     const { db, config, log } = this.deps;
     if (!Bindings.byBlock(db, blockId)) return;
     const prev = BlockState.get(db, blockId);
-    // Entering `working` decides who started this turn (see turn.ts).
     if (state === "working" && prev?.last_state !== "working") this.turns.started(blockId);
     BlockState.upsert(db, { blockId, sessionId, lastState: state, lastStatusAt: record.updated_at });
     if (reason === "resync" && state === "done") return;
     if (!config.notifyStates.includes(state as ProgramState)) {
-      // Any later state means the question was answered or the agent moved on: no stale blocked card.
       this.queue.cancelBlocked(blockId);
       return;
     }
@@ -107,13 +105,10 @@ export class Bridge {
 
   private async handleClosed(blockId: string): Promise<void> {
     const { db, config, log } = this.deps;
-    this.queue.drop(blockId);
-    this.turns.drop(blockId);
     BlockState.delete(db, blockId);
     const binding = Bindings.byBlock(db, blockId);
-    if (!binding) return;
-    Bindings.remove(db, binding.chat_id);
-    if (config.notifyBlockClosed) {
+    await this.releaseBinding(blockId, binding?.chat_id ?? null);
+    if (binding && config.notifyBlockClosed) {
       void this.deps.transport
         .postCard(
           binding.chat_id,
@@ -151,7 +146,6 @@ export class Bridge {
     const card = async (): Promise<{ spec: CardSpec; log: string } | { verdict: DoneSkip }> => {
       if (ev.state !== "done") {
         const raw = await this.terminal.screen(ev.blockId, ev.sessionId);
-        // The screen can still show a `rex-lark bind` / `status` line: live codes never leave the machine in a card.
         const codes = PendingBinds.list(db).flatMap((p) => [p.code, p.code.toLowerCase()]);
         const tail = truncateTail(cleanCapture(redactCodes(raw, codes)), config);
         return {
@@ -173,7 +167,6 @@ export class Bridge {
       }
       const verdict = this.turns.finished(ev.blockId, Monitor.get(db));
       if (!verdict.send) return { verdict };
-      // A finished turn needs no screen: one line saying which terminal is done.
       return {
         spec: noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.terminal.label(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
         log: `已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`,
@@ -195,7 +188,6 @@ export class Bridge {
     });
   }
 
-  /** `rex-lark reply` / `rex-lark notify`: the agent's own words, posted top-level into its bound group. */
   /**
    * `rex-lark reply|notify [--file]`: the text goes out as the usual card (top-level when files follow,
    * so they stay adjacent), then each file as an image / file message. Files that cannot be sent are
@@ -261,7 +253,6 @@ export class Bridge {
     return { ok: true, chatId: binding.chat_id, files: result };
   }
 
-  // ---- inbound ----
 
   private async onInbound(msg: InboundMessage): Promise<void> {
     const { db, log } = this.deps;
@@ -269,7 +260,6 @@ export class Bridge {
       if (msg.authorIsMe) return;
       const cmd = parseCommand(msg.text);
       if (cmd) {
-        // Before a binding exists only `bind` (and help) make sense: the other commands act on this chat's terminal.
         if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, msg.chatId)) return await this.runCommand(cmd.name, cmd.arg, msg);
         return await this.deps.transport.postText(msg.chatId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。", msg.replyTo);
       }
@@ -282,7 +272,6 @@ export class Bridge {
       const text = normalizeInboundText(msg.text);
       if (!text && !refs.length) return;
       this.lastInbound.set(msg.chatId, { messageId: msg.messageId, replyTo: msg.replyTo, at: Date.now() });
-      // Images and files are fetched to local paths so the agent can open them with its read tool.
       const files = refs.length ? ((await this.deps.transport.fetchResources?.(msg.messageId, refs).catch((err: unknown) => {
         log(`附件下载失败: ${err instanceof Error ? err.message : String(err)}`);
         return [] as FetchedResource[];
@@ -339,10 +328,7 @@ export class Bridge {
       case "unbind": {
         const prev = Bindings.byChat(db, msg.chatId);
         if (!prev) return reply("本群没有绑定。");
-        Bindings.remove(db, msg.chatId);
-        // A card already queued for the old terminal must not land in a chat that just opted out.
-        this.queue.drop(prev.block_id);
-        this.turns.drop(prev.block_id);
+        await this.releaseBinding(prev.block_id, msg.chatId);
         return reply(`已解除 ${escapeLarkMarkdown(prev.label ?? prev.path)}（终端 ${shortId(prev.block_id)}）的绑定。`);
       }
       case "status":
@@ -362,6 +348,13 @@ export class Bridge {
         }
       }
     }
+  }
+
+  /** Nothing more reaches this terminal: its queued card and turn state go, and with them the binding, when it had one. */
+  private async releaseBinding(blockId: string, chatId: string | null): Promise<void> {
+    if (chatId) Bindings.remove(this.deps.db, chatId);
+    this.queue.drop(blockId);
+    this.turns.drop(blockId);
   }
 
   /**

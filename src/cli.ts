@@ -178,7 +178,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       log,
     });
   }
-  if ((await createBridgeClient(sockPath()).status()) !== null) {
+  if (await anotherBridgeIsRunning()) {
     log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它");
     return 1;
   }
@@ -190,7 +190,6 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   if (botName) log(`bot：${botName}`);
   let server: Awaited<ReturnType<typeof startLocalServer>>;
   try {
-    // The server re-checks the socket itself: the pre-check above can race, and must not be skippable by a flag.
     server = await startLocalServer({
       sockPath: sockPath(),
       status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
@@ -252,6 +251,11 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
     console.error(`bridge 未运行或不可达（先 rex-lark start）：${err instanceof Error ? err.message : String(err)}`);
     return 1;
   }
+}
+
+/** Fail here, before a second Feishu connection is opened; `startLocalServer` is the authority on the socket itself. */
+async function anotherBridgeIsRunning(): Promise<boolean> {
+  return (await createBridgeClient(sockPath()).status()) !== null;
 }
 
 /** Bot name as the running bridge reports it; undefined when no bridge is up. */
@@ -317,7 +321,7 @@ async function cmdLaunchd(sub: string): Promise<number> {
     return 1;
   }
   // Two bridges would split the Feishu event stream between them and double-inject.
-  if ((await createBridgeClient(sockPath()).status()) !== null && !process.argv.includes("--force")) {
+  if ((await anotherBridgeIsRunning()) && !process.argv.includes("--force")) {
     console.error("已有 bridge 在运行（比如 Rex 窗格里的 rex-lark start）。先停掉它再 install，或加 --force。");
     return 1;
   }

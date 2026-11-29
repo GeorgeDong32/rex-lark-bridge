@@ -1,6 +1,5 @@
 import type { ProgramState, StatusRecord } from "../types.ts";
 
-/** Terminal output as Rex prints it is mostly plain, but styled runs can leak escape bytes. */
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]/g;
 

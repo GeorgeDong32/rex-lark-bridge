@@ -40,9 +40,9 @@ export interface LarkTransportOptions {
 
 /**
  * Feishu via the Chat SDK adapter. A chat (group or direct message) is bound 1:1 to one terminal, so
- * every message in it must arrive, not only @mentions: the channel layer defaults to requireMention
- * and disables DMs, which the adapter's public config cannot change, so its `channelFactory` hook is
- * used (versions are pinned).
+ * every message in it must arrive, not only @mentions: the channel layer defaults to requireMention,
+ * which the adapter's public config cannot change, so its `channelFactory` hook is used (versions
+ * are pinned).
  */
 export function createLarkTransport(opts: LarkTransportOptions): Transport {
   const adapter = createLarkAdapter({

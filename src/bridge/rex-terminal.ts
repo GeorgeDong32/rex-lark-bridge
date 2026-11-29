@@ -11,6 +11,8 @@ import { shortId } from "../rex-bin.ts";
 import type { Config } from "../config.ts";
 import type { RexCli } from "./rex-cli.ts";
 
+const PROMPT_LINE_PROBE_CHARS = 20;
+
 export type InjectResult = { ok: true } | { ok: false; reason: string; /** The tab is gone: nothing left to inject into. */ gone?: true };
 
 /** Nearest directory containing `.git`, else the cwd itself. */
@@ -68,8 +70,7 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
    */
   const submitted = async (blockId: string, sessionId: string, stateBefore: string | undefined, text: string): Promise<"yes" | "no" | "gone"> => {
     const deadline = Date.now() + opts.submitVerifyMs;
-    // Short enough to stay on the prompt line even with double-width characters.
-    const draft = text.slice(0, 20);
+    const draft = text.slice(0, PROMPT_LINE_PROBE_CHARS);
     for (;;) {
       const screen = await cli.capture(blockId, sessionId).catch(() => null);
       if (screen === null) return "gone";

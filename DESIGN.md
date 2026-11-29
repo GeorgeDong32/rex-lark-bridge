@@ -9,7 +9,7 @@
 ### 目标（按优先级）
 1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
 2. **状态通知**：被绑定终端进入 `blocked` 时群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）——飞书发起的轮次必发，本地发起的轮次仅本机 `monitor on` 时发；`error` 可配。
-3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 ✅。
+3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 OK 反应（agent 回复后撤掉）。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
 6. **可单测、可 dry-run**：纯函数与编排有 `bun test`；`start --dry-run` 不连飞书也能跑通出站流水线。
@@ -17,7 +17,7 @@
 ### MVP 验收标准
 - **A1** `bun test` 与 `tsc --noEmit` 全绿。
 - **A2** dry-run：被绑定终端的探针报 `state=blocked:kind=question` → stdout 出一张完整卡片（标题 / 副标题 / 截屏尾部）；`done` 默认不出卡；防抖窗内 blocked → working 不出卡；窗格关闭出"终端已退出"并解绑。
-- **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里出一张顶层 `⛔ blocked` 卡片；群里发一句文字（不 @）→ 落入该终端并贴 ✅；`rex-lark reply` → 群里出 `💬 回复` 卡；未绑定终端报状态 → 无任何消息。
+- **A3** 真机：`rex-lark bind` → 群里 `@bot bind <id>` → 被绑定终端 blocked → 群里出一张顶层 `⛔ blocked` 卡片；群里发一句文字（不 @）→ 落入该终端并贴 OK 反应；`rex-lark reply` → 群里出一张无标题卡（正文是 agent 的话）；未绑定终端报状态 → 无任何消息。
 - **A4** bridge 重启后：群里发文字仍能注入；重启期间新进入 blocked 的终端会补推一张卡（对账）。
 
 ---
@@ -27,10 +27,10 @@
 | 做（P1） | 不做 |
 | --- | --- |
 | 出站：`blocked` 卡片（`error` / `done` 可配）+ 截屏尾部 | 审批按钮（允许 / 拒绝 / Ctrl+C）等任何卡片交互回调 |
-| 入站：群里 `@bot` 文字 → 被绑定终端 | 按 cwd 自动路由、兜底群、DM 控制面 |
+| 入站：群里任意文字（不需要 @）→ 被绑定终端 | 按 cwd 自动路由、兜底群、DM 控制面 |
 | 出站：agent `rex-lark reply` / `notify` → 该群 | 飞书原生 API（建群、拉人、列群） |
 | 绑定：`rex-lark bind` + `@bot bind <id>`、`unbind`、`status` | 跨机中心、多机负载均衡 |
-| 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要、launchd（P2+） |
+| 一机一 bot，bot 待在多个群，一群一终端 | Hook 直推、LLM 摘要 |
 | 入站图片 / 文件：adapter 给出 `resources`，下载后把本机路径注入（唯一出口 `lark-rest.ts`，一个 tenant token 缓存） | 其它任何飞书原生 API |
 | 群消息不要求 @：用 adapter 的 `channelFactory`（`@internal`，依赖已锁版本）关掉底层 channel 的 `requireMention` | 多群广播、按人过滤 |
 | `start --dry-run`、`rex-lark send` / `bindings` 调试命令 | |
@@ -54,7 +54,7 @@ rex events --all ──► rex-watcher ──► bridge ──► transport ─�
                         (解包/过滤)    (绑定过滤/防抖)  (lark | console)
 rex-lark bind ◄─ pending_binds ◄─ bridge ◄─ @bot bind <id>
 rex-lark reply/notify ──(unix sock)──► bridge ──► transport
-群 @bot 文字 ──► transport ──► bridge ──► rex-cli ──► rex send（被绑定终端）
+群文字（不用 @）──► transport ──► bridge ──► rex-cli ──► rex send（被绑定终端）
 ```
 
 | 文件（`src/`） | 职责 |
@@ -76,7 +76,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/capture-clean.ts` | 纯函数：去 ANSI、去框线、折叠空行、截断、Lark markdown 转义、活码打码 |
 | `bridge/cards.ts` | 纯函数：状态卡片 / agent 消息卡片 / 通知卡片的 `CardSpec` |
 | `bridge/cards.tsx` | `CardSpec` → Chat SDK JSX（`Card` / `CardText`） |
-| `bridge/transport.ts` | 接口 `{ postCard(chatId, spec, replyTo?), postText(threadId), react, onMessage, fetchResources?, postFile?, botName? }` |
+| `bridge/transport.ts` | 接口 `{ postCard(chatId, spec, replyTo?), postText(chatId, text, replyTo?), react(chatId, messageId), onMessage, fetchResources?, postFile?, botName? }` |
 | `bridge/lark.ts` | Chat SDK + adapter 实现 transport |
 | `bridge/console.ts` | dry-run 实现：打印到 stdout |
 | `bridge/lark-rest.ts` | 唯一直接调飞书 REST 的 adapter：tenant token（一个缓存）、get / postForm / postJson、botName；`appSecret` 只被它和 SDK 看到 |
@@ -97,7 +97,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 3. `notifyStates`（默认 `blocked` + `done`）之外的状态不通知，并取消待发的 blocked——问题已被回答或 agent 已继续，不该再发过期卡。`resync` 来的 `done` 永不通知。
 4. 去重：`updated_at` 不晚于该终端最近一次已通知的 `updated_at` → 跳过（对账与实时流重叠时靠它）。
 5. 每个终端一个 **800ms 防抖**：新的可通知状态替换待发项；`program_status_removed`（`ids` 含 `""`）只取消待发的 `blocked`（`done` / `error` 按协议在进程退出后存活，照发），并置 `last_state = null`。
-6. `done` 按**轮次来源**决定发不发：进入 `working` 时若紧跟在一次飞书注入之后（`remoteTurnWindowMs`，60s）记为 remote，否则 local。remote 轮一定发（人在手机上）；local 轮只有本机 `monitor on`（全局开关，`rex-lark monitor on` 或聊天里 `monitor on`）才发——在机器前面干活时不刷 Done；离开时一键全开、回来一键全关。开着 `monitorBroadcast`（默认）时，`monitor on` 还会向本机每个绑定终端注入一行系统提示（`monitorAwayText`："用户已离开…之后每轮结束用 rex-lark reply 发摘要；用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要"）；`monitor off` 只切开关、不打扰任何 agent（用户回来后会直接和 agent 说话，agent 自己能感知）；注入前若该终端不在 `working`，则它为这条提示跑的确认轮**不发 Done**（`suppressNextDone`），正在干活的终端则是排队消费、Done 照常。终端已关闭或 agent 不在则跳过。`rex-lark monitor` 经 bridge 的 socket `POST /v1/monitor` 执行，广播与抑制都在 bridge 进程内；bridge 未运行时只切开关。`blocked` 不受此门控。要发的 `done` 不抓屏：`✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
+6. `done` 按**轮次来源**决定发不发：进入 `working` 时若紧跟在一次飞书注入之后（`remoteTurnWindowMs`，60s）记为 remote，否则 local。remote 轮一定发（人在手机上）；local 轮只有本机 `monitor on`（全局开关，`rex-lark monitor on` 或聊天里 `monitor on`）才发——在机器前面干活时不刷 Done；离开时一键全开、回来一键全关。开着 `monitorBroadcast`（默认）时，`monitor on` 还会向本机每个绑定终端注入一行系统提示（`monitorAwayText`："用户已离开…之后每轮结束用 rex-lark reply 发摘要；用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要"）；`monitor off` 只切开关、不打扰任何 agent（用户回来后会直接和 agent 说话，agent 自己能感知）；注入前若该终端不在 `working`，则它为这条提示跑的确认轮**不发 Done**（`turns.acknowledged`），正在干活的终端则是排队消费、Done 照常。终端已关闭或 agent 不在则跳过。`rex-lark monitor` 经 bridge 的 socket `POST /v1/monitor` 执行，广播与抑制都在 bridge 进程内；bridge 未运行时只切开关。`blocked` 不受此门控。要发的 `done` 不抓屏：`✅ Done` + 末尾元信息引用块；若该终端 `doneSuppressAfterReplyMs`（60s）内刚发过 `reply` / `notify`，则跳过，避免卡片叠在一起。其余状态 `rex capture -b <id> -s <session> --trim --unwrap` → 清洗 → 截断（≤ 40 行且 ≤ 1200 字全放；否则末 30 行，仍超则从顶部整行裁掉）→ 卡片 → `thread.post()`。
 7. `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"（`notifyBlockClosed`），删状态行和绑定。
 
 卡片：标题 `⛔ blocked · permission` / `❌ error` / `✅ done`；正文 `**{app}**：{msg}` + 代码块（截屏尾部）；末尾一行 `> {工作区} · {终端 label}-{短 id} on {hostLabel} · HH:mm` 引用块放元信息。`rex-lark reply` 的卡片没有标题、正文就是 agent 的话（`notify` 带 `📢 通知` 标题），元信息同样放末尾引用块。
@@ -110,17 +110,17 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 ### 5.3 入站（飞书 → Rex）
 **不需要 @**：群与终端一一对应，群里每句话都该进终端。adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，而 adapter 的公开配置关不掉它，于是用它标 `@internal` 的 `channelFactory` 注入 `policy: { requireMention: false, dmMode: "open" }`（依赖版本全部锁死；单聊同样可以 bind，bot 的私聊就是一个普通 `oc_` 会话）。@ 消息进 `onNewMention`，其余进 `onNewMessage`（无过滤 pattern），汇到同一个 handler；bridge 从不订阅线程。**前提**：飞书应用要有「接收群聊中所有消息」权限（`im:message.group_msg`），否则飞书根本不会把不 @ 的消息推给 bot——init 后实测，缺了要去开发者后台加权限并发版。bridge 自己发的消息（`authorIsMe`）跳过，避免自问自答。
 
-1. 第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `help`）→ 走 §5.2 命令，不注入（消息里带 @ 时先剥掉 @）。
+1. 第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `monitor` / `help`；未绑定的会话只响应 `bind` / `help`）→ 走 §5.2 命令，不注入（消息里带 @ 时先剥掉 @）。
 2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
 3. 文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
 4. **附件**：消息带 `resources[{type, fileKey, name}]`（adapter 从原始事件解析，图片在文本里只剩 `![image](key)` 占位）→ bridge 调 transport 的 `fetchResources` 下载到 `inbox/`，占位从文本里剥掉，路径拼进文本末尾（`附件 N 个：/path… ，用 read 查看`）；纯图消息文本为"发了 N 个附件"。
-5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【rex-lark 飞书投递】（默认用 rex-lark reply 回复）{text}`——提示放在用户文字**前面**且写成"默认"，用户在文字里明确要求"在终端回复"时不会被盖掉，知道发送者时前缀为 `【rex-lark 飞书投递·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条 @ 消息。
+5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【rex-lark 飞书投递】（默认用 rex-lark reply 回复）{text}`——提示放在用户文字**前面**且写成"默认"，用户在文字里明确要求"在终端回复"时不会被盖掉，知道发送者时前缀为 `【rex-lark 飞书投递·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条消息。
 6. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
 7. 按终端串行，配方同 rex-flow 的 flow-send：`rex send <text>`（只是把字打进输入框）→ 等 `submitDelayMs`（1.2s）→ `send-key enter` → 等 `submitVerifyMs` 内出现提交证据（7501 根状态变化，或截屏末 6 行不再有草稿）→ 没有就再补一次 enter，仍没有则回"按了两次回车，文字仍停在输入框"。
-8. 成功 → `adapter.addReaction(threadId, messageId, "OK")`，只表示"已送进终端"；agent `rex-lark reply` 引用回复该消息后撤掉（`removeReaction`）。
+8. 成功 → `transport.react(chatId, messageId, "OK")`，只表示"已送进终端"；agent `rex-lark reply` 引用回复该消息后撤掉（`removeReaction`）。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）
-CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → `💬 回复` 卡片**引用回复**该群最近 30 分钟内那条 @ 消息（`replyTo`），没有则顶层；`📢 通知` 始终顶层。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
+CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → 无标题卡片**引用回复**该群最近 30 分钟内最后一条消息（`replyTo`），没有则顶层；`📢 通知` 始终顶层。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
 
 ### 5.5 启动与恢复
 1. 读 config、打开 db、校验凭据存在（dry-run 跳过）。
@@ -140,7 +140,6 @@ CREATE TABLE bindings (
   session_id TEXT NOT NULL,
   path       TEXT NOT NULL,      -- 工作区（git 根），只用于显示
   label      TEXT,
-  bound_at   INTEGER NOT NULL,
   bound_at   INTEGER NOT NULL
 );
 -- 本机全局设置：monitor = on|off（本地轮次结束是否也发 Done）
@@ -226,7 +225,7 @@ CREATE TABLE block_state (
 
 ## 9. 测试
 
-- `bun test`：`rex-events`（真实事件样本解包）、`capture-clean`、`commands`（threadId、命令解析、bind 码、入站规范化）、`notify-queue`（替换 / 取消 / removed / drop）、`bridge`（绑定过滤、防抖、对账去重、关闭解绑、入站模板与归属校验、bind id 兑换与过期、`sendFromAgent`）、`local-server`。
+- `bun test`：`rex-events`（真实事件样本解包）、`capture-clean`、`commands`（命令解析、bind 码、入站规范化）、`turn`（Done 门控，假时钟）、`rex-terminal`（注入）、`status`、`inbox`、`lark-resources`、`lark-upload`、`notify-queue`（替换 / 取消 / removed / drop）、`bridge`（绑定过滤、防抖、对账去重、关闭解绑、入站模板与归属校验、bind id 兑换与过期、`sendFromAgent`）、`local-server`。
 - `tsc --noEmit`。
 - 真机 dry-run（A2）：`rex-lark bindings add --block <探针> --chat dry-run` 后 `start --dry-run`，探针 `printf '\033]7501;state=blocked:kind=question:app=probe:msg=<base64>\007'`。
 - 注入：探针窗格跑 `cat`，`rex-lark send --block <id> "hello"` 后 `capture` 能看到 hello。
@@ -260,7 +259,7 @@ CREATE TABLE block_state (
 - 卡片组件是 `Card` / `CardText` / `codeBlock(value, lang?)`（README 里的 `Text` 已改名为 `CardText`）；`chat/jsx-runtime` 提供 JSX runtime。
 - threadId = `lark:{chatId}:{rootId}`；空 rootId 时 `postMessage` 发顶层消息（不带 `replyTo`）。`chat.thread(id)` 可从存储的 id 恢复 Thread；`thread.subscribe()` 之后回复才进 `onSubscribedMessage`；订阅状态在内存，重启需重订阅。
 - `onNewMention` 只对未订阅线程里的 @ 触发；bridge 从不 `subscribe()`，所以每条 `@` 都走 `onNewMention`（这也是不用线程的原因之一：订阅状态只在内存，重启要重订阅）。
-- 出站 reaction 只在 adapter 对象上：`adapter.addReaction(threadId, messageId, "OK")`。
+- 出站 reaction 走 `transport.react(chatId, messageId, "OK")`；adapter 只按 message id 记反应，chat id 不参与。
 - JSX：`chat/jsx-runtime`；`<Card title=…><Text/>…</Card>` 渲染为卡片 JSON 2.0。
 - 底层 `@larksuite/channel` 对群消息默认 `requireMention: true`，不 @ 的消息在 adapter 内部就被拒掉（`no_mention`）；adapter 公开配置没有开关，只能走 `channelFactory`（`@internal`）注入 `policy.requireMention: false`。Chat SDK 的 `onNewMessage(handler)` 不带 pattern 时接住未订阅线程里所有非 @ 消息。
 - `registerApp` 固定走 `accounts.feishu.cn`（本机 lark-cli 配置的 brand 是 `feishu`，匹配）；若以后用 Lark 品牌，adapter 需要 `domain: "lark"`，因此 `domain` 进 config。

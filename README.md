@@ -17,7 +17,7 @@
 ## 安装
 
 ```sh
-bun add -g rex-lark-bridge        # npm 发布后
+bun add -g rex-lark-bridge
 # 或者从源码：
 git clone https://github.com/GeorgeDong32/rex-lark-bridge && cd rex-lark-bridge && bun install && bun link
 ```

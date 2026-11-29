@@ -2,7 +2,7 @@
  * Unix-socket HTTP endpoint so `rex-lark reply/notify` (run by an agent inside a tab) can hand a
  * message to the running bridge, which owns the single Feishu connection.
  */
-import { unlinkSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { MAX_AGENT_FILES, ROUTES, type BridgeStatus, type MonitorBroadcast, type SendRequest, type SendResponse, type StatusResponse } from "./protocol.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -62,11 +62,7 @@ const bodyError = (r: { status: 400 | 413 }) => new Response(r.status === 413 ? 
 
 export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop(): Promise<void> }> {
   await refuseIfOwned(opts.sockPath);
-  try {
-    unlinkSync(opts.sockPath);
-  } catch {
-    // no stale socket
-  }
+  rmSync(opts.sockPath, { force: true });
   const server = Bun.serve({
     unix: opts.sockPath,
     async fetch(req) {
@@ -99,11 +95,7 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
   return {
     async stop() {
       server.stop(true);
-      try {
-        unlinkSync(opts.sockPath);
-      } catch {
-        // already gone
-      }
+      rmSync(opts.sockPath, { force: true });
     },
   };
 }

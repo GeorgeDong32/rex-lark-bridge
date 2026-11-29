@@ -481,7 +481,7 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）进展如何？/);
     await bridge.sendFromAgent(BLOCK, "快好了", "reply");
     expect(h.posted.cards.at(-1)!.replyTo).toBe("om_user_1");
-    expect(h.posted.unreacts).toEqual([`${CHAT} om_user_1 OK`]); // answered: the ✅ comes off
+    expect(h.posted.unreacts).toEqual([`${CHAT} om_user_1 OK`]);
     await bridge.sendFromAgent(BLOCK, "顺便说一句", "notify");
     expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined();
     expect(h.posted.cards.at(-1)!.spec.title).toBe("📢 通知");

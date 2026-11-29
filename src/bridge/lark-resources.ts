@@ -55,6 +55,7 @@ async function readCapped(res: Response, max: number): Promise<Buffer | null> {
 /**
  * Download a message's resources to local files so the agent can open them with its read tool.
  * Limits: per message and per file, and a stream that stops at the cap instead of materialising it.
+ * The inbox is swept before and after every fetch and once a day at 03:00.
  */
 export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
   async function download(messageId: string, ref: ResourceRef, index: number): Promise<FetchedResource> {
@@ -71,7 +72,6 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
       await res.body?.cancel();
       throw new Error(`${ref.fileKey} 太大（${declared} 字节），跳过`);
     }
-    // Stream: stop reading at the cap instead of materialising a huge body first.
     const bytes = await readCapped(res, MAX_RESOURCE_BYTES);
     if (bytes === null) throw new Error(`${ref.fileKey} 超过 ${MAX_RESOURCE_BYTES} 字节，跳过`);
     mkdirSync(opts.dir, { recursive: true });
@@ -85,7 +85,6 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
     if (expired > 0) opts.onLog?.(`inbox 清理：删除 ${expired} 个超过 7 天的附件`);
     if (evicted > 0) opts.onLog?.(`inbox 清理：超出 ${Math.round((opts.maxBytes ?? 0) / 1048576)} MiB 上限，从最旧的删了 ${evicted} 个`);
   };
-  // Retention runs on a daily schedule as well as before each download, so a quiet inbox is still cleaned.
   const sweeper = scheduleDaily(INBOX_SWEEP_HOUR, sweep);
 
   return {
@@ -103,7 +102,7 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
           opts.onError?.(err instanceof Error ? err.message : String(err));
         }
       }
-      sweep(); // keep the budget true after what we just added
+      sweep();
       return out;
     },
   };

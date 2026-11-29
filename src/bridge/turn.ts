@@ -65,10 +65,7 @@ export function createTurns(opts: TurnOptions): Turns {
         t.ack = false;
         return { send: false, reason: "广播触发的确认轮，跳过 done" };
       }
-      // Locally started turn while the user is at the machine: no Done. Feishu-started turns always
-      // get one; `monitor on` (machine-wide, set when leaving) adds the local ones.
       if ((t.origin ?? "local") === "local" && !monitorOn) return { send: false, reason: "本地发起的轮次结束，未开 monitor，跳过 done" };
-      // The agent just spoke in the group; a Done right behind it is noise.
       if (t.agentPostedAt !== undefined && now() - t.agentPostedAt < opts.doneSuppressAfterReplyMs) {
         return { send: false, reason: "刚发过 reply/notify，跳过 done" };
       }

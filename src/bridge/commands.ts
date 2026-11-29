@@ -25,13 +25,12 @@ export function normalizeInboundText(text: string): string {
   return stripControlChars(stripLeadingMention(text)).replace(/\s+/g, " ").trim();
 }
 
-// No 0/O/1/I: the code is read off a terminal and typed on a phone.
-const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const UNAMBIGUOUS_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function newBindCode(length = 6): string {
   const bytes = crypto.getRandomValues(new Uint8Array(length));
   let out = "";
-  for (const b of bytes) out += CODE_ALPHABET[b % CODE_ALPHABET.length];
+  for (const b of bytes) out += UNAMBIGUOUS_ALPHABET[b % UNAMBIGUOUS_ALPHABET.length];
   return out;
 }
 

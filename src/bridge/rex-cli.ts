@@ -1,4 +1,3 @@
-/** An event line is a few KB; anything longer is garbage and must not accumulate. */
 export const MAX_EVENT_LINE = 1 << 20;
 
 /**

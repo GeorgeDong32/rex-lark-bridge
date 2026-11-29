@@ -21,7 +21,8 @@ description: 飞书 ↔ Rex 终端桥接（rex-lark）。当用户要把当前�
 rex-lark reply "<回答，Lark markdown>"
 ```
 
-- 卡片会引用回复对方最近那条 @ 消息；`rex-lark notify` 则是群里的顶层消息。
+- 卡片会引用回复对方最近那条消息；`rex-lark notify` 则是群里的顶层消息。
+- `rex-lark reply "<text>" --file <绝对路径>[,路径…]`：文字卡片后紧跟图片/文件消息（图片 ≤10 MiB、文件 ≤30 MiB、一次 ≤4 个）；`notify --file` 同理。不要自己拿应用凭证调 OpenAPI。
 - 对方发的图片/文件会下载到本机，消息里带「附件：/path…」——用 read 工具打开就能看图。
 - 回答自包含、简短；长输出只给结论，需要时分几条 reply。
 - 需要对方确认的事在 reply 里直接问，对方会在群里 @ 回来。
@@ -37,5 +38,3 @@ rex-lark reply "<回答，Lark markdown>"
 
 - `rex-lark status` 看绑定、待确认的 bind id、桥接是否就位。
 - `reply` / `notify` 报"bridge 未运行" → 需要 `rex-lark start` 在跑；报"没有绑定" → 先走绑定流程。照实告诉用户，不要假装已发送。
-
-- `rex-lark reply "<text>" --file <绝对路径>[,路径…]`：文字卡片后紧跟图片/文件消息（图片 ≤10 MiB、文件 ≤30 MiB、一次 ≤4 个）；`notify --file` 同理。不要自己拿应用凭证调 OpenAPI。
