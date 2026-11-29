@@ -81,6 +81,7 @@ rex-lark bind --profile assistant                                     # 在要�
 - 发到其他渠道：`rex-lark reply "<text>" --to <chat_id>`（`--to home` 即主渠道）。渠道名只用于显示——群名会重复、会改，所以寻址只认 `rex-lark status` 里列出的 chat_id。
 - `rex-lark status` 列出每个终端的渠道（`渠道名（chat_id）`）和主渠道。绑了多个渠道时，注入到终端的消息前缀会带渠道名，例如 `【rex-lark 飞书投递·名字·某群】`。
 - 绑了多个渠道又没设主渠道时，不带 `--to` 的 reply / notify 会被拒绝并列出渠道（不猜）；状态卡发到最新绑定的渠道并记日志。
+- 同一个群绑了多个身份（比如 `rex` 和另一个 profile 各绑一个终端）时：消息 @ 了哪个机器人，就只进那个身份的终端（按 open_id 判断，不靠名字）；@ 的是人、或谁都没 @，两边终端都收到。
 
 ## 配置
 

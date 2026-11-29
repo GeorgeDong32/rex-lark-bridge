@@ -49,6 +49,7 @@ interface Harness {
   logs: string[];
   chatLabels: Record<string, string>;
   labelLookups: string[];
+  botIds: Record<string, string>;
   byProfile: Record<string, Harness["posted"]>;
   emit: (msg: InboundMessage) => Promise<void>;
   emitAs: (profile: string, msg: InboundMessage) => Promise<void>;
@@ -66,6 +67,7 @@ function recordingTransport(h: Harness, profile: string): Transport {
       h.labelLookups.push(chatId);
       return h.chatLabels[chatId] ?? chatId;
     },
+    botOpenId: async () => h.botIds[profile],
     postCard: async (chatId, spec, replyTo) => void posted.cards.push({ chatId, spec, replyTo }),
     postText: async (chatId, text, replyTo) => void posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
     react: async (chatId, messageId, emoji) => void posted.reactions.push(`${chatId} ${messageId} ${emoji}`),
@@ -99,6 +101,7 @@ async function setup(
     logs: [],
     chatLabels: { oc_group: "Group", oc_dm: "私聊" },
     labelLookups: [],
+    botIds: {},
     emit: async () => undefined,
     emitAs: async () => undefined,
   };
@@ -118,7 +121,7 @@ async function setup(
   h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
   const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
   const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m) });
-  bridge.bindInbound();
+  await bridge.bindInbound();
   return { h, bridge, db, terminal: createRexTerminal(cli, { ...config, log: () => {} }) };
 }
 
@@ -761,6 +764,25 @@ describe("Bridge channels: a tab with one channel behaves exactly as before", ()
     Bindings.add(db, { profile: "alt", chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
     expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [], "oc_group")).toMatchObject({ ok: true, channel: "oc_group" });
     expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [], "Group")).toMatchObject({ ok: false });
+    await bridge.stop();
+  });
+});
+
+describe("Bridge shared chat (one group, two identities): a message that @-names one bot is that bot's alone", () => {
+  test("@-naming the other identity's bot leaves this side alone; naming a user or nobody reaches both", async () => {
+    const { h, bridge, db } = await setup({}, {}, true, false, [DEFAULT_PROFILE, "alt"]);
+    h.botIds = { [DEFAULT_PROFILE]: "ou_rex", alt: "ou_alt" };
+    await bridge.bindInbound();
+    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
+    await h.emit(inbound("@alt 查一下", { mentions: [{ openId: "ou_alt", name: "alt" }] }));
+    await h.emitAs("alt", inbound("@alt 查一下", { mentions: [{ openId: "ou_alt", name: "alt" }], messageId: "om_2" }));
+    await h.emit(inbound("@alt bind 7BNSN2", { mentions: [{ openId: "ou_alt", name: "alt" }], messageId: "om_3" }));
+    expect(h.injected).toEqual([BLOCK2]); // rex heard neither the request nor the command meant for alt
+    expect(h.logs.filter((l) => l.includes("@ 的是 alt"))).toHaveLength(2);
+    await h.emit(inbound("@someone 看看这个", { mentions: [{ openId: "ou_user", name: "someone" }], messageId: "om_4" }));
+    await h.emitAs("alt", inbound("@someone 看看这个", { mentions: [{ openId: "ou_user", name: "someone" }], messageId: "om_4" }));
+    expect(h.injected.slice(1)).toEqual([BLOCK, BLOCK2]); // naming a user addresses nobody in particular: both hear it
+    expect(h.logs.filter((l) => l.includes("已忽略"))).toHaveLength(2); // only the two messages meant for alt
     await bridge.stop();
   });
 });

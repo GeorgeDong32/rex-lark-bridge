@@ -279,7 +279,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
     connected.push({ name: profile, botName });
   }
   const bridge = new Bridge({ db, config, cli, transports, log });
-  bridge.bindInbound();
+  await bridge.bindInbound();
   const startedAt = new Date().toISOString();
   const botName = connected.find((c) => c.name === DEFAULT_PROFILE)?.botName;
   let server: Awaited<ReturnType<typeof startLocalServer>>;
