@@ -45,6 +45,8 @@ export class Bridge {
   private terminal: RexTerminal;
   private lastInbound = new Map<string, { messageId: string; replyTo?: string; at: number }>();
   private turns: Turns;
+  /** open id → profile of every bot this bridge serves, so a message naming another of them can be left to it. */
+  private bots = new Map<string, string>();
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
@@ -52,9 +54,13 @@ export class Bridge {
     this.turns = createTurns(deps.config);
   }
 
-  /** Wire every transport's inbound handler. Call once before `start`. */
-  bindInbound(): void {
-    for (const [profile, transport] of this.deps.transports) transport.onMessage((m) => this.onInbound(profile, m));
+  /** Wire every transport's inbound handler and learn each bot's open id. Call once before `start`. */
+  async bindInbound(): Promise<void> {
+    for (const [profile, transport] of this.deps.transports) {
+      transport.onMessage((m) => this.onInbound(profile, m));
+      const id = await transport.botOpenId?.().catch(() => undefined);
+      if (id) this.bots.set(id, profile);
+    }
   }
 
   async handle(ev: WatchEvent): Promise<void> {
@@ -294,6 +300,11 @@ export class Bridge {
     if (!transport) return;
     try {
       if (msg.authorIsMe) return;
+      const addressedTo = msg.mentions?.map((m) => (m.openId ? this.bots.get(m.openId) : undefined)).find((p) => p !== undefined && p !== profile);
+      if (addressedTo) {
+        log(`来自 ${msg.chatId} 的消息 @ 的是 ${addressedTo}，不是 ${profile}：已忽略`);
+        return;
+      }
       const cmd = parseCommand(msg.text);
       if (cmd) {
         if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, profile, msg.chatId)) return await this.runCommand(profile, cmd.name, cmd.arg, msg);

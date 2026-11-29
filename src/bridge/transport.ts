@@ -12,6 +12,8 @@ export interface InboundMessage {
   authorName?: string;
   /** Images and files the message carries (not downloadable on every transport). */
   resources?: ResourceRef[];
+  /** Who the message @-names, by open id; a message naming another of our bots is theirs, not ours. */
+  mentions?: { openId?: string; name?: string }[];
 }
 
 export type InboundHandler = (msg: InboundMessage) => Promise<void>;
@@ -37,4 +39,6 @@ export interface Transport {
   botName?(): Promise<string | undefined>;
   /** What to call a chat in agent-facing text: the group's name, or 私聊 for a direct message. */
   chatLabel?(chatId: string): Promise<string>;
+  /** This bot's open id, as the platform reports it; absent when the transport has no identity to look up. */
+  botOpenId?(): Promise<string | undefined>;
 }

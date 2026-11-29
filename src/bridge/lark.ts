@@ -96,6 +96,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       authorIsMe: message.author?.isMe === true,
       authorName: authorNameOf(message),
       resources: resourceRefs(message),
+      mentions: ((message.raw as { mentions?: { openId?: string; name?: string }[] } | undefined)?.mentions ?? []).map((m) => ({ openId: m.openId, name: m.name })),
     };
   };
 
@@ -138,6 +139,10 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       throw new Error(err instanceof Error ? err.message : String(err));
     }),
     botName: () => rest.botName(),
+    async botOpenId() {
+      const body = (await (await rest.get("/open-apis/bot/v3/info")).json()) as { bot?: { open_id?: string } };
+      return body.bot?.open_id || undefined;
+    },
     async chatLabel(chatId) {
       const hit = chatLabels.get(chatId);
       if (hit && Date.now() - hit.at < 10 * 60_000) return hit.label;
