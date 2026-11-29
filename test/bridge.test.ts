@@ -82,7 +82,7 @@ async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Par
   if (bound) Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   if (monitored) Monitor.set(db, true);
   const transport = recordingTransport(h);
-  const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver }, cli, transport, log: () => {} });
+  const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver }, cli, transport, log: () => {} });
   bridge.bindInbound();
   return { h, bridge, db };
 }
@@ -115,7 +115,7 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     const card = h.posted.cards[0]!;
     expect(card.chatId).toBe(CHAT);
     expect(card.spec.title).toBe("⛔ blocked · permission");
-    expect(card.spec.footer).toBe(`> rlb-bridge-test · shell-dd86d2 on GeorgedeMac-mini · ${formatTime("2026-11-25T10:00:00.000000+08:00")}`);
+    expect(card.spec.footer).toBe(`> rlb-bridge-test · shell-dd86d2 on rlb-test-host · ${formatTime("2026-11-25T10:00:00.000000+08:00")}`);
     expect(card.spec.paragraphs).toEqual(["**probe**：m-blocked"]);
     expect(card.spec.code).not.toContain("╭────╮");
     expect(card.spec.code).toContain("> approve?");
@@ -131,7 +131,21 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     expect(h.posted.cards).toHaveLength(1);
     expect(h.posted.cards[0]!.spec.title).toBe("✅ Done");
     expect(h.posted.cards[0]!.spec.code).toBeUndefined();
-    expect(h.posted.cards[0]!.spec.footer).toBe(`> rlb-bridge-test · shell-dd86d2 on GeorgedeMac-mini · ${formatTime("2026-11-25T10:00:00.000000+08:00")}`);
+    expect(h.posted.cards[0]!.spec.footer).toBe(`> rlb-bridge-test · shell-dd86d2 on rlb-test-host · ${formatTime("2026-11-25T10:00:00.000000+08:00")}`);
+    await bridge.stop();
+  });
+
+  test("a live bind code still on the terminal screen never reaches the card", async () => {
+    let screen = "❯ working";
+    const { h, bridge } = await setup({ capture: async () => screen });
+    const req = await bridge.createBindRequest(BLOCK, SESSION);
+    screen = `待确认的 bind id：\n  ${req.code} → repo（终端 dd86d2，10 分钟后过期）\n❯ approve?`;
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(1);
+    expect(h.posted.cards[0]!.spec.code).not.toContain(req.code);
+    expect(h.posted.cards[0]!.spec.code).toContain("▪▪▪▪▪▪ → repo");
+    expect(h.posted.cards[0]!.spec.code).toContain("❯ approve?");
     await bridge.stop();
   });
 
@@ -322,6 +336,8 @@ describe("Bridge inbound", () => {
     const r = await bridge.injectText(BLOCK, SESSION, "a\nb");
     expect(r.ok).toBe(true);
     expect(h.sent.at(-1)).toMatch(/a b$/);
+    await bridge.injectText(BLOCK, SESSION, "a\tb"); // a tab would be a completion keypress
+    expect(h.sent.at(-1)).toMatch(/a b$/);
     expect(await bridge.injectText(BLOCK, SESSION, "\u0003")).toEqual({ ok: false, reason: "没有可注入的文字" });
     await bridge.stop();
   });
@@ -330,6 +346,23 @@ describe("Bridge inbound", () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("@rex-mini status?", { authorName: "George" }));
     expect(h.sent).toEqual(["【rex-lark 飞书投递·George】（默认用 rex-lark reply 回复）status?"]);
+    await h.emit(inbound("hi", { authorName: "George\tX" })); // a display name is user-controlled too
+    expect(h.sent.at(-1)).toMatch(/^【rex-lark 飞书投递·George X】（默认用 rex-lark reply 回复）hi$/);
+    await bridge.stop();
+  });
+
+  test("from an unbound chat only bind (and help) are honoured; monitor/status/unbind are refused without side effects", async () => {
+    const { h, bridge, db } = await setup({}, {}, false);
+    await h.emit(inbound("monitor on"));
+    expect(Monitor.get(db)).toBe(false);
+    expect(h.sent).toEqual([]); // nothing was injected into any terminal
+    expect(h.posted.cards).toEqual([]);
+    expect(h.posted.texts.at(-1)).toContain("本群未绑定");
+    await h.emit(inbound("status"));
+    expect(h.posted.texts.at(-1)).toContain("本群未绑定");
+    expect(h.posted.texts.at(-1)).not.toContain("monitor：");
+    await h.emit(inbound("unbind"));
+    expect(h.posted.texts.at(-1)).toContain("本群未绑定");
     await bridge.stop();
   });
 

@@ -122,7 +122,8 @@ export class RexCli {
   async *events(signal: AbortSignal): AsyncGenerator<string> {
     const proc = Bun.spawn([this.bin, "events", "--all", "--json"], {
       stdout: "pipe",
-      stderr: "pipe",
+      // Never pipe stderr here: nobody reads it, and a full pipe would stall the event stream silently.
+      stderr: "ignore",
       stdin: "ignore",
       signal,
     });

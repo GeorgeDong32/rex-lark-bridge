@@ -2,9 +2,41 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startLocalServer } from "../src/bridge/local-server.ts";
+import { SocketInUseError, isStaleSocketCode, startLocalServer } from "../src/bridge/local-server.ts";
+
+const opts = (sockPath: string) => ({
+  sockPath,
+  status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 0 }),
+  send: async () => ({ ok: true as const, chatId: "oc" }),
+});
 
 describe("local server", () => {
+  test("only a missing, non-socket or refused listener counts as stale; anything uncertain is not touched", () => {
+    expect(isStaleSocketCode("ENOENT")).toBe(true); // no file (or same-process stale)
+    expect(isStaleSocketCode("ENOTSOCK")).toBe(true); // a plain file where the socket should be
+    expect(isStaleSocketCode("ECONNREFUSED")).toBe(true); // a listener that died without cleanup
+    expect(isStaleSocketCode("unknown")).toBe(false); // e.g. a probe timeout: a live bridge may be stuck
+    expect(isStaleSocketCode("EACCES")).toBe(false);
+  });
+
+  test("refuses to replace a socket another bridge answers on, and leaves it working", async () => {
+    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+    const first = await startLocalServer(opts(sockPath));
+    expect(await startLocalServer(opts(sockPath)).catch((e: unknown) => e)).toBeInstanceOf(SocketInUseError);
+    // The first server still owns the socket: its file was not unlinked, its status still answers.
+    expect(await (await fetch("http://rex-lark/v1/status", { unix: sockPath })).json()).toMatchObject({ ok: true, pid: process.pid });
+    await first.stop();
+  });
+
+  test("replaces a stale socket nobody listens on", async () => {
+    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+    const dead = Bun.serve({ unix: sockPath, fetch: () => new Response("gone") });
+    dead.stop(true); // the file stays, the listener is gone
+    const server = await startLocalServer(opts(sockPath));
+    expect(await (await fetch("http://rex-lark/v1/status", { unix: sockPath })).json()).toMatchObject({ ok: true });
+    await server.stop();
+  });
+
   test("routes /v1/send to the handler over the unix socket and reports failures as 409", async () => {
     const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
     const seen: unknown[] = [];
@@ -39,6 +71,8 @@ describe("local server", () => {
     expect(big.status).toBe(413);
     const mon = await fetch("http://rex-lark/v1/monitor", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true }) });
     expect(await mon.json()).toEqual({ delivered: ["a", "b", "c"], skipped: [] });
+    const bigMon = await fetch("http://rex-lark/v1/monitor", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true, pad: "x".repeat(70 * 1024) }) });
+    expect(bigMon.status).toBe(413); // the same 64 KiB cap as /v1/send
     expect((await fetch("http://rex-lark/other", { unix: sockPath })).status).toBe(404);
     const health = await fetch("http://rex-lark/v1/status", { unix: sockPath });
     expect(await health.json()).toEqual({ ok: true, pid: process.pid, startedAt: "2026-11-26T00:00:00.000Z", bindings: 2, botName: "Rex on Air" });

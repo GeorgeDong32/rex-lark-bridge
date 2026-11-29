@@ -5,6 +5,8 @@
 import { unlinkSync } from "node:fs";
 
 const MAX_BODY_BYTES = 64 * 1024;
+/** How long whoever owns the socket gets to answer before we refuse to touch the socket file. */
+const PROBE_MS = 3000;
 
 export interface LocalServerOptions {
   sockPath: string;
@@ -17,7 +19,50 @@ export interface LocalServerOptions {
   >;
 }
 
+/** Something answers on the socket, or something is there that neither answers nor is clearly stale: the file is left alone. */
+export class SocketInUseError extends Error {}
+
+/**
+ * `fetch` error codes that mean "a socket file is here but nobody is listening": no file, a plain file,
+ * or a listener that died without cleanup. Anything else (a timeout, EACCES, …) is unknown, and unknown
+ * is a refusal: the only way to lose a live bridge's socket is to never touch an uncertain one.
+ */
+export function isStaleSocketCode(code: string): boolean {
+  return code === "ENOENT" || code === "ENOTSOCK" || code === "ECONNREFUSED";
+}
+
+/**
+ * Two bridges would split the Feishu event stream and double-inject, so the socket's current owner
+ * has the last word on who serves it, whatever flag the caller was given.
+ */
+async function refuseIfOwned(sockPath: string): Promise<void> {
+  const probe = await fetch("http://rex-lark/v1/status", { unix: sockPath, signal: AbortSignal.timeout(PROBE_MS) }).then(
+    () => "live",
+    (err: Error & { code?: string }) => err.code ?? "unknown",
+  );
+  if (probe === "live") throw new SocketInUseError("socket 已有 bridge 响应");
+  if (!isStaleSocketCode(probe)) {
+    throw new SocketInUseError(`${sockPath} 存在但 ${PROBE_MS}ms 内无响应（bridge 卡住？），未动它；确认没有 bridge 在跑后删掉它再启动`);
+  }
+}
+
+/** JSON body under MAX_BODY_BYTES for every POST route; the status code is the response when it fails. */
+async function readJsonBody(req: Request): Promise<{ ok: true; body: unknown } | { ok: false; status: 400 | 413 }> {
+  const declared = Number(req.headers.get("content-length") ?? Number.NaN);
+  if (declared > MAX_BODY_BYTES) return { ok: false, status: 413 };
+  try {
+    const raw = await req.text();
+    if (raw.length > MAX_BODY_BYTES) return { ok: false, status: 413 };
+    return { ok: true, body: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+const bodyError = (r: { status: 400 | 413 }) => new Response(r.status === 413 ? "body too large\n" : "invalid json\n", { status: r.status });
+
 export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop(): Promise<void> }> {
+  await refuseIfOwned(opts.sockPath);
   try {
     unlinkSync(opts.sockPath);
   } catch {
@@ -30,23 +75,16 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       if (url.pathname === "/v1/status" && req.method === "GET") return Response.json({ ok: true, pid: process.pid, ...opts.status() });
       if (url.pathname === "/v1/monitor" && req.method === "POST") {
         if (!opts.monitor) return new Response("monitor not supported\n", { status: 404 });
-        const body = (await req.json().catch(() => null)) as { on?: unknown } | null;
-        if (typeof body?.on !== "boolean") return new Response("on (boolean) required\n", { status: 400 });
-        return Response.json((await opts.monitor(body.on)) ?? { ok: true });
+        const body = await readJsonBody(req);
+        if (!body.ok) return bodyError(body);
+        if (typeof (body.body as { on?: unknown } | null)?.on !== "boolean") return new Response("on (boolean) required\n", { status: 400 });
+        return Response.json((await opts.monitor((body.body as { on: boolean }).on)) ?? { ok: true });
       }
       if (url.pathname !== "/v1/send") return new Response("not found\n", { status: 404 });
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
-      const declared = Number(req.headers.get("content-length") ?? Number.NaN);
-      if (declared > MAX_BODY_BYTES) return new Response("body too large\n", { status: 413 });
-      let body: unknown;
-      try {
-        const raw = await req.text();
-        if (raw.length > MAX_BODY_BYTES) return new Response("body too large\n", { status: 413 });
-        body = JSON.parse(raw);
-      } catch {
-        return new Response("invalid json\n", { status: 400 });
-      }
-      const b = body as { blockId?: unknown; text?: unknown; kind?: unknown; files?: unknown };
+      const body = await readJsonBody(req);
+      if (!body.ok) return bodyError(body);
+      const b = (body.body ?? {}) as { blockId?: unknown; text?: unknown; kind?: unknown; files?: unknown };
       const files = Array.isArray(b.files) ? b.files : [];
       if (typeof b.blockId !== "string" || typeof b.text !== "string") return new Response("blockId and text required\n", { status: 400 });
       if (!b.text && files.length === 0) return new Response("text or files required\n", { status: 400 });

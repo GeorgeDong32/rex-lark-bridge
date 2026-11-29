@@ -194,7 +194,7 @@ CREATE TABLE block_state (
 | `rex-lark bindings ls \| rm <chat_id> \| add --block <id> --chat <chat_id>` | 不经飞书直接管理绑定（dry-run / 测试）；`ls` 每行带终端现状（agent · 状态） |
 | `rex-lark send --block <id> [--session <id>] "<text>"` | 与入站相同的 `injectText()`（含归属校验），本地调试 |
 | `rex-lark reply "<text>"` / `notify "<text>"` | agent 用：发回本终端绑定的群 |
-| `rex-lark launchd install \| uninstall \| restart \| status` | 装成 launchd 用户代理（`~/Library/LaunchAgents/rex-lark-bridge.plist`，登录即起、崩溃拉起）；密钥写 `~/.config/rex-lark/env.sh`（600）由 wrapper source；日志 `~/Library/Logs/rex-lark-bridge.log`；`status` 经 socket `GET /v1/status` 看 bridge 活没活 |
+| `rex-lark launchd install \| uninstall \| restart \| status` | 装成 launchd 用户代理（`~/Library/LaunchAgents/rex-lark-bridge.plist`，登录即起、崩溃拉起）；密钥写 `~/.config/rex-lark/env.sh`（600）由 wrapper source；日志 `~/.config/rex-lark/launchd.log`（放在 700 目录里：launchd 在进程 umask 生效前就创建日志文件，放 `~/Library/Logs` 会是 644）；`status` 经 socket `GET /v1/status` 看 bridge 活没活 |
 
 使用顺序：`init`（每机一次）→ 飞书客户端建群并拉入 bot → `start`（或 `launchd install`）→ 目标终端里 `rex-lark bind` → 群里 `bind <id>`。`rex-lark status` 第一行是 bridge 存活状态（socket 健康检查），之后才是绑定、bind id、rex 路径、凭据。
 
@@ -204,11 +204,12 @@ CREATE TABLE block_state (
 
 - watcher 断线：1s → 2s → 5s 退避重启；每次重连后对绑定终端对账（§5.1 第 2 步），bridge 不在线期间发生的 blocked 不会丢。
 - 只有被绑定终端会出卡、只会注入被绑定终端；绑定以群为主键，一群永远只有一个目标。
-- 注入只认 `@bot`；先判命令；存活 + 归属校验；单行化；`【rex-lark 飞书投递】` 前缀；按终端串行；没有任何按钮。
+- 注入不需要 `@bot`（群与终端 1:1，通道层已关 requireMention）；先判命令；存活 + 归属校验；单行化；`【rex-lark 飞书投递】` 前缀；按终端串行；没有任何按钮。
 - Chat SDK `concurrency` 设为 `"concurrent"`：默认 `"drop"` 会在上一条还在处理时把下一条回复直接丢掉。
 - 卡片里桥接器自己拼的文本经 `escapeLarkMarkdown`（HTML 实体 `&#95;` 形式——飞书卡片 Markdown 认实体、不认反斜杠转义）；agent `reply` 的文本原样透传；代码块内不转义。
-- 密钥不写文件、不打日志；进程 `umask 077`，配置目录 700、`state.db`（含未过期 bind 码）与 socket 600。
-- 飞书侧输入不可信：命令在绑定检查前解析，所以聊天里的 `status` **只显示本群绑定与待确认 bind 的个数**（码、其它群的拓扑只有本机 `rex-lark status` 显示）；无效 bind 的回显经 markdown 转义；`unbind` 同时丢弃该终端在途的通知队列；注入文字剥掉 C0/C1 控制字符与换行；附件扩展名只留字母数字；每条消息最多 10 个附件、单个 ≤ 20 MiB；socket 请求体 ≤ 64 KiB；`rex events` 按行计长、超过 1 MiB 的整行丢弃（含换行晚到/同 chunk 到达的情况，见 `createLineSplitter`）；附件按流读取、到上限即停；inbox 保留 7 天、总量 ≤ `inboxMaxBytes`（默认 200 MiB，超了从最旧的删），新附件到达时（下载前后）和每天本地 03:00（`scheduleDaily`）各清一次；启动时若 socket 已有 bridge 响应则拒绝启动（防多实例）。
+- 密钥不写文件、不打日志；进程 `umask 077`，配置目录 700、`state.db`（含未过期 bind 码）600、socket 700（来自 umask）。
+- 飞书侧输入不可信：命令先于绑定检查解析，但未绑定的会话只响应 `bind`/`help`，`status`/`unbind`/`monitor` 只响应该群已绑定的会话；聊天里的 `status` **只显示本群绑定与待确认 bind 的个数**（码、其它群的拓扑只有本机 `rex-lark status` 显示）；blocked 卡发出前把屏幕 tail 与 msg 里残留的活 bind 码打码（`redactCodes`）；无效 bind 的回显经 markdown 转义；`unbind` 同时丢弃该终端在途的通知队列；注入文字剥掉 C0/C1 控制字符，换行与 TAB 折成空格；附件扩展名只留字母数字；每条消息最多 10 个附件、单个 ≤ 20 MiB；socket 请求体 ≤ 64 KiB（`/v1/send` 与 `/v1/monitor` 同一上限）；`rex events` 按行计长、超过 1 MiB 的整行丢弃（含换行晚到/同 chunk 到达的情况，见 `createLineSplitter`），其 stderr 不 pipe（没人读，满管会静默卡死事件流）；附件按流读取、到上限即停；inbox 保留 7 天、总量 ≤ `inboxMaxBytes`（默认 200 MiB，超了从最旧的删），新附件到达时（下载前后）和每天本地 03:00（`scheduleDaily`）各清一次；`startLocalServer` 自己探测 socket：有响应或探测超时都拒绝启动且不动 socket 文件（`--dry-run` 也不例外），只有无文件/残留 socket 才替换（防多实例）。
+- 2026-11-29 架构与安全复核：补上上列的码打码、未绑定会话命令门控、socket 探测守卫、`/v1/monitor` 上限、launchd 日志路径、stderr 不 pipe；两轮 Devin 审计的不变量其余逐条仍在。
 - 2026-11 Devin 安全审计（`~/security-audit-skill/rex-lark-bridge/run-1/`）：0 确认漏洞、10 条待验证线索，以上为其中已修的部分；未修并接受的：注入前 owner 检查的 TOCTOU、同用户本机进程可经 socket 代发卡片（单用户机上无边界）、解绑瞬间已排队的消息仍会注入。
 
 ---

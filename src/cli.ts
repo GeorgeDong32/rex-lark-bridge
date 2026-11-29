@@ -1,15 +1,15 @@
 #!/usr/bin/env bun
 import { existsSync, chmodSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
 import { openDb, Bindings, Monitor } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge, BIND_TTL_MS } from "./bridge/bridge.ts";
+import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
 import { workspaceRoot } from "./bridge/commands.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
-import { startLocalServer } from "./bridge/local-server.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
 import { watchRexEvents } from "./bridge/rex-watcher.ts";
 import { describeLiveBindings, describeStatus } from "./bridge/status.ts";
@@ -179,7 +179,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       log,
     });
   }
-  if (!dryRun && (await bridgeStatus()).includes("运行中")) {
+  if ((await bridgeStatus()).includes("运行中")) {
     log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它");
     return 1;
   }
@@ -189,15 +189,27 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   const startedAt = new Date().toISOString();
   const botName = await transport.botName?.().catch(() => undefined);
   if (botName) log(`bot：${botName}`);
-  const server = await startLocalServer({
-    sockPath: sockPath(),
-    status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
-    send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? []),
-    monitor: async (on) => {
-      Monitor.set(db, on);
-      return on && config.monitorBroadcast ? bridge.broadcastMonitor() : null;
-    },
-  });
+  let server: Awaited<ReturnType<typeof startLocalServer>>;
+  try {
+    // The server re-checks the socket itself: the pre-check above can race, and must not be skippable by a flag.
+    server = await startLocalServer({
+      sockPath: sockPath(),
+      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
+      send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? []),
+      monitor: async (on) => {
+        Monitor.set(db, on);
+        return on && config.monitorBroadcast ? bridge.broadcastMonitor() : null;
+      },
+    });
+  } catch (err) {
+    await transport.stop();
+    db.close();
+    if (err instanceof SocketInUseError) {
+      log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
+      return 1;
+    }
+    throw err;
+  }
   log(`${dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${sockPath()}`);
 
   const controller = new AbortController();
@@ -277,7 +289,7 @@ const LAUNCHD_LABEL = "rex-lark-bridge";
 const launchdPlist = () => join(homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
 const envShPath = () => join(configDir(), "env.sh");
 const wrapperPath = () => join(configDir(), "launchd.sh");
-const logPath = () => join(homedir(), "Library", "Logs", `${LAUNCHD_LABEL}.plist.log`.replace(".plist", ""));
+const logPath = () => join(configDir(), "launchd.log"); // inside the 700 config dir: launchd creates the file before our umask applies
 
 async function cmdLaunchd(sub: string): Promise<number> {
   const uid = process.getuid?.();
@@ -332,7 +344,7 @@ async function cmdLaunchd(sub: string): Promise<number> {
   writeFileSync(envShPath(), `# sourced by ~/.config/rex-lark/launchd.sh (launchd) and optionally by ~/.zshrc\nexport LARK_APP_ID=${creds.appId}\nexport LARK_APP_SECRET=${creds.appSecret}\n`, { mode: 0o600 });
   chmodSync(envShPath(), 0o600);
   // Bun reads tsconfig.json (jsxImportSource) from the cwd, so run from the package directory.
-  const packageDir = (Bun.spawnSync(["zsh", "-c", `cd "$(dirname "$(realpath '${bin}')")/.." && pwd"`]).stdout.toString() || "").trim() || homedir();
+  const packageDir = dirname(dirname(realpathSync(bin)));
   writeFileSync(
     wrapperPath(),
     `#!/bin/zsh

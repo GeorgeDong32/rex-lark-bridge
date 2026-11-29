@@ -66,6 +66,13 @@ export function fenceSafe(code: string): string {
   return code.replace(/`{3,}/g, (m) => "ˋ".repeat(m.length));
 }
 
+/** Live bind codes never leave the machine inside a card: each occurrence becomes a same-length placeholder. */
+export function redactCodes(s: string, codes: string[]): string {
+  let out = s;
+  for (const c of codes) if (c) out = out.split(c).join("▪".repeat(c.length));
+  return out;
+}
+
 const MARKDOWN_SPECIALS = /[&<>*~`[\]\\_]/g;
 
 /**

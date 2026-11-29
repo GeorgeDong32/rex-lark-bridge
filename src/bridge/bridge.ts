@@ -4,7 +4,7 @@ import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
 import { Bindings, BlockState, Monitor, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
-import { cleanCapture, draftPending, escapeLarkMarkdown, formatTime, rootRecord, truncateTail } from "./capture-clean.ts";
+import { cleanCapture, draftPending, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
 import { classifyUpload } from "./lark-upload.ts";
@@ -216,12 +216,14 @@ export class Bridge {
       log(`[${shortId(ev.blockId)}] capture 失败: ${err instanceof Error ? err.message : String(err)}`);
       return "";
     });
-    const tail = truncateTail(cleanCapture(raw), config);
+    // The screen can still show a `rex-lark bind` / `status` line: live codes never leave the machine in a card.
+    const codes = PendingBinds.list(db).flatMap((p) => [p.code, p.code.toLowerCase()]);
+    const tail = truncateTail(cleanCapture(redactCodes(raw, codes)), config);
     const spec = statusCard({
       state: ev.state,
       kind: ev.kind,
       app: ev.app,
-      msg: ev.msg,
+      msg: ev.msg === undefined ? undefined : redactCodes(ev.msg, codes),
       workspace,
       blockLabel: await this.blockLabel(ev.blockId, ev.sessionId),
       blockId: shortId(ev.blockId),
@@ -314,7 +316,11 @@ export class Bridge {
     try {
       if (msg.authorIsMe) return;
       const cmd = parseCommand(msg.text);
-      if (cmd) return await this.runCommand(cmd.name, cmd.arg, msg);
+      if (cmd) {
+        // Before a binding exists only `bind` (and help) make sense: the other commands act on this chat's terminal.
+        if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, msg.chatId)) return await this.runCommand(cmd.name, cmd.arg, msg);
+        return await this.deps.transport.postText(msg.threadId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。");
+      }
       const binding = Bindings.byChat(db, msg.chatId);
       if (!binding) {
         log(`来自未绑定的会话 ${msg.chatId}（${msg.authorName ?? "unknown"}）：${normalizeInboundText(msg.text).slice(0, 60)} —— 已忽略，在该终端 rex-lark bind 后发 bind <id>`);
@@ -453,7 +459,8 @@ export class Bridge {
    */
   injectText(blockId: string, sessionId: string, text: string): Promise<InjectResult> {
     // One line of printable characters only: a stray Ctrl-C, ESC or newline would be a keypress.
-    const safe = stripControlChars(text).replace(/[\r\n]+/g, " ").trim();
+    // Tabs are C0 too and would be a completion keypress in a TUI: whitespace, but one line.
+    const safe = stripControlChars(text).replace(/[\t\r\n]+/g, " ").trim();
     if (!safe) return Promise.resolve({ ok: false, reason: "没有可注入的文字" });
     return this.serialize(blockId, async () => {
       const { cli, db } = this.deps;
