@@ -4,12 +4,13 @@ import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
 import { Bindings, BlockState, Monitor, PendingBinds } from "../db.ts";
 import { shortId } from "../rex-bin.ts";
-import { cleanCapture, draftPending, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, truncateTail } from "./capture-clean.ts";
+import { cleanCapture, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard } from "./cards.ts";
-import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, stripControlChars, workspaceRoot, type CommandName } from "./commands.ts";
+import { normalizeCode, normalizeInboundText, parseCommand, type CommandName } from "./commands.ts";
 import { classifyUpload } from "./lark-upload.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
 import { MAX_AGENT_FILES, type SendResponse } from "./protocol.ts";
+import { createRexTerminal, type InjectResult, type RexTerminal } from "./rex-terminal.ts";
 import { resyncBound } from "./rex-watcher.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
@@ -25,9 +26,8 @@ export interface BridgeDeps {
   log: (msg: string) => void;
 }
 
-export type InjectResult = { ok: true } | { ok: false; reason: string };
+export type { InjectResult } from "./rex-terminal.ts";
 
-export const BIND_TTL_MS = 10 * 60 * 1000;
 /** `rex-lark reply` nests under the last @bot message of the group if it is this recent; otherwise top-level. */
 export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 /** Reaction that marks a Feishu message as delivered to the terminal; removed once the agent answers. */
@@ -38,7 +38,7 @@ const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id�
 
 export class Bridge {
   private queue: NotifyQueue;
-  private chains = new Map<string, Promise<void>>();
+  private terminal: RexTerminal;
   private lastInbound = new Map<string, { messageId: string; threadId: string; at: number }>();
   private lastAgentPost = new Map<string, number>();
   private lastInjectedAt = new Map<string, number>();
@@ -48,6 +48,7 @@ export class Bridge {
 
   constructor(private deps: BridgeDeps) {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
+    this.terminal = createRexTerminal(deps.cli, { submitDelayMs: deps.config.submitDelayMs, submitVerifyMs: deps.config.submitVerifyMs, log: deps.log });
   }
 
   /** Wire the transport's inbound handler. Call once before `start`. */
@@ -125,7 +126,7 @@ export class Bridge {
             emoji: "👋",
             text: "终端已退出，绑定已解除",
             workspace: binding.label ?? basename(binding.path),
-            blockLabel: await this.blockLabel(blockId, binding.session_id),
+            blockLabel: await this.terminal.label(blockId, binding.session_id),
             blockId: shortId(blockId),
             hostLabel: config.hostLabel,
             time: formatTime(new Date().toISOString()),
@@ -147,36 +148,8 @@ export class Bridge {
     this.deps.log(`对账完成：${events.length} 个绑定终端有状态记录`);
   }
 
-  private async cwdOf(blockId: string, sessionId: string): Promise<string | null> {
-    const p = await this.deps.cli.blockProcess(blockId, sessionId);
-    return p.foreground?.cwd ?? p.child?.cwd ?? p.ancestors?.at(-1)?.cwd ?? null;
-  }
-
-  private async blockLabel(blockId: string, sessionId: string): Promise<string> {
-    const info = await this.deps.cli.inspectBlock(blockId, sessionId).catch(() => null);
-    return info?.block.label ?? "";
-  }
-
-  /**
-   * `rex-lark bind`: mint a one-time code for this block. The chat that redeems it becomes bound to
-   * exactly this block, which is what makes "deliver to the designated tab" unambiguous.
-   */
-  async createBindRequest(blockId: string, sessionId: string, ttlMs = BIND_TTL_MS): Promise<{ code: string; path: string; label: string; expiresAt: number }> {
-    const { db, cli } = this.deps;
-    const info = await cli.inspectBlock(blockId, sessionId);
-    if (!info) throw new Error(`窗格 ${blockId} 不存在`);
-    const cwd = (await this.cwdOf(blockId, sessionId)) ?? info.block.label ?? "/";
-    const path = workspaceRoot(cwd);
-    const label = basename(path) || path;
-    PendingBinds.purgeExpired(db);
-    const code = newBindCode();
-    const expiresAt = Date.now() + ttlMs;
-    PendingBinds.add(db, { code, block_id: blockId, session_id: sessionId, path, label, expires_at: expiresAt });
-    return { code, path, label, expiresAt };
-  }
-
   private async deliver(ev: StatusEvent): Promise<void> {
-    const { cli, db, config, transport, log } = this.deps;
+    const { db, config, transport, log } = this.deps;
     const binding = Bindings.byBlock(db, ev.blockId);
     if (!binding) return;
     const workspace = binding.label ?? basename(binding.path);
@@ -204,16 +177,13 @@ export class Bridge {
       // A finished turn needs no screen: one line saying which terminal is done.
       await transport.postCard(
         binding.chat_id,
-        noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.blockLabel(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
+        noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.terminal.label(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
       );
       log(`已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`);
       BlockState.upsert(db, { blockId: ev.blockId, sessionId: ev.sessionId, lastState: ev.state, lastStatusAt: ev.updatedAt, lastNotifiedAt: ev.updatedAt });
       return;
     }
-    const raw = await cli.capture(ev.blockId, ev.sessionId).catch((err: unknown) => {
-      log(`[${shortId(ev.blockId)}] capture 失败: ${err instanceof Error ? err.message : String(err)}`);
-      return "";
-    });
+    const raw = await this.terminal.screen(ev.blockId, ev.sessionId);
     // The screen can still show a `rex-lark bind` / `status` line: live codes never leave the machine in a card.
     const codes = PendingBinds.list(db).flatMap((p) => [p.code, p.code.toLowerCase()]);
     const tail = truncateTail(cleanCapture(redactCodes(raw, codes)), config);
@@ -223,7 +193,7 @@ export class Bridge {
       app: ev.app,
       msg: ev.msg === undefined ? undefined : redactCodes(ev.msg, codes),
       workspace,
-      blockLabel: await this.blockLabel(ev.blockId, ev.sessionId),
+      blockLabel: await this.terminal.label(ev.blockId, ev.sessionId),
       blockId: shortId(ev.blockId),
       tail: tail.lines,
       omitted: tail.omitted,
@@ -273,7 +243,7 @@ export class Bridge {
           kind,
           text: trimmed,
           workspace: binding.label ?? basename(binding.path),
-          blockLabel: await this.blockLabel(blockId, binding.session_id),
+          blockLabel: await this.terminal.label(blockId, binding.session_id),
           blockId: shortId(blockId),
           hostLabel: config.hostLabel,
           time: formatTime(new Date().toISOString()),
@@ -340,7 +310,7 @@ export class Bridge {
         await this.deps.transport.react(msg.threadId, msg.messageId, DELIVERED_REACTION);
       } else {
         await this.deps.transport.postText(msg.threadId, `注入失败：${result.reason}`);
-        if (result.reason === "终端已退出") Bindings.remove(db, msg.chatId);
+        if (result.gone) Bindings.remove(db, msg.chatId);
       }
     } catch (err) {
       log(`处理入站消息失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -437,82 +407,13 @@ export class Bridge {
     return { delivered, skipped };
   }
 
-  /** Run `fn` after everything already queued for this block. */
-  private serialize<T>(blockId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.chains.get(blockId) ?? Promise.resolve();
-    const run = prev.then(fn, fn);
-    this.chains.set(
-      blockId,
-      run.then(
-        () => undefined,
-        () => undefined,
-      ),
-    );
-    return run;
-  }
-
-  /**
-   * Text + Enter only when the process that reported the 7501 root record is still the foreground
-   * process, so a reply never lands in a bare shell after the agent has exited.
-   */
+  /** One line into the tab. A landed injection marks the next turn as Feishu-started; a gone tab is forgotten. */
   injectText(blockId: string, sessionId: string, text: string): Promise<InjectResult> {
-    // One line of printable characters only: a stray Ctrl-C, ESC or newline would be a keypress.
-    // Tabs are C0 too and would be a completion keypress in a TUI: whitespace, but one line.
-    const safe = stripControlChars(text).replace(/[\t\r\n]+/g, " ").trim();
-    if (!safe) return Promise.resolve({ ok: false, reason: "没有可注入的文字" });
-    return this.serialize(blockId, async () => {
-      const { cli, db } = this.deps;
-      const info = await cli.inspectBlock(blockId, sessionId);
-      if (!info) {
-        BlockState.delete(db, blockId);
-        return { ok: false, reason: "终端已退出" };
-      }
-      const [status, proc] = await Promise.all([cli.programStatus(blockId, sessionId), cli.blockProcess(blockId, sessionId)]);
-      const root = rootRecord(status.records);
-      const fg = proc.foreground;
-      if (!root?.owner?.pid || !fg || root.owner.pid !== fg.pid) {
-        return { ok: false, reason: "agent 已退出，未注入" };
-      }
-      const { config } = this.deps;
-      // Same recipe as rex-flow's flow-send: `rex send` only types; the Enter is separate and TUIs
-      // drop it when it races the text. Then verify, and press Enter once more if the draft lingers.
-      await cli.send(blockId, sessionId, safe);
-      await Bun.sleep(config.submitDelayMs);
-      const stateBefore = root.state;
-      for (let attempt = 1; ; attempt++) {
-        await cli.sendKey(blockId, sessionId, "enter");
-        const verdict = await this.submitted(blockId, sessionId, stateBefore, safe);
-        if (verdict === "yes") {
-        this.lastInjectedAt.set(blockId, Date.now());
-        return { ok: true };
-      }
-        if (verdict === "gone") return { ok: false, reason: "终端已退出" };
-        if (attempt >= 2) return { ok: false, reason: "按了两次回车，输入框里仍有文字（可能未提交），请到终端看一眼" };
-        this.deps.log(`[${shortId(blockId)}] 回车后输入框仍有文字，再补一次回车`);
-        await Bun.sleep(config.submitDelayMs);
-      }
+    return this.terminal.inject(blockId, sessionId, text).then((r) => {
+      if (!r.ok && r.gone) BlockState.delete(this.deps.db, blockId);
+      else if (r.ok) this.lastInjectedAt.set(blockId, Date.now());
+      return r;
     });
-  }
-
-  /**
-   * Did the Enter submit? Either the 7501 root state moved (idle -> working is the usual answer to a
-   * submitted message) or the screen no longer shows the draft in its last lines.
-   */
-  private async submitted(blockId: string, sessionId: string, stateBefore: string | undefined, text: string): Promise<"yes" | "no" | "gone"> {
-    const { cli, config } = this.deps;
-    const deadline = Date.now() + config.submitVerifyMs;
-    // Short enough to stay on the prompt line even with double-width characters.
-    const draft = text.slice(0, 20);
-    for (;;) {
-      const screen = await cli.capture(blockId, sessionId).catch(() => null);
-      if (screen === null) return "gone";
-      const status = await cli.programStatus(blockId, sessionId).catch(() => null);
-      const state = status ? rootRecord(status.records)?.state : undefined;
-      if ((state && state !== stateBefore) || !draftPending(screen, draft)) return "yes";
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return "no";
-      await Bun.sleep(Math.min(400, remaining));
-    }
   }
 
   async stop(): Promise<void> {

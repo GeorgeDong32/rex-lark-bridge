@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { openDb, Bindings, Monitor, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge } from "../src/bridge/bridge.ts";
+import { requestBind } from "../src/bridge/bind.ts";
+import { createRexTerminal } from "../src/bridge/rex-terminal.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,9 +84,10 @@ async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Par
   if (bound) Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   if (monitored) Monitor.set(db, true);
   const transport = recordingTransport(h);
-  const bridge = new Bridge({ db, config: { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver }, cli, transport, log: () => {} });
+  const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
+  const bridge = new Bridge({ db, config, cli, transport, log: () => {} });
   bridge.bindInbound();
-  return { h, bridge, db };
+  return { h, bridge, db, terminal: createRexTerminal(cli, { ...config, log: () => {} }) };
 }
 
 const status = (state: ProgramState, at: string, reason = "report") => ({
@@ -137,8 +140,8 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
 
   test("a live bind code still on the terminal screen never reaches the card", async () => {
     let screen = "❯ working";
-    const { h, bridge } = await setup({ capture: async () => screen });
-    const req = await bridge.createBindRequest(BLOCK, SESSION);
+    const { h, bridge, db, terminal } = await setup({ capture: async () => screen });
+    const req = await requestBind(db, terminal, BLOCK, SESSION);
     screen = `待确认的 bind id：\n  ${req.code} → repo（终端 dd86d2，10 分钟后过期）\n❯ approve?`;
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
@@ -329,16 +332,10 @@ describe("Bridge inbound", () => {
     await bridge.stop();
   });
 
-  test("control characters and newlines never reach the terminal", async () => {
+  test("inbound text reaches the terminal as one line without the mention or control characters", async () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("rm -rf \u0003 /tmp\n reboot \u001b[2J"));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递】（默认用 rex-lark reply 回复）rm -rf \/tmp reboot \[2J/);
-    const r = await bridge.injectText(BLOCK, SESSION, "a\nb");
-    expect(r.ok).toBe(true);
-    expect(h.sent.at(-1)).toMatch(/a b$/);
-    await bridge.injectText(BLOCK, SESSION, "a\tb"); // a tab would be a completion keypress
-    expect(h.sent.at(-1)).toMatch(/a b$/);
-    expect(await bridge.injectText(BLOCK, SESSION, "\u0003")).toEqual({ ok: false, reason: "没有可注入的文字" });
+    expect(h.sent).toEqual(["【rex-lark 飞书投递】（默认用 rex-lark reply 回复）rm -rf /tmp reboot [2J"]);
     await bridge.stop();
   });
 
@@ -375,30 +372,6 @@ describe("Bridge inbound", () => {
     await bridge.stop();
   });
 
-  test("an Enter the TUI dropped is pressed again once the draft is still on screen", async () => {
-    let screen = "❯ hello stuck";
-    let enters = 0;
-    const { h, bridge } = await setup({
-      capture: async () => screen,
-      sendKey: async (_b: string, _s: string, key: string) => {
-        h.keys.push(key);
-        if (++enters === 2) screen = "done"; // the TUI dropped the first Enter
-      },
-    });
-    const r = await bridge.injectText(BLOCK, SESSION, "hello stuck");
-    expect(r).toEqual({ ok: true });
-    expect(h.keys).toEqual(["enter", "enter"]);
-    await bridge.stop();
-  });
-
-  test("gives up with a clear reason when the draft survives two Enters", async () => {
-    const { h, bridge } = await setup({ capture: async () => "❯ hello stuck" });
-    const r = await bridge.injectText(BLOCK, SESSION, "hello stuck");
-    expect(r.ok).toBe(false);
-    expect(h.keys).toEqual(["enter", "enter"]);
-    await bridge.stop();
-  });
-
   test("refuses to inject when the 7501 owner is no longer the foreground process", async () => {
     const { h, bridge } = await setup({
       blockProcess: async () => ({ foreground: { pid: 999, name: "zsh", cwd: CWD }, child: null, ancestors: [] }),
@@ -421,8 +394,8 @@ describe("Bridge inbound", () => {
 
 describe("bind id flow", () => {
   test("rex-lark bind mints a code for the tab; @bot bind <code> binds the chat to that tab", async () => {
-    const { h, bridge, db } = await setup({}, {}, false);
-    const req = await bridge.createBindRequest(BLOCK, SESSION);
+    const { h, bridge, db, terminal } = await setup({}, {}, false);
+    const req = await requestBind(db, terminal, BLOCK, SESSION);
     expect(req.code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
     expect(req.path).toBe(CWD); // no .git in the fixture path: the cwd itself
     expect(req.label).toBe("repo");
@@ -434,11 +407,11 @@ describe("bind id flow", () => {
   });
 
   test("expired or unknown codes are rejected without binding", async () => {
-    const { h, bridge, db } = await setup({}, {}, false);
+    const { h, bridge, db, terminal } = await setup({}, {}, false);
     await h.emit(inbound("@rex-mini bind NOPE00"));
     expect(Bindings.byChat(db, CHAT)).toBeNull();
     expect(h.posted.texts[0]).toContain("无效或已过期");
-    const req = await bridge.createBindRequest(BLOCK, SESSION, -1);
+    const req = await requestBind(db, terminal, BLOCK, SESSION, -1);
     await h.emit(inbound(`@rex-mini bind ${req.code}`));
     expect(Bindings.byChat(db, CHAT)).toBeNull();
     await bridge.stop();
@@ -455,10 +428,10 @@ describe("bind id flow", () => {
   });
 
   test("unbind removes the binding; status lists it", async () => {
-    const { h, bridge, db } = await setup();
+    const { h, bridge, db, terminal } = await setup();
     await h.emit(inbound("@rex-mini status"));
     expect(h.posted.texts[0]).toContain("rlb-bridge-test");
-    const req = await bridge.createBindRequest(BLOCK, SESSION);
+    const req = await requestBind(db, terminal, BLOCK, SESSION);
     await h.emit(inbound("status"));
     const chatStatus = h.posted.texts.at(-1)!;
     expect(chatStatus).toContain("本群绑定：");

@@ -3,12 +3,13 @@ import { existsSync, chmodSync, mkdirSync, realpathSync, symlinkSync, unlinkSync
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
-import { openDb, Bindings, Monitor } from "./db.ts";
+import { openDb, Bindings, BlockState, Monitor } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
-import { Bridge, BIND_TTL_MS } from "./bridge/bridge.ts";
+import { Bridge } from "./bridge/bridge.ts";
+import { BIND_TTL_MS, requestBind } from "./bridge/bind.ts";
+import { createRexTerminal } from "./bridge/rex-terminal.ts";
 import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
 import { createBridgeClient } from "./bridge/bridge-client.ts";
-import { workspaceRoot } from "./bridge/commands.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
@@ -87,14 +88,13 @@ async function cmdBind(args: string[]): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
   const cli = new RexCli(resolveRexBin(config.rexBin));
-  const bridge = new Bridge({ db, config, cli, transport: createConsoleTransport(() => {}), log });
   try {
     const sessionId = flag(args, "--session") ?? (await resolveSession(cli, blockId));
     if (!sessionId) {
       console.error(`找不到窗格 ${blockId}`);
       return 1;
     }
-    const req = await bridge.createBindRequest(blockId, sessionId, ttlMin * 60_000);
+    const req = await requestBind(db, createRexTerminal(cli, { ...config, log }), blockId, sessionId, ttlMin * 60_000);
     const botName = await botNameFromBridge();
     console.log(`bind id: ${req.code}   （${ttlMin} 分钟内有效，一次性）`);
     console.log(`目标终端: ${shortId(blockId)} · ${req.path}`);
@@ -144,10 +144,8 @@ async function cmdBindings(args: string[]): Promise<number> {
         console.error(`找不到窗格 ${target}`);
         return 1;
       }
-      const proc = await cli.blockProcess(target, sessionId);
-      const cwd = proc.foreground?.cwd ?? proc.child?.cwd ?? proc.ancestors?.at(-1)?.cwd ?? "/";
-      const path = workspaceRoot(cwd);
-      Bindings.add(db, { chat_id: chatId, block_id: target, session_id: sessionId, path, label: basename(path) });
+      const { path, label } = await createRexTerminal(cli, { ...config, log }).workspace(target, sessionId);
+      Bindings.add(db, { chat_id: chatId, block_id: target, session_id: sessionId, path, label });
       console.log(`已绑定 ${chatId} → ${path}（终端 ${shortId(target)}）`);
       return 0;
     }
@@ -465,14 +463,14 @@ async function cmdSend(args: string[]): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
   const cli = new RexCli(resolveRexBin(config.rexBin));
-  const bridge = new Bridge({ db, config, cli, transport: createConsoleTransport(() => {}), log });
   try {
     const session = flag(args, "--session") ?? (await resolveSession(cli, blockId));
     if (!session) {
       console.error(`找不到窗格 ${blockId}`);
       return 1;
     }
-    const result = await bridge.injectText(blockId, session, text);
+    const result = await createRexTerminal(cli, { ...config, log }).inject(blockId, session, text);
+    if (!result.ok && result.gone) BlockState.delete(db, blockId);
     console.log(result.ok ? `已注入 ${blockId}` : `未注入：${result.reason}`);
     return result.ok ? 0 : 1;
   } finally {

@@ -1,18 +1,3 @@
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-
-/** Nearest directory containing `.git`, else the cwd itself. Display label and path for a binding. */
-export function workspaceRoot(cwd: string, exists: (p: string) => boolean = existsSync): string {
-  const start = resolve(cwd);
-  let dir = start;
-  for (;;) {
-    if (exists(join(dir, ".git"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return start;
-    dir = parent;
-  }
-}
-
 export function threadId(chatId: string, rootId: string): string {
   return `lark:${chatId}:${rootId}`;
 }

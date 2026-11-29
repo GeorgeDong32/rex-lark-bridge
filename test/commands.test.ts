@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, parseThreadId, threadId, workspaceRoot } from "../src/bridge/commands.ts";
+import { newBindCode, normalizeCode, normalizeInboundText, parseCommand, parseThreadId, threadId } from "../src/bridge/commands.ts";
+import { workspaceRoot } from "../src/bridge/rex-terminal.ts";
 import { stripResourcePlaceholders } from "../src/bridge/lark-resources.ts";
 
 describe("workspaceRoot", () => {
