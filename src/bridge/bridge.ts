@@ -135,6 +135,16 @@ export class Bridge {
     }
   }
 
+  /** The channel of this tab's most recent inbound message, while it is still recent enough to answer. */
+  private latestInboundChannel(profile: string, channels: Channel[]): string | undefined {
+    let latest: { chatId: string; at: number } | null = null;
+    for (const c of channels) {
+      const hit = this.lastInbound.get(`${profile}:${c.chatId}`);
+      if (hit && (!latest || hit.at > latest.at)) latest = { chatId: c.chatId, at: hit.at };
+    }
+    return latest && Date.now() - latest.at < REPLY_TARGET_TTL_MS ? latest.chatId : undefined;
+  }
+
   /**
    * The chats this tab is bound to, labelled the way the agent will name them; home is the tab's home chat, when
    * set. A tab with one channel is the common case and makes no lookup at all: its label is the chat id.
@@ -234,7 +244,9 @@ export class Bridge {
     const transport = this.deps.transports.get(binding.profile);
     if (!transport) return { ok: false, reason: `绑定的 profile ${binding.profile} 未连接（bridge 启动时该身份失败或未配置）` };
     const { channels, home } = await this.channelsOf(binding);
-    const picked = pickChannel(channels, to, home);
+    // A reply answers where the latest message came from; announcements and cards go home.
+    const answerTo = kind === "reply" && !to ? this.latestInboundChannel(binding.profile, channels) : undefined;
+    const picked = pickChannel(channels, to ?? answerTo, home);
     if (!("channel" in picked)) return { ok: false, reason: picked.error };
     const chatId = picked.channel.chatId;
     const trimmed = text.trim();
@@ -344,7 +356,7 @@ export class Bridge {
     const p = this.deps.config.inboundPrefix;
     const parts = [authorName, channel].filter(Boolean);
     const prefix = parts.length ? `${p.slice(0, -1)}${parts.map((x) => `·${x}`).join("")}${p.slice(-1)}` : p;
-    const hint = channel ? "（本终端绑了多个渠道：回复用 rex-lark reply --to <chat_id>，不带 --to 发主渠道）" : "";
+    const hint = channel ? "（本终端绑了多个渠道：不带 --to 的 reply 回到最近一条消息的渠道，notify 发主渠道；--to <chat_id> 指定）" : "";
     return this.deps.config.inboundTemplate.replace("{prefix}", () => prefix + hint).replace("{text}", () => text);
   }
 
