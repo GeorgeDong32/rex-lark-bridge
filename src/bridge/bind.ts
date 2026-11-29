@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { PendingBinds } from "../db.ts";
 import { newBindCode } from "./commands.ts";
 import type { RexTerminal } from "./rex-terminal.ts";
+import { DEFAULT_PROFILE } from "../profiles.ts";
 
 export const BIND_TTL_MS = 10 * 60 * 1000;
 
@@ -14,12 +15,13 @@ export async function requestBind(
   terminal: RexTerminal,
   blockId: string,
   sessionId: string,
+  profile = DEFAULT_PROFILE,
   ttlMs = BIND_TTL_MS,
-): Promise<{ code: string; path: string; label: string; expiresAt: number }> {
+): Promise<{ code: string; profile: string; path: string; label: string; expiresAt: number }> {
   const { path, label } = await terminal.workspace(blockId, sessionId);
   PendingBinds.purgeExpired(db);
   const code = newBindCode();
   const expiresAt = Date.now() + ttlMs;
-  PendingBinds.add(db, { code, block_id: blockId, session_id: sessionId, path, label, expires_at: expiresAt });
-  return { code, path, label, expiresAt };
+  PendingBinds.add(db, { code, profile, block_id: blockId, session_id: sessionId, path, label, expires_at: expiresAt });
+  return { code, profile, path, label, expiresAt };
 }

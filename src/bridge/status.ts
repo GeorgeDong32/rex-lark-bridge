@@ -5,18 +5,19 @@ import { shortId } from "../rex-bin.ts";
 import { rootRecord } from "./capture-clean.ts";
 import type { RexCli } from "./rex-cli.ts";
 
-const bindingLine = (b: Binding) => `  ${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`;
+const bindingLine = (b: Binding) => `${b.chat_id} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`;
 const monitorLine = (on: boolean) =>
   on ? "monitor：on（本机全局，本地轮次结束也发 ✅ Done）" : "monitor：off（只有飞书发起的轮次结束才发 ✅ Done）";
 
 /**
- * `@bot status`: this chat's binding, the monitor switch and how many binds are pending. The codes are
- * not among this function's inputs, so chat output cannot carry one whatever branch is added later.
+ * `status` in a chat: this chat's binding under the profile the message arrived on, the monitor switch
+ * and how many binds are pending. The codes are not among this function's inputs, so chat output
+ * cannot carry one whatever branch is added later.
  */
-export function chatStatus(db: Database, chatId: string): string {
-  const binding = Bindings.byChat(db, chatId);
-  const lines = [binding ? "本群绑定：" : "本群绑定：无"];
-  if (binding) lines.push(bindingLine(binding));
+export function chatStatus(db: Database, profile: string, chatId: string): string {
+  const binding = Bindings.byChat(db, profile, chatId);
+  const lines = [binding ? `本群绑定（${profile}）：` : `本群绑定（${profile}）：无`];
+  if (binding) lines.push(`  ${bindingLine(binding)}`);
   lines.push(monitorLine(Monitor.get(db)));
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db).length;
@@ -27,21 +28,24 @@ export function chatStatus(db: Database, chatId: string): string {
 export interface LocalStatusExtra {
   rexBin?: string;
   credentials: "ok" | "missing";
+  /** Profiles the bridge is configured with, for one summary line. */
+  profiles?: string[];
 }
 
-/** `rex-lark status`: every binding, the live bind codes, the rex binary and the credentials. Never posted to a chat. */
+/** `rex-lark status`: every binding by profile, the live bind codes, the profiles, the rex binary and the credentials. Never posted to a chat. */
 export function localStatus(db: Database, extra: LocalStatusExtra): string {
-  const lines = ["绑定（群 → 终端）："];
+  const lines = ["绑定（profile · 群 → 终端）："];
   const bindings = Bindings.list(db);
-  for (const b of bindings) lines.push(bindingLine(b));
+  for (const b of bindings) lines.push(`  ${b.profile} · ${bindingLine(b)}`);
   if (!bindings.length) lines[0] = "绑定：无";
   lines.push(monitorLine(Monitor.get(db)));
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db);
   if (pending.length) {
     lines.push("待确认的 bind id：");
-    for (const p of pending) lines.push(`  ${p.code} → ${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${Math.max(0, Math.round((p.expires_at - Date.now()) / 60000))} 分钟后过期）`);
+    for (const p of pending) lines.push(`  ${p.code} → ${p.profile}/${p.label ?? p.path}（终端 ${shortId(p.block_id)}，${Math.max(0, Math.round((p.expires_at - Date.now()) / 60000))} 分钟后过期）`);
   }
+  if (extra.profiles?.length) lines.push(`profile：${extra.profiles.join("、")}`);
   if (extra.rexBin) lines.push(`rex: ${extra.rexBin}`);
   lines.push(extra.credentials === "ok" ? "凭据：LARK_APP_ID / LARK_APP_SECRET 已设置" : "凭据：缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）");
   return lines.join("\n");
@@ -59,7 +63,7 @@ export type LiveBinding =
 export async function liveBindings(cli: RexCli, bindings: Binding[]): Promise<LiveBinding[]> {
   return Promise.all(
     bindings.map(async (b): Promise<LiveBinding> => {
-      const who = `${b.label ?? b.path} · 终端 ${shortId(b.block_id)}`;
+      const who = `${b.profile} · ${b.label ?? b.path} · 终端 ${shortId(b.block_id)}`;
       try {
         const info = await cli.inspectBlock(b.block_id, b.session_id);
         if (!info) return { kind: "gone", who };

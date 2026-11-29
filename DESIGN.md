@@ -7,11 +7,11 @@
 ## 1. 目标与验收
 
 ### 目标（按优先级）
-1. **绑定即准入、一群一终端**：在目标终端里 `rex-lark bind` 拿到一次性 bind id，群里 `@bot bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。
+1. **绑定即准入、一个身份档里一群一终端**：在目标终端里 `rex-lark bind [--profile <名字>]` 拿到一次性 bind id，群里对该 profile 的机器人发 `bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。同一个群可以在两个身份档各绑一个终端（一群两声部）。
 2. **状态通知**：被绑定终端进入 `blocked` 时群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）——飞书发起的轮次必发，本地发起的轮次仅本机 `monitor on` 时发；`error` 可配。
 3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 OK 反应（agent 回复后撤掉）。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
-5. **一机一 bot、走适配器**：每台机器一个飞书应用；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
+5. **一机一 bot 为默认，多身份可选、走适配器**：默认身份 `rex` 用 `rex-lark init` 扫码创建的飞书应用；其他 profile（如 `pots`）各有自己的飞书应用，bridge 为每个 profile 开一条 websocket；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
 6. **可单测、可 dry-run**：纯函数与编排有 `bun test`；`start --dry-run` 不连飞书也能跑通出站流水线。
 
 ### MVP 验收标准
@@ -39,9 +39,9 @@
 
 ## 3. 核心概念
 
-- **bot**：`rex-lark init` 扫码创建的飞书应用，一机一个；凭据走 `LARK_APP_ID` / `LARK_APP_SECRET` 环境变量。
+- **profile（身份）**：一个飞书应用 = 一个 bot。`rex` 是默认身份，凭据走 `LARK_APP_ID` / `LARK_APP_SECRET` 环境变量（存量 shell / launchd 不动）；其他 profile 用 `rex-lark profile add <名字> --env-file <.env>` 把凭据拷进 `~/.config/rex-lark/profiles.json`（600）。**身份是绑定的属性，不是每条消息的选择**：bridge 为每个 profile 各开一条 websocket，消息到达哪个 bot 就只路由给该 profile 档下的绑定；出站按发起 block 的绑定选 profile，`rex-lark reply` / `notify` 不需要新参数。
 - **终端（block）**：Rex 的一个 tab，`block:<uuid>`，事件里带 `session_id`。`REX_BLOCK` 环境变量在每个 tab 里自动存在。
-- **绑定（binding）**：`bindings(chat_id PK → block_id)`。一个群对应恰好一个终端；同一群再 bind 另一个终端就是切换。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
+- **绑定（binding）**：`bindings((profile, chat_id) PK → block_id)`。同一 profile 下一个群对应恰好一个终端，再 bind 另一个终端就是切换；一个终端只能属于一个 profile（在另一个 profile 里 bind 它会被拒绝，先 unbind）。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
 - **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。
 - **卡片平铺**：状态卡片、`notify`、终端退出通知是群里的顶层消息，平铺好读；`reply`（含 `--file`）与命令确认、"注入失败"作为对你那条消息的回复贴在下面（`postCard(…, replyTo)` 嵌套）。通道层已关 `requireMention`，群里不用 @：每条消息都经 `onNewMention` / `onNewMessage` 到达同一个 handler。
 
@@ -69,7 +69,8 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/turn.ts` | 一个轮次谁发起的（飞书注入 / 本地）、agent 刚发过言、广播确认——「这轮结束发不发 Done」的规则只在这里 |
 | `bridge/notify-queue.ts` | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked |
 | `bridge/commands.ts` | 纯函数：命令解析、入站文本规范化、bind 码生成（Lark 的 thread id 文法只在 `lark.ts` 里） |
-| `bridge/bind.ts` | `rex-lark bind`：为 tab 铸一次性码并登记 pending_bind |
+| `profiles.ts` | profile 清单：`rex` 来自环境变量，其余来自 `profiles.json`（600）；`parseEnvFile`、`isKnownProfile` |
+| `bridge/bind.ts` | `rex-lark bind [--profile]`：为 tab 铸带 profile 的一次性码并登记 pending_bind |
 | `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处） |
 | `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`；启动前探测 socket 防多实例 |
 | `bridge/bridge-client.ts` | CLI 侧的 socket client：`status()` / `send()` / `monitor()` |
@@ -78,7 +79,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/cards.tsx` | `CardSpec` → Chat SDK JSX（`Card` / `CardText`） |
 | `bridge/transport.ts` | 接口 `{ postCard(chatId, spec, replyTo?), postText(chatId, text, replyTo?), react(chatId, messageId), onMessage, fetchResources?, postFile?, botName? }` |
 | `bridge/lark.ts` | Chat SDK + adapter 实现 transport |
-| `bridge/console.ts` | dry-run 实现：打印到 stdout |
+| `bridge/console.ts` | dry-run 实现：每个 profile 一个实例，打印到 stdout |
 | `bridge/lark-rest.ts` | 唯一直接调飞书 REST 的 adapter：tenant token（一个缓存）、get / postForm / postJson、botName；`appSecret` 只被它和 SDK 看到 |
 | `bridge/lark-resources.ts` | 下载消息里的图片 / 文件到 `~/.config/rex-lark/inbox/`（经 lark-rest；每条 ≤10 个、单个 ≤20 MiB 流式到上限即停） |
 | `bridge/inbox.ts` | inbox 策略：文件名净化 `inboxFileName`、7 天 + `inboxMaxBytes` 保留 `pruneInbox`、每日 03:00 `scheduleDaily` |
@@ -133,21 +134,24 @@ CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.confi
 ## 6. 数据与配置
 
 ```sql
--- 一个群恰好绑定一个终端（发起 rex-lark bind 的那个）
+-- 一个 profile 里一个群恰好绑定一个终端（发起 rex-lark bind 的那个）；schema v2，存量行迁移为 profile rex
 CREATE TABLE bindings (
-  chat_id    TEXT PRIMARY KEY,
+  profile    TEXT NOT NULL DEFAULT 'rex',
+  chat_id    TEXT NOT NULL,
   block_id   TEXT NOT NULL,
   session_id TEXT NOT NULL,
   path       TEXT NOT NULL,      -- 工作区（git 根），只用于显示
   label      TEXT,
-  bound_at   INTEGER NOT NULL
+  bound_at   INTEGER NOT NULL,
+  PRIMARY KEY (profile, chat_id)
 );
 -- 本机全局设置：monitor = on|off（本地轮次结束是否也发 Done）
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX idx_bindings_block ON bindings(block_id);
--- rex-lark bind 生成、@bot bind <code> 兑换的一次性码
+-- rex-lark bind 生成、同一 profile 的机器人收到 bind <code> 时兑换的一次性码
 CREATE TABLE pending_binds (
   code       TEXT PRIMARY KEY,
+  profile    TEXT NOT NULL DEFAULT 'rex',
   block_id   TEXT NOT NULL,
   session_id TEXT NOT NULL,
   path       TEXT NOT NULL,
@@ -164,6 +168,8 @@ CREATE TABLE block_state (
   updated_at       INTEGER NOT NULL
 );
 ```
+
+schema 版本记在 `PRAGMA user_version`（现为 2）。v1 → v2 在一个事务里重建 `bindings` / `pending_binds` 并给每行写 `profile = 'rex'`，其他表不动；比本版本新的库直接拒绝打开。迁移前先备份 `state.db`。
 
 `~/.config/rex-lark/config.json`（非敏感项）：
 ```json
@@ -186,7 +192,7 @@ CREATE TABLE block_state (
   "maxChars": 1200
 }
 ```
-- 凭据只走环境变量 `LARK_APP_ID` / `LARK_APP_SECRET`；`init` 结束时打印 export 行，不落盘。
+- 默认 profile `rex` 的凭据只走环境变量 `LARK_APP_ID` / `LARK_APP_SECRET`；`init` 结束时打印 export 行，不落盘。其他 profile 的凭据在 `~/.config/rex-lark/profiles.json`（600，`{ "profiles": { <名字>: { appId, appSecret } } }`），由 `rex-lark profile add` 写入，不进 plist、不进仓库、不打印；tenant token 按 profile 分桶缓存（`lark-rest.ts` 每个 profile 一个实例）。
 - 状态库 `~/.config/rex-lark/state.db`；Unix socket `~/.config/rex-lark/bridge.sock`。
 
 ---

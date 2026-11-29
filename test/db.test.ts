@@ -1,0 +1,149 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Bindings, BlockState, Monitor, PendingBinds, Settings, openDb } from "../src/db.ts";
+
+/** The schema every database written before profiles had, verbatim from a production backup. */
+const V1_SCHEMA = `
+CREATE TABLE bindings (
+      chat_id   TEXT PRIMARY KEY,
+      block_id  TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      path      TEXT NOT NULL,
+      label     TEXT,
+      bound_at  INTEGER NOT NULL
+    );
+CREATE TABLE block_state (
+      block_id         TEXT PRIMARY KEY,
+      session_id       TEXT NOT NULL,
+      last_state       TEXT,
+      last_status_at   TEXT,
+      last_notified_at TEXT,
+      updated_at       INTEGER NOT NULL
+    );
+CREATE TABLE pending_binds (
+      code      TEXT PRIMARY KEY,
+      block_id  TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      path      TEXT NOT NULL,
+      label     TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+CREATE TABLE settings (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+CREATE INDEX idx_bindings_block ON bindings(block_id);
+`;
+
+const dirs: string[] = [];
+afterEach(() => Bun.spawnSync(["rm", "-rf", ...dirs]));
+const tmpDb = () => {
+  const dir = mkdtempSync(join(tmpdir(), "rlb-db-"));
+  dirs.push(dir);
+  return join(dir, "state.db");
+};
+
+/** A production-shaped v1 database: three bindings, a pending bind, state rows, settings, plus the two legacy tables the first cleanup dropped. */
+function v1Db(path: string, { monitoredColumn = false } = {}) {
+  const db = new Database(path, { create: true });
+  db.exec(V1_SCHEMA);
+  db.exec("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE block_threads (chat_id TEXT, root_id TEXT);");
+  if (monitoredColumn) db.exec("ALTER TABLE bindings ADD COLUMN monitored INTEGER NOT NULL DEFAULT 1");
+  const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
+  const insert = db.query("INSERT INTO bindings (chat_id, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?)");
+  insert.run("oc_a", "block:aaa", s, "/repo/alpha", "alpha", 1000);
+  insert.run("oc_b", "block:bbb", s, "/repo/beta", null, 2000);
+  insert.run("oc_c", "block:ccc", s, "/repo/gamma", "gamma", 3000);
+  db.query("INSERT INTO pending_binds VALUES (?, ?, ?, ?, ?, ?, ?)").run("K7Q2XF", "block:ddd", s, "/repo/delta", "delta", 1, 10 ** 12);
+  db.query("INSERT INTO block_state VALUES (?, ?, ?, ?, ?, ?)").run("block:aaa", s, "blocked", "2026-11-29T10:00:00Z", null, 1);
+  db.query("INSERT INTO settings VALUES (?, ?)").run("monitor", "off");
+  db.query("INSERT INTO settings VALUES (?, ?)").run("something.else", "kept");
+  db.close();
+}
+
+const userVersion = (path: string) => (new Database(path).query("PRAGMA user_version").get() as { user_version: number }).user_version;
+const tables = (path: string) => (new Database(path).query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
+
+describe("schema migration (v1 → v2: profiles)", () => {
+  test("a v1 database migrates in place: every binding and pending bind becomes profile rex, nothing else changes", () => {
+    const path = tmpDb();
+    v1Db(path);
+    expect(userVersion(path)).toBe(0);
+    const db = openDb(path);
+    const bindings = Bindings.list(db);
+    expect(bindings.map((b) => [b.profile, b.chat_id, b.block_id, b.label, b.bound_at])).toEqual([
+      ["rex", "oc_a", "block:aaa", "alpha", 1000],
+      ["rex", "oc_b", "block:bbb", null, 2000],
+      ["rex", "oc_c", "block:ccc", "gamma", 3000],
+    ]);
+    expect(Bindings.byChat(db, "rex", "oc_a")?.path).toBe("/repo/alpha");
+    expect(Bindings.byBlock(db, "block:bbb")?.chat_id).toBe("oc_b");
+    expect(PendingBinds.list(db).map((p) => [p.profile, p.code, p.block_id, p.label])).toEqual([["rex", "K7Q2XF", "block:ddd", "delta"]]);
+    expect(Monitor.get(db)).toBe(false);
+    expect(Settings.get(db, "something.else")).toBe("kept");
+    expect(BlockState.get(db, "block:aaa")?.last_state).toBe("blocked");
+    expect(userVersion(path)).toBe(2);
+    expect(tables(path)).toEqual(["bindings", "block_state", "pending_binds", "settings"]);
+    const pk = (db.query("SELECT sql FROM sqlite_master WHERE name = 'bindings'").get() as { sql: string }).sql;
+    expect(pk).toContain("PRIMARY KEY (profile, chat_id)");
+    expect((db.query("SELECT 1 FROM sqlite_master WHERE name = 'idx_bindings_block'").get() as { n: number } | null)).not.toBeNull();
+    db.close();
+  });
+
+  test("the few-hours `monitored` column variant migrates the same way", () => {
+    const path = tmpDb();
+    v1Db(path, { monitoredColumn: true });
+    const db = openDb(path);
+    expect(Bindings.list(db)).toHaveLength(3);
+    expect(Bindings.list(db).every((b) => b.profile === "rex")).toBe(true);
+    expect((db.query("PRAGMA table_info(bindings)").all() as { name: string }[]).map((c) => c.name)).not.toContain("monitored");
+    db.close();
+  });
+
+  test("after migration one chat can carry two profiles, and rebinding under the same profile replaces", () => {
+    const path = tmpDb();
+    v1Db(path);
+    const db = openDb(path);
+    const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
+    Bindings.add(db, { profile: "pots", chat_id: "oc_a", block_id: "block:ppp", session_id: s, path: "/repo/pots", label: "pots" });
+    expect(Bindings.byChat(db, "pots", "oc_a")?.block_id).toBe("block:ppp");
+    expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:aaa");
+    Bindings.add(db, { profile: "rex", chat_id: "oc_a", block_id: "block:new", session_id: s, path: "/repo/new", label: "new" });
+    expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:new");
+    expect(Bindings.list(db).filter((b) => b.chat_id === "oc_a")).toHaveLength(2);
+    expect(Bindings.remove(db, "pots", "oc_a")).toBe(true);
+    expect(Bindings.remove(db, "pots", "oc_a")).toBe(false);
+    expect(Bindings.byChat(db, "rex", "oc_a")).not.toBeNull();
+    expect(Bindings.removeChat(db, "oc_a")).toBe(1);
+    expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_b", "oc_c"]);
+    db.close();
+  });
+
+  test("reopening a migrated database changes nothing; a fresh one is created at the current version", () => {
+    const path = tmpDb();
+    v1Db(path);
+    openDb(path).close();
+    const db = openDb(path);
+    expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_a", "oc_b", "oc_c"]);
+    expect(userVersion(path)).toBe(2);
+    db.close();
+    const fresh = tmpDb();
+    const f = openDb(fresh);
+    expect(userVersion(fresh)).toBe(2);
+    expect(tables(fresh)).toEqual(["bindings", "block_state", "pending_binds", "settings"]);
+    expect(Bindings.list(f)).toEqual([]);
+    f.close();
+  });
+
+  test("a database from a newer rex-lark is refused, not downgraded", () => {
+    const path = tmpDb();
+    v1Db(path);
+    new Database(path).exec("PRAGMA user_version = 3");
+    expect(() => openDb(path)).toThrow(/schema v3/);
+    expect(userVersion(path)).toBe(3);
+  });
+});

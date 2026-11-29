@@ -13,11 +13,13 @@ import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
 import { localStatus } from "../src/bridge/status.ts";
+import { DEFAULT_PROFILE } from "../src/profiles.ts";
 
 const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
 const BLOCK = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2";
 const CHAT = "oc_test";
+const BLOCK2 = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2e";
 
 function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
   return {
@@ -41,21 +43,27 @@ interface Harness {
   sent: string[];
   keys: string[];
   fetched: { messageId: string; keys: string[] }[];
+  injected: string[];
+  logs: string[];
+  byProfile: Record<string, Harness["posted"]>;
   emit: (msg: InboundMessage) => Promise<void>;
+  emitAs: (profile: string, msg: InboundMessage) => Promise<void>;
 }
 
-function recordingTransport(h: Harness): Transport {
+function recordingTransport(h: Harness, profile: string): Transport {
+  const posted = (h.byProfile[profile] ??= { cards: [], texts: [], reactions: [], unreacts: [], files: [] });
   let mention: InboundHandler = async () => undefined;
-  h.emit = (msg) => mention(msg);
+  const prev = h.emitAs;
+  h.emitAs = (p, msg) => (p === profile ? mention(msg) : prev(p, msg));
   return {
     start: async () => undefined,
     stop: async () => undefined,
-    postCard: async (chatId, spec, replyTo) => void h.posted.cards.push({ chatId, spec, replyTo }),
-    postText: async (chatId, text, replyTo) => void h.posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
-    react: async (chatId, messageId, emoji) => void h.posted.reactions.push(`${chatId} ${messageId} ${emoji}`),
-    removeReact: async (chatId, messageId, emoji) => void h.posted.unreacts.push(`${chatId} ${messageId} ${emoji}`),
+    postCard: async (chatId, spec, replyTo) => void posted.cards.push({ chatId, spec, replyTo }),
+    postText: async (chatId, text, replyTo) => void posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
+    react: async (chatId, messageId, emoji) => void posted.reactions.push(`${chatId} ${messageId} ${emoji}`),
+    removeReact: async (chatId, messageId, emoji) => void posted.unreacts.push(`${chatId} ${messageId} ${emoji}`),
     postFile: async (chatId, path) => {
-      h.posted.files.push({ chatId, path });
+      posted.files.push({ chatId, path });
       return { kind: path.endsWith(".png") ? "image" : "file", name: basename(path) };
     },
     onMessage: (fn) => void (mention = fn),
@@ -66,25 +74,40 @@ function recordingTransport(h: Harness): Transport {
   };
 }
 
-async function setup(cliOverrides: Record<string, unknown> = {}, configOver: Partial<typeof DEFAULT_CONFIG> = {}, bound = true, monitored = false) {
+async function setup(
+  cliOverrides: Record<string, unknown> = {},
+  configOver: Partial<typeof DEFAULT_CONFIG> = {},
+  bound = true,
+  monitored = false,
+  profiles: string[] = [DEFAULT_PROFILE],
+) {
   const h: Harness = {
     posted: { cards: [], texts: [], reactions: [], unreacts: [], files: [] },
+    byProfile: {},
     sent: [],
     keys: [],
     fetched: [],
+    injected: [],
+    logs: [],
     emit: async () => undefined,
+    emitAs: async () => undefined,
   };
   const cli = fakeCli({
-    send: async (_b: string, _s: string, text: string) => void h.sent.push(text),
+    send: async (b: string, _s: string, text: string) => {
+      h.injected.push(b);
+      h.sent.push(text);
+    },
     sendKey: async (_b: string, _s: string, key: string) => void h.keys.push(key),
     ...cliOverrides,
   });
   const db = openDb(":memory:");
-  if (bound) Bindings.add(db, { chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+  if (bound) Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   if (monitored) Monitor.set(db, true);
-  const transport = recordingTransport(h);
+  const transports = new Map(profiles.map((p) => [p, recordingTransport(h, p)]));
+  h.posted = h.byProfile[DEFAULT_PROFILE]!;
+  h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
   const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
-  const bridge = new Bridge({ db, config, cli, transport, log: () => {} });
+  const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m) });
   bridge.bindInbound();
   return { h, bridge, db, terminal: createRexTerminal(cli, { ...config, log: () => {} }) };
 }
@@ -399,7 +422,8 @@ describe("bind id flow", () => {
     expect(req.path).toBe(CWD); // no .git in the fixture path: the cwd itself
     expect(req.label).toBe("repo");
     await h.emit(inbound(`@rex-mini bind ${req.code.toLowerCase()}`));
-    expect(Bindings.byChat(db, CHAT)?.block_id).toBe(BLOCK);
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)?.block_id).toBe(BLOCK);
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)?.profile).toBe(DEFAULT_PROFILE);
     expect(PendingBinds.get(db, req.code)).toBeNull();
     expect(h.posted.texts[0]).toContain("已绑定 repo（终端 dd86d2）→ 本群");
     await bridge.stop();
@@ -408,11 +432,11 @@ describe("bind id flow", () => {
   test("expired or unknown codes are rejected without binding", async () => {
     const { h, bridge, db, terminal } = await setup({}, {}, false);
     await h.emit(inbound("@rex-mini bind NOPE00"));
-    expect(Bindings.byChat(db, CHAT)).toBeNull();
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)).toBeNull();
     expect(h.posted.texts[0]).toContain("无效或已过期");
-    const req = await requestBind(db, terminal, BLOCK, SESSION, -1);
+    const req = await requestBind(db, terminal, BLOCK, SESSION, DEFAULT_PROFILE, -1);
     await h.emit(inbound(`@rex-mini bind ${req.code}`));
-    expect(Bindings.byChat(db, CHAT)).toBeNull();
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)).toBeNull();
     await bridge.stop();
   });
 
@@ -433,13 +457,13 @@ describe("bind id flow", () => {
     const req = await requestBind(db, terminal, BLOCK, SESSION);
     await h.emit(inbound("status"));
     const chatStatus = h.posted.texts.at(-1)!;
-    expect(chatStatus).toContain("本群绑定：");
+    expect(chatStatus).toContain("本群绑定（rex）：");
     expect(chatStatus).toContain("待确认的 bind id：1 个");
     expect(chatStatus).not.toContain(req.code); // chat output never carries a live bind code
     expect(localStatus(db, { credentials: "ok" })).toContain(req.code); // the operator CLI still does
     PendingBinds.remove(db, req.code);
     await h.emit(inbound("@rex-mini unbind"));
-    expect(Bindings.byChat(db, CHAT)).toBeNull();
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)).toBeNull();
     expect(h.posted.texts.at(-1)).toContain("已解除");
     await bridge.stop();
   });
@@ -493,6 +517,114 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     const { bridge } = await setup({}, {}, false);
     const r = await bridge.sendFromAgent(BLOCK, "hello", "notify");
     expect(r.ok).toBe(false);
+    await bridge.stop();
+  });
+});
+
+describe("Bridge profiles (identity is a property of the binding)", () => {
+  const both = ["rex", "pots"];
+
+  test("a message arriving on a profile routes only to that profile's binding, both directions", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, both);
+    Bindings.add(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
+    Bindings.add(db, { profile: "pots", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "pots-tab" });
+    await h.emitAs("pots", inbound("给 pots 的话", { messageId: "om_pots" }));
+    await h.emitAs("rex", inbound("给 rex 的话", { messageId: "om_rex" }));
+    expect(h.injected).toEqual([BLOCK2, BLOCK]);
+    expect(h.sent[0]).toContain("给 pots 的话");
+    expect(h.sent[1]).toContain("给 rex 的话");
+    expect(h.byProfile.pots!.reactions).toEqual([`${CHAT} om_pots OK`]);
+    expect(h.byProfile.rex!.reactions).toEqual([`${CHAT} om_rex OK`]);
+    await bridge.stop();
+  });
+
+  test("rex-lark reply / notify leave through the binding's own profile", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, both);
+    Bindings.add(db, { profile: "pots", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "pots-tab" });
+    await h.emitAs("pots", inbound("问题", { messageId: "om_pots_q" }));
+    const r = await bridge.sendFromAgent(BLOCK2, "回答", "reply");
+    expect(r.ok).toBe(true);
+    expect(h.byProfile.pots!.cards).toHaveLength(1);
+    expect(h.byProfile.pots!.cards[0]!.replyTo).toBe("om_pots_q");
+    expect(h.byProfile.rex!.cards).toHaveLength(0);
+    expect(h.byProfile.pots!.unreacts).toEqual([`${CHAT} om_pots_q OK`]);
+    await bridge.stop();
+  });
+
+  test("a bind id minted for pots is refused on the rex bot and binds on the pots bot", async () => {
+    const { h, bridge, db, terminal } = await setup({}, {}, false, false, both);
+    const req = await requestBind(db, terminal, BLOCK2, SESSION, "pots");
+    expect(req.profile).toBe("pots");
+    expect(PendingBinds.get(db, req.code)?.profile).toBe("pots");
+    await h.emit(inbound(`bind ${req.code}`));
+    expect(Bindings.byChat(db, "rex", CHAT)).toBeNull();
+    expect(Bindings.byChat(db, "pots", CHAT)).toBeNull();
+    expect(h.posted.texts[0]).toContain("这个 bind id 属于 profile pots");
+    await h.emitAs("pots", inbound(`bind ${req.code}`));
+    expect(Bindings.byChat(db, "pots", CHAT)?.block_id).toBe(BLOCK2);
+    expect(PendingBinds.get(db, req.code)).toBeNull();
+    expect(h.byProfile.pots!.texts.at(-1)).toContain("已绑定 repo（终端 d86d2e）→ 本群");
+    await bridge.stop();
+  });
+
+  test("a tab already bound under another profile is refused: one tab, one identity", async () => {
+    const { h, bridge, db, terminal } = await setup({}, {}, true, false, both);
+    const req = await requestBind(db, terminal, BLOCK, SESSION, "pots");
+    await h.emitAs("pots", inbound(`bind ${req.code}`));
+    expect(h.byProfile.pots!.texts[0]).toContain("已绑定为 profile rex");
+    expect(Bindings.byChat(db, "pots", CHAT)).toBeNull();
+    expect(Bindings.byChat(db, "rex", CHAT)?.block_id).toBe(BLOCK);
+    expect(PendingBinds.get(db, req.code)).not.toBeNull();
+    await bridge.stop();
+  });
+
+  test("unbind from one profile leaves the other profile's binding alone", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, both);
+    Bindings.add(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
+    Bindings.add(db, { profile: "pots", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "pots-tab" });
+    await h.emitAs("pots", inbound("unbind"));
+    expect(Bindings.byChat(db, "pots", CHAT)).toBeNull();
+    expect(Bindings.byChat(db, "rex", CHAT)?.block_id).toBe(BLOCK);
+    expect(h.byProfile.pots!.texts[0]).toContain("在 profile pots 的绑定");
+    await h.emit(inbound("status"));
+    expect(h.posted.texts[0]).toContain("本群绑定（rex）：");
+    expect(h.posted.texts[0]).toContain("rex-tab");
+    await bridge.stop();
+  });
+
+  test("a profile with no binding logs the message and does nothing else", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, both);
+    Bindings.add(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
+    await h.emitAs("pots", inbound("有人对 pots 说话"));
+    expect(h.injected).toEqual([]);
+    expect(h.byProfile.pots!.cards).toHaveLength(0);
+    expect(h.byProfile.pots!.reactions).toEqual([]);
+    expect(h.logs.some((l) => l.includes("profile pots") && l.includes("已忽略"))).toBe(true);
+    expect(h.byProfile.pots!.texts).toEqual([]); // no reply either
+    await bridge.stop();
+  });
+
+  test("status and unbound-chat replies name the profile the message arrived on", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, both);
+    Bindings.add(db, { profile: "pots", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "pots-tab" });
+    await h.emit(inbound("monitor on")); // unbound on rex: only bind/help are served
+    expect(h.posted.texts[0]).toContain("本群未绑定");
+    await h.emitAs("pots", inbound("status"));
+    expect(h.byProfile.pots!.texts[0]).toContain("本群绑定（pots）：");
+    expect(h.byProfile.pots!.texts[0]).toContain("pots-tab");
+    Monitor.set(db, false);
+    await bridge.stop();
+  });
+
+  test("a binding whose profile is not connected: replies fail with a reason, cards are logged not sent", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, [DEFAULT_PROFILE]);
+    Bindings.add(db, { profile: "pots", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "pots-tab" });
+    const r = await bridge.sendFromAgent(BLOCK, "回答", "reply");
+    expect(r).toEqual({ ok: false, reason: expect.stringContaining("profile pots 未连接") });
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toHaveLength(0);
+    expect(h.logs.some((l) => l.includes("profile pots 未连接") && l.includes("blocked"))).toBe(true);
     await bridge.stop();
   });
 });

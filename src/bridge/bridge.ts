@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
 import { Bindings, BlockState, Monitor, PendingBinds } from "../db.ts";
+import type { Binding } from "../types.ts";
 import { shortId } from "../rex-bin.ts";
 import { cleanCapture, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, truncateTail } from "./capture-clean.ts";
 import { agentMessageCard, noticeCard, statusCard, type CardSpec } from "./cards.ts";
@@ -23,7 +24,8 @@ export interface BridgeDeps {
   db: Database;
   config: Config;
   cli: RexCli;
-  transport: Transport;
+  /** One transport per profile (bot identity). Inbound arrives tagged with its profile; outbound goes out through the binding's profile. */
+  transports: Map<string, Transport>;
   log: (msg: string) => void;
 }
 
@@ -49,9 +51,9 @@ export class Bridge {
     this.turns = createTurns(deps.config);
   }
 
-  /** Wire the transport's inbound handler. Call once before `start`. */
+  /** Wire every transport's inbound handler. Call once before `start`. */
   bindInbound(): void {
-    this.deps.transport.onMessage((m) => this.onInbound(m));
+    for (const [profile, transport] of this.deps.transports) transport.onMessage((m) => this.onInbound(profile, m));
   }
 
   async handle(ev: WatchEvent): Promise<void> {
@@ -107,9 +109,10 @@ export class Bridge {
     const { db, config, log } = this.deps;
     BlockState.delete(db, blockId);
     const binding = Bindings.byBlock(db, blockId);
-    await this.releaseBinding(blockId, binding?.chat_id ?? null);
-    if (binding && config.notifyBlockClosed) {
-      void this.deps.transport
+    await this.releaseBinding(blockId, binding);
+    const transport = binding ? this.deps.transports.get(binding.profile) : undefined;
+    if (binding && transport && config.notifyBlockClosed) {
+      void transport
         .postCard(
           binding.chat_id,
           noticeCard({
@@ -139,9 +142,14 @@ export class Bridge {
   }
 
   private async deliver(ev: StatusEvent): Promise<void> {
-    const { db, config, transport, log } = this.deps;
+    const { db, config, log } = this.deps;
     const binding = Bindings.byBlock(db, ev.blockId);
     if (!binding) return;
+    const transport = this.deps.transports.get(binding.profile);
+    if (!transport) {
+      log(`[${shortId(ev.blockId)}] profile ${binding.profile} 未连接，${ev.state} 未发送`);
+      return;
+    }
     const workspace = binding.label ?? basename(binding.path);
     const card = async (): Promise<{ spec: CardSpec; log: string } | { verdict: DoneSkip }> => {
       if (ev.state !== "done") {
@@ -194,9 +202,11 @@ export class Bridge {
    * reported per file; the call fails only when nothing went out.
    */
   async sendFromAgent(blockId: string, text: string, kind: "reply" | "notify", files: string[] = []): Promise<SendResponse> {
-    const { db, config, transport } = this.deps;
+    const { db, config } = this.deps;
     const binding = Bindings.byBlock(db, blockId);
     if (!binding) return { ok: false, reason: "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 bind <id>" };
+    const transport = this.deps.transports.get(binding.profile);
+    if (!transport) return { ok: false, reason: `绑定的 profile ${binding.profile} 未连接（bridge 启动时该身份失败或未配置）` };
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return { ok: false, reason: "文本为空（或用 --file <路径>）" };
     const result = { sent: [] as string[], failed: [] as string[] };
@@ -211,7 +221,7 @@ export class Bridge {
     }
     if (files.length > MAX_AGENT_FILES) result.failed.push(`一次最多 ${MAX_AGENT_FILES} 个文件，多出的 ${files.length - MAX_AGENT_FILES} 个未发`);
     if (trimmed) {
-      const target = kind === "reply" && valid.length === 0 ? this.lastInbound.get(binding.chat_id) : undefined;
+      const target = kind === "reply" && valid.length === 0 ? this.lastInbound.get(`${binding.profile}:${binding.chat_id}`) : undefined;
       const replyTo = target && Date.now() - target.at < REPLY_TARGET_TTL_MS ? target.messageId : undefined;
       await transport.postCard(
         binding.chat_id,
@@ -227,10 +237,10 @@ export class Bridge {
         replyTo,
       );
       this.turns.agentPosted(blockId);
-      this.deps.log(`agent ${kind} → ${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
+      this.deps.log(`agent ${kind} → ${binding.profile}/${binding.chat_id}${replyTo ? ` 回复 ${replyTo}` : ""}（${shortId(blockId)}）`);
       if (replyTo && target) {
         await transport.removeReact(binding.chat_id, target.messageId, DELIVERED_REACTION).catch(() => undefined);
-        this.lastInbound.delete(binding.chat_id);
+        this.lastInbound.delete(`${binding.profile}:${binding.chat_id}`);
       }
     }
     if (valid.length) {
@@ -254,25 +264,27 @@ export class Bridge {
   }
 
 
-  private async onInbound(msg: InboundMessage): Promise<void> {
+  private async onInbound(profile: string, msg: InboundMessage): Promise<void> {
     const { db, log } = this.deps;
+    const transport = this.deps.transports.get(profile);
+    if (!transport) return;
     try {
       if (msg.authorIsMe) return;
       const cmd = parseCommand(msg.text);
       if (cmd) {
-        if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, msg.chatId)) return await this.runCommand(cmd.name, cmd.arg, msg);
-        return await this.deps.transport.postText(msg.chatId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。", msg.replyTo);
+        if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, profile, msg.chatId)) return await this.runCommand(profile, cmd.name, cmd.arg, msg);
+        return await transport.postText(msg.chatId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。", msg.replyTo);
       }
-      const binding = Bindings.byChat(db, msg.chatId);
+      const binding = Bindings.byChat(db, profile, msg.chatId);
       if (!binding) {
-        log(`来自未绑定的会话 ${msg.chatId}（${msg.authorName ?? "unknown"}）：${normalizeInboundText(msg.text).slice(0, 60)} —— 已忽略，在该终端 rex-lark bind 后发 bind <id>`);
+        log(`来自未绑定的会话 ${msg.chatId}（profile ${profile}，${msg.authorName ?? "unknown"}）：${normalizeInboundText(msg.text).slice(0, 60)} —— 已忽略，在该终端 rex-lark bind --profile ${profile} 后发 bind <id>`);
         return;
       }
       const refs = msg.resources ?? [];
       const text = normalizeInboundText(msg.text);
       if (!text && !refs.length) return;
-      this.lastInbound.set(msg.chatId, { messageId: msg.messageId, replyTo: msg.replyTo, at: Date.now() });
-      const files = refs.length ? ((await this.deps.transport.fetchResources?.(msg.messageId, refs).catch((err: unknown) => {
+      this.lastInbound.set(`${profile}:${msg.chatId}`, { messageId: msg.messageId, replyTo: msg.replyTo, at: Date.now() });
+      const files = refs.length ? ((await transport.fetchResources?.(msg.messageId, refs).catch((err: unknown) => {
         log(`附件下载失败: ${err instanceof Error ? err.message : String(err)}`);
         return [] as FetchedResource[];
       })) ?? []) : [];
@@ -280,10 +292,10 @@ export class Bridge {
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
       const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles));
       if (result.ok) {
-        await this.deps.transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
+        await transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
       } else {
-        await this.deps.transport.postText(msg.chatId, `注入失败：${result.reason}`, msg.replyTo);
-        if (result.gone) Bindings.remove(db, msg.chatId);
+        await transport.postText(msg.chatId, `注入失败：${result.reason}`, msg.replyTo);
+        if (result.gone) await this.releaseBinding(binding.block_id, binding);
       }
     } catch (err) {
       log(`处理入站消息失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -297,8 +309,9 @@ export class Bridge {
     return this.deps.config.inboundTemplate.replace("{prefix}", () => prefix).replace("{text}", () => text);
   }
 
-  private async runCommand(name: CommandName, arg: string, msg: InboundMessage): Promise<void> {
-    const { db, cli, transport } = this.deps;
+  private async runCommand(profile: string, name: CommandName, arg: string, msg: InboundMessage): Promise<void> {
+    const { db, cli } = this.deps;
+    const transport = this.deps.transports.get(profile)!;
     const reply = (text: string) => transport.postText(msg.chatId, text, msg.replyTo);
     switch (name) {
       case "help":
@@ -308,11 +321,19 @@ export class Bridge {
         PendingBinds.purgeExpired(db);
         const pending = code ? PendingBinds.get(db, code) : null;
         if (!pending) return reply(`bind id「${escapeLarkMarkdown(arg.slice(0, 32))}」无效或已过期（10 分钟）。请在目标终端里重新运行 rex-lark bind。`);
+        if (pending.profile !== profile) {
+          return reply(`这个 bind id 属于 profile ${pending.profile}，请对那个机器人发送 bind ${code}。`);
+        }
         if (!(await cli.inspectBlock(pending.block_id, pending.session_id).catch(() => null))) {
           PendingBinds.remove(db, code);
           return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。");
         }
+        const elsewhere = Bindings.byBlock(db, pending.block_id);
+        if (elsewhere && elsewhere.profile !== profile) {
+          return reply(`终端 ${shortId(pending.block_id)} 已绑定为 profile ${elsewhere.profile}（${escapeLarkMarkdown(elsewhere.label ?? elsewhere.path)}），一个终端只能有一个身份：先在那个群 unbind。`);
+        }
         Bindings.add(db, {
+          profile,
           chat_id: msg.chatId,
           block_id: pending.block_id,
           session_id: pending.session_id,
@@ -326,13 +347,13 @@ export class Bridge {
         );
       }
       case "unbind": {
-        const prev = Bindings.byChat(db, msg.chatId);
-        if (!prev) return reply("本群没有绑定。");
-        await this.releaseBinding(prev.block_id, msg.chatId);
-        return reply(`已解除 ${escapeLarkMarkdown(prev.label ?? prev.path)}（终端 ${shortId(prev.block_id)}）的绑定。`);
+        const prev = Bindings.byChat(db, profile, msg.chatId);
+        if (!prev) return reply(`本群没有 profile ${profile} 的绑定。`);
+        await this.releaseBinding(prev.block_id, prev);
+        return reply(`已解除 ${escapeLarkMarkdown(prev.label ?? prev.path)}（终端 ${shortId(prev.block_id)}）在 profile ${profile} 的绑定。`);
       }
       case "status":
-        return reply(chatStatus(db, msg.chatId));
+        return reply(chatStatus(db, profile, msg.chatId));
       case "monitor": {
         if (!Bindings.list(db).length) return reply("本机还没有任何绑定，先 bind。");
         const on = arg.trim().toLowerCase() === "on";
@@ -351,8 +372,8 @@ export class Bridge {
   }
 
   /** Nothing more reaches this terminal: its queued card and turn state go, and with them the binding, when it had one. */
-  private async releaseBinding(blockId: string, chatId: string | null): Promise<void> {
-    if (chatId) Bindings.remove(this.deps.db, chatId);
+  private async releaseBinding(blockId: string, binding: Binding | null): Promise<void> {
+    if (binding) Bindings.remove(this.deps.db, binding.profile, binding.chat_id);
     this.queue.drop(blockId);
     this.turns.drop(blockId);
   }

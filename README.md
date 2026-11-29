@@ -6,7 +6,7 @@
 - **飞书 → 终端**：群里/私聊里不用 @，每句话都注入到绑定的终端；图片和文件下载到本地并把路径一起带过去。
 - **agent → 飞书**：agent 用 `rex-lark reply` 把回答作为引用回复发回去（顺手撤掉那条消息的 OK 反应），`rex-lark notify` 发顶层通知，`--file` 发图片/文件。
 
-**一会话 ↔ 一终端**：在目标终端里 `rex-lark bind` 拿一次性 bind id，去飞书里发 `bind <id>`，10 分钟内有效。一机一 bot，绑定关系按机器存。
+**一会话 ↔ 一终端**：在目标终端里 `rex-lark bind` 拿一次性 bind id，去飞书里发 `bind <id>`，10 分钟内有效。默认一机一 bot（`rex`）；需要第二个身份（比如让某个会话以另一个 bot 说话）时加 profile，绑定关系按机器存。
 
 ## 前置
 
@@ -50,7 +50,8 @@ rex-lark launchd status
 | 命令 | 作用 |
 | --- | --- |
 | `rex-lark init` | 扫码创建本机飞书 bot |
-| `rex-lark bind [--block <id>] [--ttl <分钟>]` | 在目标终端里运行，打印一次性 bind id |
+| `rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>]` | 在目标终端里运行，打印一次性 bind id；`--profile` 缺省 `rex` |
+| `rex-lark profile ls \| add <名字> --env-file <.env> \| rm <名字>` | 第二个飞书身份：把该 bot 的 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 拷进 `~/.config/rex-lark/profiles.json`（600），然后 `rex-lark launchd restart` |
 | `rex-lark start [--dry-run]` | 启动 bridge |
 | `rex-lark status` | bridge 存活、绑定、每个绑定终端的 agent 与状态、monitor |
 | `rex-lark monitor [on\|off]` | 本机全局开关 |
@@ -61,6 +62,16 @@ rex-lark launchd status
 | `rex-lark launchd install \| uninstall \| restart \| status` | 常驻 |
 
 飞书里的命令（不用 @）：`bind <id>`、`unbind`、`status`、`monitor on|off`、`help`。
+
+### 第二个身份（profile）
+
+身份是**绑定的属性**：`rex-lark bind --profile pots` 铸的 bind id 只能发给 pots 机器人，绑定的会话 thereafter 以 pots 身份收发；`rex-lark reply` / `notify` 不用加参数，bridge 按发起终端的绑定选身份。同一个群可以在 `rex` 和 `pots` 下各绑一个终端，消息到达哪个 bot 就进哪个终端。一个终端只能属于一个身份。`rex` 的凭据仍走 `LARK_APP_ID` / `LARK_APP_SECRET`，其他身份：
+
+```bash
+rex-lark profile add pots --env-file ~/.pots/.env     # 读 FEISHU_APP_ID / FEISHU_APP_SECRET，写 profiles.json（600）
+rex-lark launchd restart                               # 新身份在 bridge 重启后生效
+rex-lark bind --profile pots                           # 在要让 pots 代表的终端里运行，然后对 pots 机器人发 bind <id>
+```
 
 ## 配置
 

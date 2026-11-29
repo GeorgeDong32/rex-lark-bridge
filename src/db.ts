@@ -3,6 +3,104 @@ import { dirname, isAbsolute } from "node:path";
 import { Database } from "bun:sqlite";
 import type { Binding, BlockStateRow, PendingBind } from "./types.ts";
 
+/**
+ * Schema history: v1 is every database written before profiles existed (one identity, keyed by chat_id);
+ * v2 keys bindings by (profile, chat_id) and stamps pending binds with their profile. Existing rows
+ * become profile `rex`, which is exactly the identity they already had.
+ */
+const SCHEMA_VERSION = 2;
+
+const CURRENT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS bindings (
+    profile    TEXT NOT NULL DEFAULT 'rex',
+    chat_id    TEXT NOT NULL,
+    block_id   TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    label      TEXT,
+    bound_at   INTEGER NOT NULL,
+    PRIMARY KEY (profile, chat_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_bindings_block ON bindings(block_id);
+  CREATE TABLE IF NOT EXISTS pending_binds (
+    code       TEXT PRIMARY KEY,
+    profile    TEXT NOT NULL DEFAULT 'rex',
+    block_id   TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    label      TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS block_state (
+    block_id         TEXT PRIMARY KEY,
+    session_id       TEXT NOT NULL,
+    last_state       TEXT,
+    last_status_at   TEXT,
+    last_notified_at TEXT,
+    updated_at       INTEGER NOT NULL
+  );
+`;
+
+/** v1 → v2: rebuild the two keyed tables with a profile column, every existing row becoming `rex`. */
+const MIGRATE_TO_V2 = `
+  DROP TABLE IF EXISTS workspace_routes;
+  DROP TABLE IF EXISTS kv;
+  DROP TABLE IF EXISTS block_threads;
+  CREATE TABLE bindings_v2 (
+    profile    TEXT NOT NULL DEFAULT 'rex',
+    chat_id    TEXT NOT NULL,
+    block_id   TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    label      TEXT,
+    bound_at   INTEGER NOT NULL,
+    PRIMARY KEY (profile, chat_id)
+  );
+  INSERT INTO bindings_v2 (profile, chat_id, block_id, session_id, path, label, bound_at)
+    SELECT 'rex', chat_id, block_id, session_id, path, label, bound_at FROM bindings;
+  DROP TABLE bindings;
+  ALTER TABLE bindings_v2 RENAME TO bindings;
+  CREATE TABLE pending_binds_v2 (
+    code       TEXT PRIMARY KEY,
+    profile    TEXT NOT NULL DEFAULT 'rex',
+    block_id   TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    label      TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  INSERT INTO pending_binds_v2 (code, profile, block_id, session_id, path, label, created_at, expires_at)
+    SELECT code, 'rex', block_id, session_id, path, label, created_at, expires_at FROM pending_binds;
+  DROP TABLE pending_binds;
+  ALTER TABLE pending_binds_v2 RENAME TO pending_binds;
+`;
+
+function userVersion(db: Database): number {
+  return (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+}
+
+function hasTable(db: Database, name: string): boolean {
+  return db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null;
+}
+
+function migrate(db: Database): void {
+  const version = userVersion(db);
+  if (version === SCHEMA_VERSION) return;
+  if (version > SCHEMA_VERSION) throw new Error(`state.db 来自更新的 rex-lark（schema v${version}，本版本支持到 v${SCHEMA_VERSION}）`);
+  const fresh = version === 0 && !hasTable(db, "bindings");
+  db.transaction(() => {
+    if (!fresh) db.exec(MIGRATE_TO_V2);
+    db.exec(CURRENT_SCHEMA);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  })();
+}
+
 export function openDb(path: string): Database {
   if (isAbsolute(path)) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -15,71 +113,35 @@ export function openDb(path: string): Database {
     }
   }
   const db = new Database(path, { create: true, strict: true });
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    -- One chat is bound to exactly one Rex block (the tab that ran \`rex-lark bind\`).
-    CREATE TABLE IF NOT EXISTS bindings (
-      chat_id   TEXT PRIMARY KEY,
-      block_id  TEXT NOT NULL,
-      session_id TEXT NOT NULL,
-      path      TEXT NOT NULL,
-      label     TEXT,
-      bound_at  INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_bindings_block ON bindings(block_id);
-    -- One-time codes printed by \`rex-lark bind\` and redeemed with "@bot bind <code>".
-    CREATE TABLE IF NOT EXISTS pending_binds (
-      code      TEXT PRIMARY KEY,
-      block_id  TEXT NOT NULL,
-      session_id TEXT NOT NULL,
-      path      TEXT NOT NULL,
-      label     TEXT,
-      created_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL
-    );
-    -- Machine-wide settings (monitor: Done cards for locally started turns).
-    CREATE TABLE IF NOT EXISTS settings (
-      key   TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS block_state (
-      block_id         TEXT PRIMARY KEY,
-      session_id       TEXT NOT NULL,
-      last_state       TEXT,
-      last_status_at   TEXT,
-      last_notified_at TEXT,
-      updated_at       INTEGER NOT NULL
-    );
-    DROP TABLE IF EXISTS workspace_routes;
-    DROP TABLE IF EXISTS kv;
-    DROP TABLE IF EXISTS block_threads;
-  `);
-  // The per-binding monitor column lived for a few hours; the switch is machine-wide now.
-  const cols = db.query("PRAGMA table_info(bindings)").all().map((c) => (c as { name: string }).name);
-  if (cols.includes("monitored")) db.exec("ALTER TABLE bindings DROP COLUMN monitored");
+  db.exec("PRAGMA journal_mode = WAL;");
+  migrate(db);
   return db;
 }
 
 export const Bindings = {
   list(db: Database): Binding[] {
-    return db.query("SELECT * FROM bindings ORDER BY bound_at").all() as Binding[];
+    return db.query("SELECT * FROM bindings ORDER BY profile, bound_at").all() as Binding[];
   },
-  byChat(db: Database, chatId: string): Binding | null {
-    return (db.query("SELECT * FROM bindings WHERE chat_id = ?").get(chatId) as Binding | null) ?? null;
+  byChat(db: Database, profile: string, chatId: string): Binding | null {
+    return (db.query("SELECT * FROM bindings WHERE profile = ? AND chat_id = ?").get(profile, chatId) as Binding | null) ?? null;
   },
   byBlock(db: Database, blockId: string): Binding | null {
-    return (db.query("SELECT * FROM bindings WHERE block_id = ?").get(blockId) as Binding | null) ?? null;
+    return (db.query("SELECT * FROM bindings WHERE block_id = ? ORDER BY bound_at DESC LIMIT 1").get(blockId) as Binding | null) ?? null;
   },
-  /** Binding a chat to another tab replaces its previous tab. */
+  /** Binding a chat to another tab (under the same profile) replaces its previous tab. */
   add(db: Database, b: Omit<Binding, "bound_at">): void {
     db.query(
-      `INSERT INTO bindings (chat_id, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(chat_id) DO UPDATE SET block_id = excluded.block_id, session_id = excluded.session_id,
+      `INSERT INTO bindings (profile, chat_id, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(profile, chat_id) DO UPDATE SET block_id = excluded.block_id, session_id = excluded.session_id,
          path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
-    ).run(b.chat_id, b.block_id, b.session_id, b.path, b.label, Date.now());
+    ).run(b.profile, b.chat_id, b.block_id, b.session_id, b.path, b.label, Date.now());
   },
-  remove(db: Database, chatId: string): boolean {
-    return db.query("DELETE FROM bindings WHERE chat_id = ?").run(chatId).changes > 0;
+  remove(db: Database, profile: string, chatId: string): boolean {
+    return db.query("DELETE FROM bindings WHERE profile = ? AND chat_id = ?").run(profile, chatId).changes > 0;
+  },
+  /** Every profile's binding for this chat; returns how many went. */
+  removeChat(db: Database, chatId: string): number {
+    return db.query("DELETE FROM bindings WHERE chat_id = ?").run(chatId).changes;
   },
 };
 
@@ -108,8 +170,9 @@ export const PendingBinds = {
     return (db.query("SELECT * FROM pending_binds WHERE code = ?").get(code) as PendingBind | null) ?? null;
   },
   add(db: Database, p: Omit<PendingBind, "created_at">): void {
-    db.query("INSERT INTO pending_binds (code, block_id, session_id, path, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    db.query("INSERT INTO pending_binds (code, profile, block_id, session_id, path, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
       p.code,
+      p.profile,
       p.block_id,
       p.session_id,
       p.path,

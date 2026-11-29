@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, chmodSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
@@ -12,6 +12,8 @@ import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
 import { createBridgeClient } from "./bridge/bridge-client.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
+import type { Transport } from "./bridge/transport.ts";
+import { DEFAULT_PROFILE, isKnownProfile, loadProfiles, parseEnvFile, profilesPath, removeProfile, saveProfile, storedProfiles } from "./profiles.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
 import { watchRexEvents } from "./bridge/rex-watcher.ts";
 import { formatLiveBinding, liveBindings, liveStateText, localStatus } from "./bridge/status.ts";
@@ -23,13 +25,16 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
   rex-lark init                       扫码创建本机飞书 bot，打印 LARK_APP_ID / LARK_APP_SECRET 的 export 行
   rex-lark skill install [--dir <skills 目录>]
                                       把 agent skill 软链到 ~/.pi/agent/skills/rex-lark（其他 agent 用 --dir 指定它的 skills 目录）
-  rex-lark bind [--block <id>] [--ttl <分钟>]
-                                      在目标终端里运行：打印一次性 bind id，然后去飞书（群或私聊，不用 @）发 bind <id>
+  rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>]
+                                      在目标终端里运行：打印一次性 bind id，然后去飞书（群或私聊，不用 @）对 profile 的机器人发 bind <id>
+                                      --profile 缺省 rex；其他身份先 rex-lark profile add
   rex-lark start [--dry-run]          启动 bridge（--dry-run 只打印卡片，不连飞书）
   rex-lark monitor [on|off]           本机全局：本地发起的轮次结束是否也发 ✅ Done（离开前 on、回来 off；不带参数显示状态）
-  rex-lark status                     bridge 存活、绑定、每个终端的 agent 与状态、monitor
-  rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>]
+  rex-lark status                     bridge 存活、按 profile 分档的绑定、每个终端的 agent 与状态、monitor
+  rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>] [--profile <名字>]
                                       不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）
+  rex-lark profile ls | add <名字> --env-file <.env 路径> [--id-key <变量名> --secret-key <变量名>] | rm <名字>
+                                      第二个飞书身份：把它的 FEISHU_APP_ID / FEISHU_APP_SECRET 拷进 ~/.config/rex-lark/profiles.json（600）
   rex-lark send --block <id> [--session <id>] "<text>"
                                       与飞书入站相同的注入路径（含 agent 存活校验），本地调试用
   rex-lark reply "<text>" [--file <路径>[,…]] | notify "<text>" [--file …]
@@ -39,7 +44,7 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
                                       install 把当前 shell 里的 LARK_APP_ID / LARK_APP_SECRET 写进 ~/.config/rex-lark/env.sh（600）
 
-配置：${configPath()}（非敏感）  密钥：环境变量 LARK_APP_ID / LARK_APP_SECRET  状态库：${dbPath()}  socket：${sockPath()}
+配置：${configPath()}（非敏感）  密钥：rex 走环境变量 LARK_APP_ID / LARK_APP_SECRET，其他 profile 在 ${profilesPath()}  状态库：${dbPath()}  socket：${sockPath()}
 `;
 
 async function cmdInit(): Promise<number> {
@@ -85,6 +90,11 @@ async function cmdBind(args: string[]): Promise<number> {
     return 1;
   }
   const ttlMin = Number(flag(args, "--ttl") ?? BIND_TTL_MS / 60000);
+  const profile = flag(args, "--profile") ?? DEFAULT_PROFILE;
+  if (!isKnownProfile(profile)) {
+    console.error(`profile ${profile} 未配置：rex-lark profile add ${profile} --env-file <含 FEISHU_APP_ID / FEISHU_APP_SECRET 的 .env>`);
+    return 1;
+  }
   const config = loadConfig();
   const db = openDb(dbPath());
   const cli = new RexCli(resolveRexBin(config.rexBin));
@@ -94,11 +104,11 @@ async function cmdBind(args: string[]): Promise<number> {
       console.error(`找不到窗格 ${blockId}`);
       return 1;
     }
-    const req = await requestBind(db, createRexTerminal(cli, { ...config, log }), blockId, sessionId, ttlMin * 60_000);
-    const botName = await botNameFromBridge();
-    console.log(`bind id: ${req.code}   （${ttlMin} 分钟内有效，一次性）`);
+    const req = await requestBind(db, createRexTerminal(cli, { ...config, log }), blockId, sessionId, profile, ttlMin * 60_000);
+    const botName = await botNameFromBridge(profile);
+    console.log(`bind id: ${req.code}   （profile ${req.profile}，${ttlMin} 分钟内有效，一次性）`);
     console.log(`目标终端: ${shortId(blockId)} · ${req.path}`);
-    console.log(`\n在飞书里对 ${botName ?? "机器人"} 发（群或私聊，不用 @）：bind ${req.code}`);
+    console.log(`\n在飞书里对 ${botName ?? (profile === DEFAULT_PROFILE ? "机器人" : `${profile} 机器人`)} 发（群或私聊，不用 @）：bind ${req.code}`);
     return 0;
   } finally {
     db.close();
@@ -119,7 +129,7 @@ async function cmdBindings(args: string[]): Promise<number> {
       const cli = new RexCli(resolveRexBin(config.rexBin));
       for (const b of list) {
         const [live] = await liveBindings(cli, [b]);
-        console.log(`${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live!)}`);
+        console.log(`${b.profile}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live!)}`);
       }
       return 0;
     }
@@ -128,7 +138,8 @@ async function cmdBindings(args: string[]): Promise<number> {
       return 1;
     }
     if (sub === "rm" || sub === "remove") {
-      console.log(Bindings.remove(db, target) ? `已解除 ${target}` : `没有绑定 ${target}`);
+      const n = Bindings.removeChat(db, target);
+      console.log(n ? `已解除 ${target}（${n} 个 profile）` : `没有绑定 ${target}`);
       return 0;
     }
     if (sub === "add") {
@@ -137,6 +148,7 @@ async function cmdBindings(args: string[]): Promise<number> {
         console.error("bindings add 需要 --chat <chat_id>（dry-run 可填 dry-run）");
         return 1;
       }
+      const profile = flag(args, "--profile") ?? DEFAULT_PROFILE;
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
       const sessionId = flag(args, "--session") ?? (await resolveSession(cli, target));
@@ -145,8 +157,8 @@ async function cmdBindings(args: string[]): Promise<number> {
         return 1;
       }
       const { path, label } = await createRexTerminal(cli, { ...config, log }).workspace(target, sessionId);
-      Bindings.add(db, { chat_id: chatId, block_id: target, session_id: sessionId, path, label });
-      console.log(`已绑定 ${chatId} → ${path}（终端 ${shortId(target)}）`);
+      Bindings.add(db, { profile, chat_id: chatId, block_id: target, session_id: sessionId, path, label });
+      console.log(`已绑定 ${profile}/${chatId} → ${path}（终端 ${shortId(target)}）`);
       return 0;
     }
     console.log(USAGE);
@@ -156,48 +168,98 @@ async function cmdBindings(args: string[]): Promise<number> {
   }
 }
 
+/** `rex-lark profile add|ls|rm`: the second and later identities; `rex` stays in the environment and is not managed here. */
+async function cmdProfile(args: string[]): Promise<number> {
+  const [sub, name] = args;
+  if (sub === "ls" || sub === undefined) {
+    console.log(`${DEFAULT_PROFILE}\t（环境变量 LARK_APP_ID / LARK_APP_SECRET）`);
+    for (const n of storedProfiles()) console.log(`${n}\t${profilesPath()}`);
+    return 0;
+  }
+  if (!name || !(sub === "add" || sub === "rm" || sub === "remove")) {
+    console.log(USAGE);
+    return 1;
+  }
+  if (sub !== "add") {
+    console.log(removeProfile(name) ? `已删除 profile ${name}` : `没有 profile ${name}`);
+    return 0;
+  }
+  const envFile = flag(args, "--env-file");
+  if (!envFile) {
+    console.error("profile add 需要 --env-file <含 FEISHU_APP_ID / FEISHU_APP_SECRET 的 .env 路径>（密钥不走命令行参数）");
+    return 1;
+  }
+  const env = parseEnvFile(readFileSync(envFile, "utf8"));
+  const appId = env[flag(args, "--id-key") ?? "FEISHU_APP_ID"] ?? env.LARK_APP_ID;
+  const appSecret = env[flag(args, "--secret-key") ?? "FEISHU_APP_SECRET"] ?? env.LARK_APP_SECRET;
+  if (!appId || !appSecret) {
+    console.error(`${envFile} 里没有 FEISHU_APP_ID / FEISHU_APP_SECRET（或用 --id-key / --secret-key 指定变量名）`);
+    return 1;
+  }
+  saveProfile(name, { appId, appSecret });
+  console.log(`已保存 profile ${name}（appId ${appId}）到 ${profilesPath()}（600）；新身份在 bridge 下次启动时生效：rex-lark launchd restart`);
+  return 0;
+}
+
 async function cmdStart(dryRun: boolean): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
   const cli = new RexCli(resolveRexBin(config.rexBin));
-  let transport;
-  if (dryRun) {
-    transport = createConsoleTransport();
-  } else {
-    const creds = readCredentials();
-    if (!creds) {
-      log("缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）；只看出站可用 --dry-run");
-      return 1;
-    }
-    transport = createLarkTransport({
-      ...creds,
-      domain: config.domain,
-      userName: process.env.LARK_BOT_USERNAME ?? "rex-lark",
-      inboxDir: inboxDir(),
-      inboxMaxBytes: config.inboxMaxBytes,
-      log,
-    });
+  // One connection per profile. `rex` is required and fatal when it cannot connect; the others are skipped with a log line.
+  const profiles = loadProfiles();
+  if (!dryRun && !profiles.has(DEFAULT_PROFILE)) {
+    log("缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）；只看出站可用 --dry-run");
+    return 1;
   }
   if (await anotherBridgeIsRunning()) {
     log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它");
     return 1;
   }
-  const bridge = new Bridge({ db, config, cli, transport, log });
+  const transports = new Map<string, Transport>();
+  const connected: { name: string; botName?: string }[] = [];
+  for (const profile of dryRun ? new Set([DEFAULT_PROFILE, ...storedProfiles()]) : profiles.keys()) {
+    if (dryRun) {
+      const t = createConsoleTransport(profile);
+      await t.start();
+      transports.set(profile, t);
+      connected.push({ name: profile });
+      continue;
+    }
+    const transport = createLarkTransport({
+      profile,
+      ...profiles.get(profile)!,
+      domain: config.domain,
+      userName: profile === DEFAULT_PROFILE ? (process.env.LARK_BOT_USERNAME ?? "rex-lark") : profile,
+      inboxDir: inboxDir(),
+      inboxMaxBytes: config.inboxMaxBytes,
+      log,
+    });
+    try {
+      await transport.start();
+    } catch (err) {
+      if (profile === DEFAULT_PROFILE) throw err;
+      log(`profile ${profile} 连接失败，该身份本次不服务：${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    transports.set(profile, transport);
+    const botName = await transport.botName?.().catch(() => undefined);
+    if (botName) log(`bot（${profile}）：${botName}`);
+    connected.push({ name: profile, botName });
+  }
+  const bridge = new Bridge({ db, config, cli, transports, log });
   bridge.bindInbound();
-  await transport.start();
   const startedAt = new Date().toISOString();
-  const botName = await transport.botName?.().catch(() => undefined);
-  if (botName) log(`bot：${botName}`);
+  const botName = connected.find((c) => c.name === DEFAULT_PROFILE)?.botName;
   let server: Awaited<ReturnType<typeof startLocalServer>>;
   try {
     server = await startLocalServer({
       sockPath: sockPath(),
-      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName }),
+      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: connected }),
       send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? []),
       monitor: (on) => bridge.setMonitor(on),
     });
   } catch (err) {
-    await transport.stop();
+    for (const t of transports.values()) await t.stop();
     db.close();
     if (err instanceof SocketInUseError) {
       log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
@@ -222,7 +284,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   } finally {
     await server.stop();
     await bridge.stop();
-    await transport.stop();
+    for (const t of transports.values()) await t.stop();
     db.close();
     log("bridge 已停止");
   }
@@ -259,15 +321,17 @@ async function anotherBridgeIsRunning(): Promise<boolean> {
 }
 
 /** Bot name as the running bridge reports it; undefined when no bridge is up. */
-async function botNameFromBridge(): Promise<string | undefined> {
-  return (await createBridgeClient(sockPath()).status())?.botName;
+async function botNameFromBridge(profile = DEFAULT_PROFILE): Promise<string | undefined> {
+  const s = await createBridgeClient(sockPath()).status();
+  return s?.profiles?.find((p) => p.name === profile)?.botName ?? (profile === DEFAULT_PROFILE ? s?.botName : undefined);
 }
 
 /** Ask whoever owns the Unix socket; a refused connection means no bridge is running. */
 async function bridgeStatus(): Promise<string> {
   const s = await createBridgeClient(sockPath()).status();
   if (!s) return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
-  return `bridge：运行中（pid ${s.pid}，启动于 ${new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${s.botName ? `，bot ${s.botName}` : ""}）`;
+  const bots = s.profiles?.length ? s.profiles.map((p) => p.botName ?? p.name).join("、") : s.botName;
+  return `bridge：运行中（pid ${s.pid}，启动于 ${new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${bots ? `，bot ${bots}` : ""}）`;
 }
 
 const LAUNCHD_LABEL = "rex-lark-bridge";
@@ -444,6 +508,7 @@ async function cmdStatus(): Promise<number> {
     localStatus(db, {
       rexBin: rexBin ?? `不可用：${rexBinError}`,
       credentials: readCredentials() ? "ok" : "missing",
+      profiles: [...new Set([DEFAULT_PROFILE, ...loadProfiles().keys(), ...storedProfiles()])].sort(),
     }),
   );
   if (bindings.length && rexBin) {
@@ -500,6 +565,9 @@ async function main(argv: string[]): Promise<number> {
       return rest[0] === "install" ? cmdSkillInstall(rest) : (console.log(USAGE), 1);
     case "bindings":
       return cmdBindings(rest);
+    case "profile":
+    case "profiles":
+      return cmdProfile(rest);
     case "send":
       return cmdSend(rest);
     case "reply":

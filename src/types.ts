@@ -43,8 +43,9 @@ export interface ProcessInfo {
   ancestors?: ProcInfo[] | null;
 }
 
-/** A Feishu chat bound to one Rex block: the tab that ran `rex-lark bind`. */
+/** A Feishu chat bound to one Rex block: the tab that ran `rex-lark bind`. `profile` is the bot identity the chat is bound under. */
 export interface Binding {
+  profile: string;
   chat_id: string;
   block_id: string;
   session_id: string;
@@ -53,9 +54,10 @@ export interface Binding {
   bound_at: number;
 }
 
-/** One-time code from `rex-lark bind`, redeemed by "@bot bind <code>". */
+/** One-time code from `rex-lark bind`, redeemed by `bind <code>` sent to the same profile's bot. */
 export interface PendingBind {
   code: string;
+  profile: string;
   block_id: string;
   session_id: string;
   path: string;

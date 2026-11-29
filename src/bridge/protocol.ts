@@ -14,6 +14,8 @@ export interface BridgeStatus {
   startedAt: string;
   bindings: number;
   botName?: string;
+  /** Each connected identity and the bot name Feishu shows for it. */
+  profiles?: { name: string; botName?: string }[];
 }
 
 export interface StatusResponse extends BridgeStatus {
