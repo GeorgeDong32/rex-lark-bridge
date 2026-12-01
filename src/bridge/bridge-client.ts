@@ -13,6 +13,10 @@ export interface BridgeClient {
   send(req: SendRequest): Promise<SendResponse>;
   /** `reached: false` when nothing answers or the call failed; the broadcast may take a while (one injection per terminal). */
   monitor(on: boolean): Promise<MonitorOutcome>;
+  /** `rex-lark listen`: a refusal comes back as a status; `body` is then null. Throws when nothing answers. */
+  inbound(profile: string, chats: string[], signal: AbortSignal): Promise<{ status: number; body: ReadableStream<Uint8Array> | null; message: string }>;
+  /** `rex-lark bindings rm` with the bridge up; the bridge releases the binding as the chat's `unbind` would. */
+  unbind(profile: string, chatId: string): Promise<SendResponse>;
 }
 
 export function createBridgeClient(sockPath: string, timeoutMs = 1500): BridgeClient {
@@ -50,6 +54,15 @@ export function createBridgeClient(sockPath: string, timeoutMs = 1500): BridgeCl
     async monitor(on) {
       const r = await post<MonitorBroadcast | { ok: true }>(ROUTES.monitor, { on }, 120_000);
       return r === null ? { reached: false } : { reached: true, broadcast: "delivered" in r ? r : null };
+    },
+    async inbound(profile, chats, signal) {
+      const q = new URLSearchParams({ profile });
+      for (const c of chats) q.append("chat", c);
+      const res = await fetch(`http://rex-lark${ROUTES.inbound}?${q}`, { unix: sockPath, signal });
+      return { status: res.status, body: res.ok ? res.body : null, message: res.ok ? "" : await res.text().catch(() => "") };
+    },
+    unbind(profile, chatId) {
+      return post<SendResponse>(ROUTES.unbind, { profile, chatId }, 10_000).then((r) => r ?? { ok: false, reason: "bridge 没有应答" });
     },
   };
 }

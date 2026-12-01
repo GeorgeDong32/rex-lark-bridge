@@ -16,6 +16,7 @@ import { localStatus } from "../src/bridge/status.ts";
 import { DEFAULT_PROFILE } from "../src/profiles.ts";
 import { Home } from "../src/bridge/channels.ts";
 import type { SendResponse } from "../src/bridge/protocol.ts";
+import type { InboundFrame } from "../src/bridge/stream.ts";
 
 const CWD = "/tmp/rlb-bridge-test/repo";
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
@@ -801,6 +802,113 @@ describe("Bridge shared chat (one group, two identities): a message that @-names
     await h.emitAs("alt", inbound("@董志荣 看看这个", { mentions: [{ openId: "ou_user", name: "董志荣" }], messageId: "om_4" }));
     expect(h.injected.slice(1)).toEqual([BLOCK, BLOCK2]); // naming a user addresses nobody in particular: both hear it
     expect(h.logs.filter((l) => l.includes("已忽略"))).toHaveLength(2); // only the two messages meant for alt
+    await bridge.stop();
+  });
+});
+
+/** Reads a listener's stream into frames until the predicate holds. */
+async function pump(stream: ReadableStream<Uint8Array>, frames: InboundFrame[], until: () => boolean, timeoutMs = 2000): Promise<void> {
+  const reader = stream.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  const deadline = Date.now() + timeoutMs;
+  while (!until() && Date.now() < deadline) {
+    const next = await Promise.race([reader.read(), Bun.sleep(deadline - Date.now()).then(() => null)]);
+    if (!next || next.done) break;
+    buf += dec.decode(next.value, { stream: true });
+    for (const line of buf.split("\n")) {
+      if (!line) continue;
+      try {
+        frames.push(JSON.parse(line) as InboundFrame);
+      } catch {
+        // a partial line: the rest arrives with the next chunk
+      }
+    }
+    buf = buf.includes("\n") ? buf.slice(buf.lastIndexOf("\n") + 1) : buf;
+  }
+  reader.releaseLock();
+}
+
+describe("Bridge stream bindings: a process outside any tab serves a chat", () => {
+  test("inbound waits for a listener, reaches it as frames (line breaks kept), reacts only when delivered live, and never types into a tab", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, [DEFAULT_PROFILE]);
+    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    await h.emit(inbound("第一行\n第二行", { messageId: "om_s1" }));
+    expect(h.injected).toEqual([]);
+    expect(h.posted.reactions).toEqual([]); // nobody listens yet: nothing to acknowledge
+    expect(bridge.streamStatuses()).toEqual([expect.objectContaining({ chatId: CHAT, label: "daemon", listening: false, buffered: 1 })]);
+    const res = bridge.attachListener(DEFAULT_PROFILE, [CHAT]);
+    expect(res.status).toBe(200);
+    const frames: InboundFrame[] = [];
+    await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.length >= 2);
+    expect(frames[0]).toMatchObject({ type: "hello", chatId: CHAT, buffered: 1 });
+    expect(frames[1]).toMatchObject({ type: "message", messageId: "om_s1", text: "第一行\n第二行", resources: [] });
+    await h.emit(inbound("live", { messageId: "om_s2" }));
+    await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.length >= 3);
+    expect(frames[2]).toMatchObject({ type: "message", messageId: "om_s2", text: "live" });
+    expect(h.posted.reactions).toEqual([`${CHAT} om_s2 OK`]); // only the live delivery
+    expect(h.injected).toEqual([]);
+    expect(h.labelLookups).toEqual([]); // a stream has one channel: no name lookups
+    expect(bridge.attachListener(DEFAULT_PROFILE, [CHAT]).status).toBe(409);
+    expect(bridge.attachListener(DEFAULT_PROFILE, ["oc_none"]).status).toBe(404);
+    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: "oc_tab", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    expect(bridge.attachListener(DEFAULT_PROFILE, [CHAT, "oc_tab"])).toMatchObject({ status: 400, message: expect.stringContaining("oc_tab") });
+    await bridge.stop();
+  });
+
+  test("reply --chat sends as the binding's profile, nested under the latest frame, with a stream footer; unbind ends the listener", async () => {
+    const { h, bridge, db } = await setup({}, {}, false, false, ["alt"]);
+    Bindings.add(db, { profile: "alt", chat_id: CHAT, mode: "stream", label: "daemon" });
+    const res = bridge.attachListener("alt", [CHAT]);
+    const frames: InboundFrame[] = [];
+    await h.emitAs("alt", inbound("问", { messageId: "om_q" }));
+    await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.length >= 2);
+    expect(await bridge.sendFromAgent({ profile: "alt", chatId: CHAT }, "答", "reply")).toMatchObject({ ok: true, chatId: CHAT, channel: "daemon" });
+    const card = h.byProfile.alt!.cards.at(-1)!;
+    expect(card.chatId).toBe(CHAT);
+    expect(card.replyTo).toBe("om_q");
+    expect(card.spec.footer).toContain("daemon");
+    expect(card.spec.footer).toContain("stream-");
+    expect(h.byProfile[DEFAULT_PROFILE]).toBeUndefined(); // no such identity here; the card went out as alt only
+    expect(h.byProfile.alt!.unreacts).toEqual([`${CHAT} om_q OK`]);
+    expect(await bridge.sendFromAgent({ profile: "alt", chatId: "oc_none" }, "x", "reply")).toMatchObject({ ok: false });
+    expect(await bridge.sendFromAgent({ profile: DEFAULT_PROFILE, chatId: CHAT }, "x", "reply")).toMatchObject({ ok: false, reason: expect.stringContaining("没有 chat") });
+    expect(await bridge.releaseChat("alt", CHAT)).toEqual({ ok: true, chatId: CHAT });
+    await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.at(-1)?.type === "end");
+    expect(frames.at(-1)).toMatchObject({ type: "end", chatId: CHAT, reason: "unbind" });
+    expect(Bindings.byChat(db, "alt", CHAT)).toBeNull();
+    await bridge.stop();
+  });
+
+  test("a code of the other mode is refused where a binding exists; home means nothing to a stream; a stream code redeems with the listen instructions", async () => {
+    const { h, bridge, db } = await setup({}, {}, true, false, [DEFAULT_PROFILE]);
+    PendingBinds.add(db, { code: "STRM01", profile: DEFAULT_PROFILE, mode: "stream", block_id: null, session_id: null, path: "", label: "daemon", expires_at: Date.now() + 60_000 });
+    await h.emit(inbound("bind STRM01", { messageId: "om_c1" }));
+    expect(h.posted.texts.at(-1)).toContain("本群已绑定为终端绑定");
+    expect(PendingBinds.get(db, "STRM01")).not.toBeNull(); // the code survives the refusal
+    const req = await requestBind(db, createRexTerminal(fakeCli(), { ...DEFAULT_CONFIG, log: () => {} }), BLOCK, SESSION);
+    Bindings.remove(db, DEFAULT_PROFILE, CHAT);
+    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    await h.emit(inbound(`bind ${req.code}`, { messageId: "om_c2" }));
+    expect(h.posted.texts.at(-1)).toContain("本群已绑定为 stream 绑定");
+    await h.emit(inbound("home", { messageId: "om_c3" }));
+    expect(h.posted.texts.at(-1)).toContain("stream 绑定只有一个渠道");
+    await h.emit(inbound("status", { messageId: "om_c4" }));
+    expect(h.posted.texts.at(-1)).toContain(`→ daemon：stream · 无监听者`);
+    await h.emit(inbound("bind STRM01", { messageId: "om_c5" }));
+    expect(h.posted.texts.at(-1)).toContain(`listen --chat ${CHAT}`);
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)).toMatchObject({ mode: "stream", label: "daemon" });
+    expect(h.injected).toEqual([]);
+    await bridge.stop();
+  });
+
+  test("status lists a stream binding with its listener state", async () => {
+    const { bridge, db } = await setup({}, {}, false, false, [DEFAULT_PROFILE]);
+    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    const idle = localStatus(db, { credentials: "missing", streams: bridge.streamStatuses() });
+    expect(idle).toContain(`${CHAT} → daemon：stream · 无监听者`);
+    bridge.attachListener(DEFAULT_PROFILE, [CHAT]);
+    expect(localStatus(db, { credentials: "missing", streams: bridge.streamStatuses() })).toContain(`${CHAT} → daemon：stream · 监听中`);
     await bridge.stop();
   });
 });

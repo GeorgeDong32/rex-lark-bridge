@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bindings, BlockState, Monitor, PendingBinds, Settings, openDb } from "../src/db.ts";
+import { Home } from "../src/bridge/channels.ts";
 
 /** The schema every database written before profiles had, verbatim from a production backup. */
 const V1_SCHEMA = `
@@ -68,7 +69,7 @@ function v1Db(path: string, { monitoredColumn = false } = {}) {
 const userVersion = (path: string) => (new Database(path).query("PRAGMA user_version").get() as { user_version: number }).user_version;
 const tables = (path: string) => (new Database(path).query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
 
-describe("schema migration (v1 → v2: profiles)", () => {
+describe("schema migration (v1 → v3: profiles, then the delivery mode)", () => {
   test("a v1 database migrates in place: every binding and pending bind becomes profile rex, nothing else changes", () => {
     const path = tmpDb();
     v1Db(path);
@@ -86,10 +87,11 @@ describe("schema migration (v1 → v2: profiles)", () => {
     expect(Monitor.get(db)).toBe(false);
     expect(Settings.get(db, "something.else")).toBe("kept");
     expect(BlockState.get(db, "block:aaa")?.last_state).toBe("blocked");
-    expect(userVersion(path)).toBe(2);
+    expect(userVersion(path)).toBe(3);
     expect(tables(path)).toEqual(["bindings", "block_state", "pending_binds", "settings"]);
     const pk = (db.query("SELECT sql FROM sqlite_master WHERE name = 'bindings'").get() as { sql: string }).sql;
     expect(pk).toContain("PRIMARY KEY (profile, chat_id)");
+    expect(bindings.every((b) => b.mode === "inject")).toBe(true);
     expect((db.query("SELECT 1 FROM sqlite_master WHERE name = 'idx_bindings_block'").get() as { n: number } | null)).not.toBeNull();
     db.close();
   });
@@ -129,11 +131,11 @@ describe("schema migration (v1 → v2: profiles)", () => {
     openDb(path).close();
     const db = openDb(path);
     expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_a", "oc_b", "oc_c"]);
-    expect(userVersion(path)).toBe(2);
+    expect(userVersion(path)).toBe(3);
     db.close();
     const fresh = tmpDb();
     const f = openDb(fresh);
-    expect(userVersion(fresh)).toBe(2);
+    expect(userVersion(fresh)).toBe(3);
     expect(tables(fresh)).toEqual(["bindings", "block_state", "pending_binds", "settings"]);
     expect(Bindings.list(f)).toEqual([]);
     f.close();
@@ -142,8 +144,61 @@ describe("schema migration (v1 → v2: profiles)", () => {
   test("a database from a newer rex-lark is refused, not downgraded", () => {
     const path = tmpDb();
     v1Db(path);
-    new Database(path).exec("PRAGMA user_version = 3");
-    expect(() => openDb(path)).toThrow(/schema v3/);
+    new Database(path).exec("PRAGMA user_version = 4");
+    expect(() => openDb(path)).toThrow(/schema v4/);
+    expect(userVersion(path)).toBe(4);
+  });
+});
+
+/** A database as the profiles release left it (v2): profile column, no mode. */
+function v2Db(path: string) {
+  const db = new Database(path, { create: true });
+  db.exec(`CREATE TABLE bindings (profile TEXT NOT NULL DEFAULT 'rex', chat_id TEXT NOT NULL, block_id TEXT NOT NULL, session_id TEXT NOT NULL, path TEXT NOT NULL, label TEXT, bound_at INTEGER NOT NULL, PRIMARY KEY (profile, chat_id));
+    CREATE INDEX idx_bindings_block ON bindings(block_id);
+    CREATE TABLE pending_binds (code TEXT PRIMARY KEY, profile TEXT NOT NULL DEFAULT 'rex', block_id TEXT NOT NULL, session_id TEXT NOT NULL, path TEXT NOT NULL, label TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE block_state (block_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, last_state TEXT, last_status_at TEXT, last_notified_at TEXT, updated_at INTEGER NOT NULL);
+    PRAGMA user_version = 2;`);
+  const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
+  db.query("INSERT INTO bindings VALUES (?, ?, ?, ?, ?, ?, ?)").run("rex", "oc_a", "block:aaa", s, "/repo/alpha", "alpha", 1000);
+  db.query("INSERT INTO bindings VALUES (?, ?, ?, ?, ?, ?, ?)").run("alt", "oc_a", "block:aaa", s, "/repo/alpha", "alpha", 1001);
+  db.query("INSERT INTO bindings VALUES (?, ?, ?, ?, ?, ?, ?)").run("rex", "oc_b", "block:bbb", s, "/repo/beta", null, 2000);
+  db.query("INSERT INTO pending_binds VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run("K7Q2XF", "rex", "block:ddd", s, "/repo/delta", "delta", 1, 10 ** 12);
+  db.query("INSERT INTO settings VALUES (?, ?)").run("home:alt:block:aaa", "oc_a");
+  db.close();
+}
+
+describe("schema migration (v2 → v3: the delivery mode)", () => {
+  test("every v2 row becomes an inject binding; home settings and the index survive; the version is 3", () => {
+    const path = tmpDb();
+    v2Db(path);
+    const db = openDb(path);
+    const all = Bindings.list(db);
+    expect(all.map((b) => [b.profile, b.chat_id, b.mode, b.block_id])).toEqual([
+      ["alt", "oc_a", "inject", "block:aaa"],
+      ["rex", "oc_a", "inject", "block:aaa"],
+      ["rex", "oc_b", "inject", "block:bbb"],
+    ]);
+    expect(Bindings.byBlock(db, "block:aaa")?.profile).toBe("alt"); // the newest binding of that tab
+    expect(Bindings.listByBlock(db, "block:aaa").map((b) => b.profile)).toEqual(["rex", "alt"]); // oldest first
+    expect(Home.get(db, "alt", "block:aaa")).toBe("oc_a");
+    expect(PendingBinds.list(db).map((p) => [p.mode, p.code, p.block_id])).toEqual([["inject", "K7Q2XF", "block:ddd"]]);
     expect(userVersion(path)).toBe(3);
+    expect((db.query("SELECT sql FROM sqlite_master WHERE name = 'idx_bindings_block'").get() as { sql: string }).sql).toContain("WHERE block_id IS NOT NULL");
+    db.close();
+  });
+
+  test("a stream binding has no tab, is invisible to tab lookups, and the CHECK refuses other modes", () => {
+    const path = tmpDb();
+    v2Db(path);
+    const db = openDb(path);
+    Bindings.add(db, { profile: "rex", chat_id: "oc_s", mode: "stream", label: "daemon" });
+    const stream = Bindings.byChat(db, "rex", "oc_s");
+    expect(stream).toMatchObject({ mode: "stream", block_id: null, session_id: null, path: "", label: "daemon" });
+    expect(Bindings.byBlock(db, "oc_s")).toBeNull();
+    expect(Bindings.listByBlock(db, "block:bbb").map((b) => b.chat_id)).toEqual(["oc_b"]);
+    expect(() => db.exec("INSERT INTO bindings (profile, chat_id, mode, bound_at) VALUES ('rex', 'oc_x', 'carrier', 1)")).toThrow(/CHECK/);
+    expect(Bindings.remove(db, "rex", "oc_s")).toBe(true);
+    db.close();
   });
 });
