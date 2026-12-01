@@ -15,7 +15,7 @@ export interface BridgeClient {
   monitor(on: boolean): Promise<MonitorOutcome>;
   /** `rex-lark listen`: a refusal comes back as a status; `body` is then null. Throws when nothing answers. */
   inbound(profile: string, chats: string[], signal: AbortSignal): Promise<{ status: number; body: ReadableStream<Uint8Array> | null; message: string }>;
-  /** `rex-lark bindings rm` with the bridge up; the bridge releases the binding as the chat's `unbind` would. */
+  /** `rex-lark bindings rm` with the bridge up: the chat's `unbind` without the chat reply. */
   unbind(profile: string, chatId: string): Promise<SendResponse>;
 }
 

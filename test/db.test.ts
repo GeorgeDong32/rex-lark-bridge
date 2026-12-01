@@ -48,7 +48,6 @@ const tmpDb = () => {
   return join(dir, "state.db");
 };
 
-/** A production-shaped v1 database: three bindings, a pending bind, state rows, settings, plus the two legacy tables the first cleanup dropped. */
 function v1Db(path: string, { monitoredColumn = false } = {}) {
   const db = new Database(path, { create: true });
   db.exec(V1_SCHEMA);
@@ -120,7 +119,7 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
     expect(Bindings.remove(db, "alt", "oc_a")).toBe(true);
     expect(Bindings.remove(db, "alt", "oc_a")).toBe(false);
     expect(Bindings.byChat(db, "rex", "oc_a")).not.toBeNull();
-    expect(Bindings.removeChat(db, "oc_a")).toBe(1);
+    expect(Bindings.remove(db, "rex", "oc_a")).toBe(true);
     expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_b", "oc_c"]);
     db.close();
   });
@@ -150,7 +149,6 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
   });
 });
 
-/** A database as the profiles release left it (v2): profile column, no mode. */
 function v2Db(path: string) {
   const db = new Database(path, { create: true });
   db.exec(`CREATE TABLE bindings (profile TEXT NOT NULL DEFAULT 'rex', chat_id TEXT NOT NULL, block_id TEXT NOT NULL, session_id TEXT NOT NULL, path TEXT NOT NULL, label TEXT, bound_at INTEGER NOT NULL, PRIMARY KEY (profile, chat_id));
@@ -179,8 +177,8 @@ describe("schema migration (v2 → v3: the delivery mode)", () => {
       ["rex", "oc_a", "inject", "block:aaa"],
       ["rex", "oc_b", "inject", "block:bbb"],
     ]);
-    expect(Bindings.byBlock(db, "block:aaa")?.profile).toBe("alt"); // the newest binding of that tab
-    expect(Bindings.listByBlock(db, "block:aaa").map((b) => b.profile)).toEqual(["rex", "alt"]); // oldest first
+    expect(Bindings.byBlock(db, "block:aaa")?.profile).toBe("alt");
+    expect(Bindings.listByBlock(db, "block:aaa").map((b) => b.profile)).toEqual(["rex", "alt"]);
     expect(Home.get(db, "alt", "block:aaa")).toBe("oc_a");
     expect(PendingBinds.list(db).map((p) => [p.mode, p.code, p.block_id])).toEqual([["inject", "K7Q2XF", "block:ddd"]]);
     expect(userVersion(path)).toBe(3);

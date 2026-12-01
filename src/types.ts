@@ -68,7 +68,6 @@ export interface StreamBinding extends BindingBase {
   path: "";
 }
 
-/** Where a chat's inbound goes: a Rex tab, or a stream a process reads. */
 export type Binding = InjectBinding | StreamBinding;
 
 /** One-time code from `rex-lark bind`, redeemed by `bind <code>` sent to the same profile's bot. */

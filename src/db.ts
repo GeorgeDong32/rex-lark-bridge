@@ -48,7 +48,6 @@ const CURRENT_SCHEMA = `
   );
 `;
 
-/** v1 → v2: rebuild the two keyed tables with a profile column, every existing row becoming `rex`. */
 const MIGRATE_TO_V2 = `
   DROP TABLE IF EXISTS workspace_routes;
   DROP TABLE IF EXISTS kv;
@@ -83,7 +82,6 @@ const MIGRATE_TO_V2 = `
   ALTER TABLE pending_binds_v2 RENAME TO pending_binds;
 `;
 
-/** v2 → v3: the delivery mode; the tab columns become nullable for stream bindings. Existing rows are tabs. */
 const MIGRATE_TO_V3 = `
   CREATE TABLE bindings_v3 (
     profile    TEXT NOT NULL DEFAULT 'rex',
@@ -191,7 +189,6 @@ export const Bindings = {
     const row = db.query("SELECT * FROM bindings WHERE profile = ? AND chat_id = ?").get(profile, chatId) as Row | null;
     return row ? toBinding(row) : null;
   },
-  /** The tab's binding; a chat bound to a stream has no block and never matches. */
   byBlock(db: Database, blockId: string): InjectBinding | null {
     const row = db.query("SELECT * FROM bindings WHERE mode = 'inject' AND block_id = ? ORDER BY bound_at DESC LIMIT 1").get(blockId) as Row | null;
     return row ? (toBinding(row) as InjectBinding) : null;
@@ -212,11 +209,7 @@ export const Bindings = {
   remove(db: Database, profile: string, chatId: string): boolean {
     return db.query("DELETE FROM bindings WHERE profile = ? AND chat_id = ?").run(profile, chatId).changes > 0;
   },
-  /** Every profile's binding for this chat; returns how many went. */
-  removeChat(db: Database, chatId: string): number {
-    return db.query("DELETE FROM bindings WHERE chat_id = ?").run(chatId).changes;
-  },
-};
+  };
 
 export const Settings = {
   get(db: Database, key: string): string | null {

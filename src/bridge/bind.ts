@@ -28,7 +28,6 @@ export async function requestBind(
   return { code, profile, path, label, expiresAt };
 }
 
-/** What a stream binding's label may be: one printable line, short enough for a status line. */
 export const STREAM_LABEL_MAX = 64;
 export function cleanStreamLabel(raw: string): string {
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, STREAM_LABEL_MAX);
@@ -36,10 +35,6 @@ export function cleanStreamLabel(raw: string): string {
   return cleaned;
 }
 
-/**
- * `rex-lark bind --mode stream`: the chat that redeems the code is served by whichever process runs
- * `rex-lark listen --chat`, so no tab is involved and the code can be minted anywhere.
- */
 export function requestStreamBind(db: Database, profile: string, label: string, ttlMs = BIND_TTL_MS): { code: string; profile: string; label: string; expiresAt: number } {
   const clean = cleanStreamLabel(label);
   PendingBinds.purgeExpired(db);
