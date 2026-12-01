@@ -3,7 +3,7 @@
  * message to the running bridge, which owns the single Feishu connection.
  */
 import { rmSync } from "node:fs";
-import { MAX_AGENT_FILES, ROUTES, type BridgeStatus, type MonitorBroadcast, type SendRequest, type SendResponse, type StatusResponse } from "./protocol.ts";
+import { ROUTES, parseSendRequest, type BridgeStatus, type MonitorBroadcast, type SendRequest, type SendResponse, type StatusResponse } from "./protocol.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
 /** How long whoever owns the socket gets to answer before we refuse to touch the socket file. */
@@ -100,25 +100,9 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       if (req.method !== "POST") return refusal(405, "method not allowed\n");
       const body = await readJsonBody(req);
       if (!body.ok) return bodyError(body);
-      const b = (body.body ?? {}) as { blockId?: unknown; chatId?: unknown; profile?: unknown; text?: unknown; kind?: unknown; files?: unknown; to?: unknown };
-      const files = Array.isArray(b.files) ? b.files : [];
-      if (typeof b.text !== "string") return refusal(400, "text required\n");
-      const byChat = typeof b.chatId === "string" && b.chatId.length > 0 && b.chatId.length <= 128;
-      const byBlock = typeof b.blockId === "string" && b.blockId.length > 0;
-      if (byChat === byBlock) return refusal(400, "exactly one of blockId or chatId required\n");
-      if (byChat && b.profile !== undefined && (typeof b.profile !== "string" || b.profile.length > 64)) return refusal(400, "profile: at most 64 characters\n");
-      if (byChat && b.to !== undefined) return refusal(400, "to is for a tab with several channels; a stream binding has one\n");
-      if (!b.text && files.length === 0) return refusal(400, "text or files required\n");
-      if (files.length > MAX_AGENT_FILES || files.some((f) => typeof f !== "string")) return refusal(400, `files: at most ${MAX_AGENT_FILES} paths\n`);
-      if (b.to !== undefined && (typeof b.to !== "string" || b.to.length > 128)) return refusal(400, "to: a channel label or chat id, at most 128 characters\n");
-      const kind = b.kind === "notify" ? "notify" : "reply";
-      const result = await opts.send({
-        ...(byChat ? { chatId: b.chatId as string, profile: b.profile as string | undefined } : { blockId: b.blockId as string }),
-        text: b.text,
-        kind,
-        files: files as string[],
-        to: b.to as string | undefined,
-      });
+      const parsed = parseSendRequest(body.body);
+      if (!parsed.ok) return refusal(400, parsed.reason);
+      const result = await opts.send(parsed.req);
       return Response.json(result, { status: result.ok ? 200 : 409 });
     },
   });

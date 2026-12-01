@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SocketInUseError, isStaleSocketCode, startLocalServer } from "../src/bridge/local-server.ts";
 import { createBridgeClient } from "../src/bridge/bridge-client.ts";
-import { ROUTES } from "../src/bridge/protocol.ts";
+import { ROUTES, parseSendRequest, type SendRequest, type SendResponse } from "../src/bridge/protocol.ts";
 
 const opts = (sockPath: string) => ({
   sockPath,
@@ -130,7 +130,7 @@ describe("stream routes", () => {
     const server = await startLocalServer({
       sockPath,
       status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 0 }),
-      send: async (b) => (b.chatId ? { ok: true as const, chatId: b.chatId } : { ok: true as const, chatId: "oc" }),
+      send: async (b): Promise<SendResponse> => (b.chatId !== undefined ? { ok: true, chatId: b.chatId } : { ok: true, chatId: "oc" }),
       inbound: (profile, chats) => {
         if (chats.includes("oc_missing")) return { status: 404, message: `profile ${profile} 下没有 chat oc_missing 的绑定` };
         if (chats.includes("oc_busy")) return { status: 409, message: "chat oc_busy 已有监听者" };
@@ -166,5 +166,27 @@ describe("stream routes", () => {
     expect(unbound).toEqual(["alt:oc_a"]);
     ac.abort();
     await server.stop();
+  });
+});
+
+describe("parseSendRequest", () => {
+  test("accepts a tab (with or without a channel) or a chat (with its profile), and refuses every other shape with the reason", () => {
+    expect(parseSendRequest({ blockId: "b", text: "hi", kind: "reply" })).toEqual({ ok: true, req: { blockId: "b", to: undefined, text: "hi", kind: "reply", files: [] } });
+    expect(parseSendRequest({ blockId: "b", text: "hi", kind: "notify", to: "home", files: ["a.png"] })).toMatchObject({ ok: true, req: { blockId: "b", to: "home", kind: "notify", files: ["a.png"] } });
+    expect(parseSendRequest({ chatId: "oc", profile: "alt", text: "hi", kind: "reply" })).toMatchObject({ ok: true, req: { chatId: "oc", profile: "alt" } });
+    expect(parseSendRequest({ blockId: "b", chatId: "oc", text: "hi" })).toMatchObject({ ok: false, reason: "exactly one of blockId or chatId required" });
+    expect(parseSendRequest({ text: "hi" })).toMatchObject({ ok: false });
+    expect(parseSendRequest({ chatId: "oc", text: "hi", to: "home" })).toMatchObject({ ok: false, reason: expect.stringContaining("stream binding has one") });
+    expect(parseSendRequest({ blockId: "b", text: "" })).toMatchObject({ ok: false, reason: "text or files required" });
+    expect(parseSendRequest({ blockId: "b", text: "hi", files: ["1", "2", "3", "4", "5"] })).toMatchObject({ ok: false, reason: "files: at most 4 paths" });
+    expect(parseSendRequest(null)).toMatchObject({ ok: false });
+  });
+
+  test("the type itself refuses both addresses at once", () => {
+    // @ts-expect-error chatId may not accompany blockId
+    const both: SendRequest = { blockId: "b", chatId: "oc", text: "hi", kind: "reply" };
+    // @ts-expect-error to may not accompany chatId
+    const withTo: SendRequest = { chatId: "oc", to: "home", text: "hi", kind: "reply" };
+    expect([both, withTo].length).toBe(2);
   });
 });
