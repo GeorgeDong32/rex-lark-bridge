@@ -572,17 +572,17 @@ export class Bridge {
       .map((b) => ({ profile: b.profile, chatId: b.chat_id, label: b.label, ...this.streams.stats(b.profile, b.chat_id) }));
   }
 
-  /**
-   * `monitor on`: tell every bound terminal the user left. The injected line makes each idle agent run
-   * a short turn, so that turn's Done card is suppressed; a terminal that is already working gets the
-   * line queued and keeps its own Done. Coming back is silent: the user simply talks to the agents.
-   */
   /** The machine-wide switch, flipped from the chat or the socket; `on` also tells every bound terminal when configured. */
   async setMonitor(on: boolean): Promise<{ delivered: string[]; skipped: string[] } | null> {
     Monitor.set(this.deps.db, on);
     return on && this.deps.config.monitorBroadcast ? this.broadcastMonitor() : null;
   }
 
+  /**
+   * `monitor on`: tell every bound terminal the user left. The injected line makes each idle agent run
+   * a short turn, so that turn's Done card is suppressed; a terminal that is already working gets the
+   * line queued and keeps its own Done. Coming back is silent: the user simply talks to the agents.
+   */
   async broadcastMonitor(): Promise<{ delivered: string[]; skipped: string[] }> {
     const { cli, config, db } = this.deps;
     const text = config.monitorAwayText;
