@@ -480,12 +480,16 @@ async function cmdListen(args: string[]): Promise<number> {
             continue;
           }
           if (frame.type === "end") {
-            console.error(`listen：${frame.chatId} 的绑定已解除（${frame.reason}）`);
+            if (frame.reason !== "unbind") {
+              console.error(`listen：${frame.chatId} 的流结束（${frame.reason}），重连`);
+              break; // out of the line loop: the connection is closing, the outer loop reconnects
+            }
+            console.error(`listen：${frame.chatId} 的绑定已解除`);
             ended = true;
             ac.abort();
             break;
           }
-          if (frame.type === "message") console.log(JSON.stringify(frame));
+          console.log(JSON.stringify(frame)); // hello and message: hello first, so a consumer knows the stream is live
         }
         if (ended) break;
       }
