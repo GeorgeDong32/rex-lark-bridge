@@ -2,8 +2,9 @@
 import { existsSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
+import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath, type Config } from "./config.ts";
 import { openDb, Bindings, BlockState, Monitor } from "./db.ts";
+import type { Database } from "bun:sqlite";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge } from "./bridge/bridge.ts";
 import { BIND_TTL_MS, cleanStreamLabel, requestBind, requestStreamBind } from "./bridge/bind.ts";
@@ -298,6 +299,74 @@ async function cmdProfile(args: string[]): Promise<number> {
   return 0;
 }
 
+export interface ServeBridgeDeps {
+  db: Database;
+  config: Config;
+  cli: RexCli;
+  transports: Map<string, Transport>;
+  log: (msg: string) => void;
+  /** What `rex-lark status` reports: every connected identity, and the default one's bot name. */
+  identity: { name: string; botName?: string }[];
+  sockPath: string;
+}
+
+/**
+ * The one adapter between the Unix socket and the bridge: every route the CLI can reach goes through
+ * here. With `watch` it also runs the Rex event loop until `stop()`.
+ */
+export async function serveBridge(deps: ServeBridgeDeps, opts: { watch: boolean; dryRun?: boolean }): Promise<{ bridge: Bridge; done: Promise<void>; stop(): Promise<void> }> {
+  const { db, config, cli, transports, log } = deps;
+  const bridge = new Bridge({ db, config, cli, transports, log });
+  await bridge.bindInbound();
+  const startedAt = new Date().toISOString();
+  const botName = deps.identity.find((c) => c.name === DEFAULT_PROFILE)?.botName;
+  let server: Awaited<ReturnType<typeof startLocalServer>>;
+  try {
+    server = await startLocalServer({
+      sockPath: deps.sockPath,
+      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: deps.identity, streams: bridge.streamStatuses() }),
+      send: (b) => bridge.sendFromAgent(b.chatId ? { profile: b.profile ?? DEFAULT_PROFILE, chatId: b.chatId } : b.blockId!, b.text, b.kind, b.files ?? [], b.to),
+      monitor: (on) => bridge.setMonitor(on),
+      inbound: (profile, chats) => bridge.attachListener(profile, chats),
+      unbind: (profile, chatId) => bridge.releaseChat(profile, chatId),
+    });
+  } catch (err) {
+    for (const t of transports.values()) await t.stop();
+    db.close();
+    throw err;
+  }
+  log(`${opts.dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${deps.sockPath}`);
+  const controller = new AbortController();
+  const done = opts.watch
+    ? (async () => {
+        for await (const ev of watchRexEvents(cli, { log, signal: controller.signal })) {
+          try {
+            await bridge.handle(ev);
+          } catch (err) {
+            log(`处理事件失败: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      })()
+    : Promise.resolve();
+  let stopped: Promise<void> | null = null;
+  return {
+    bridge,
+    done,
+    stop() {
+      stopped ??= (async () => {
+        controller.abort();
+        await done.catch(() => undefined);
+        await server.stop();
+        await bridge.stop();
+        for (const t of transports.values()) await t.stop();
+        db.close();
+        log("bridge 已停止");
+      })();
+      return stopped;
+    },
+  };
+}
+
 async function cmdStart(dryRun: boolean): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
@@ -341,50 +410,21 @@ async function cmdStart(dryRun: boolean): Promise<number> {
     if (botName) log(`bot（${profile}）：${botName}`);
     connected.push({ name: profile, botName });
   }
-  const bridge = new Bridge({ db, config, cli, transports, log });
-  await bridge.bindInbound();
-  const startedAt = new Date().toISOString();
-  const botName = connected.find((c) => c.name === DEFAULT_PROFILE)?.botName;
-  let server: Awaited<ReturnType<typeof startLocalServer>>;
-  try {
-    server = await startLocalServer({
-      sockPath: sockPath(),
-      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: connected, streams: bridge.streamStatuses() }),
-      send: (b) => bridge.sendFromAgent(b.chatId ? { profile: b.profile ?? DEFAULT_PROFILE, chatId: b.chatId } : b.blockId!, b.text, b.kind, b.files ?? [], b.to),
-      monitor: (on) => bridge.setMonitor(on),
-      inbound: (profile, chats) => bridge.attachListener(profile, chats),
-      unbind: (profile, chatId) => bridge.releaseChat(profile, chatId),
-    });
-  } catch (err) {
-    for (const t of transports.values()) await t.stop();
-    db.close();
-    if (err instanceof SocketInUseError) {
-      log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
-      return 1;
-    }
-    throw err;
-  }
-  log(`${dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${sockPath()}`);
-
-  const controller = new AbortController();
-  const stop = () => void controller.abort();
+  const served = await serveBridge({ db, config, cli, transports, log, identity: connected, sockPath: sockPath() }, { watch: true, dryRun }).catch(
+    (err: unknown) => {
+      if (err instanceof SocketInUseError) {
+        log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
+        return null;
+      }
+      throw err;
+    },
+  );
+  if (!served) return 1;
+  const stop = () => void served.stop();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  try {
-    for await (const ev of watchRexEvents(cli, { log, signal: controller.signal })) {
-      try {
-        await bridge.handle(ev);
-      } catch (err) {
-        log(`处理事件失败: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-  } finally {
-    await server.stop();
-    await bridge.stop();
-    for (const t of transports.values()) await t.stop();
-    db.close();
-    log("bridge 已停止");
-  }
+  await served.done;
+  await served.stop();
   return 0;
 }
 
@@ -750,7 +790,7 @@ async function cmdSend(args: string[]): Promise<number> {
   }
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   if (typeof Bun === "undefined") {
     console.error("rex-lark 需要 Bun 运行时（https://bun.sh）；用 bun 运行或 bun add -g 安装。");
     return 1;
@@ -792,4 +832,4 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-process.exitCode = await main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

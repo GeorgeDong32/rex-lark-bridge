@@ -6,10 +6,10 @@ import { requestBind } from "../src/bridge/bind.ts";
 import { createRexTerminal } from "../src/bridge/rex-terminal.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness } from "./harness.ts";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/transport.ts";
-import type { RexCli } from "../src/bridge/rex-cli.ts";
+import { join } from "node:path";
+import type { InboundMessage } from "../src/bridge/transport.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
 import { localStatus } from "../src/bridge/status.ts";
@@ -19,74 +19,6 @@ import { Home } from "../src/bridge/channels.ts";
 import type { SendResponse } from "../src/bridge/protocol.ts";
 import type { InboundFrame } from "../src/bridge/stream.ts";
 
-const CWD = "/tmp/rlb-bridge-test/repo";
-const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
-const BLOCK = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2";
-const CHAT = "oc_test";
-const BLOCK2 = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2e";
-
-function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
-  return {
-    bin: "rex",
-    blockProcess: async () => ({ foreground: { pid: 4242, name: "node", argv0: "pi", cwd: CWD }, child: null, ancestors: [] }),
-    inspectBlock: async () => ({ session_id: SESSION, block: { block_id: BLOCK, label: "shell", flavor: "com.superlogical.terminal", window_id: "w" } }),
-    listSessions: async () => ({ sessions: [{ session_id: SESSION, label: "pi-cc-core" }] }),
-    listBlocks: async () => ({ blocks: [] }),
-    capture: async () => "screen line\n╭────╮\n> approve?",
-    programStatus: async () => ({
-      records: [{ state: "blocked", kind: "permission", updated_at: "2026-11-25T10:00:00.000000+08:00", owner: { pid: 4242, name: "node" } }],
-    }),
-    send: async () => undefined,
-    sendKey: async () => undefined,
-    ...overrides,
-  } as unknown as RexCli;
-}
-
-interface Harness {
-  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[]; unreacts: string[]; files: { chatId: string; path: string }[] };
-  sent: string[];
-  keys: string[];
-  fetched: { messageId: string; keys: string[] }[];
-  injected: string[];
-  logs: string[];
-  chatLabels: Record<string, string>;
-  labelLookups: string[];
-  botIds: Record<string, string>;
-  byProfile: Record<string, Harness["posted"]>;
-  emit: (msg: InboundMessage) => Promise<void>;
-  emitAs: (profile: string, msg: InboundMessage) => Promise<void>;
-}
-
-function recordingTransport(h: Harness, profile: string): Transport {
-  const posted = (h.byProfile[profile] ??= { cards: [], texts: [], reactions: [], unreacts: [], files: [] });
-  let mention: InboundHandler = async () => undefined;
-  const prev = h.emitAs;
-  h.emitAs = (p, msg) => (p === profile ? mention(msg) : prev(p, msg));
-  return {
-    start: async () => undefined,
-    stop: async () => undefined,
-    chatLabel: async (chatId) => {
-      h.labelLookups.push(chatId);
-      return h.chatLabels[chatId] ?? chatId;
-    },
-    botOpenId: async () => h.botIds[profile],
-    postCard: async (chatId, spec, replyTo) => void posted.cards.push({ chatId, spec, replyTo }),
-    postText: async (chatId, text, replyTo) => void posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
-    react: async (chatId, messageId, emoji) => void posted.reactions.push(`${chatId} ${messageId} ${emoji}`),
-    removeReact: async (chatId, messageId, emoji) => void posted.unreacts.push(`${chatId} ${messageId} ${emoji}`),
-    postFile: async (chatId, path) => {
-      posted.files.push({ chatId, path });
-      return { kind: path.endsWith(".png") ? "image" : "file", name: basename(path) };
-    },
-    onMessage: (fn) => void (mention = fn),
-    fetchResources: async (messageId, refs) => {
-      h.fetched.push({ messageId, keys: refs.map((r) => r.fileKey) });
-      return refs.map((r, i) => ({ path: `/tmp/inbox/${messageId}-${i + 1}.png`, kind: r.type }));
-    },
-  };
-}
-
-const CLOCK0 = 1_800_000_000_000;
 
 async function setup(
   cliOverrides: Record<string, unknown> = {},
