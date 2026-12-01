@@ -846,7 +846,7 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     await h.emit(inbound("live", { messageId: "om_s2" }));
     await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.length >= 3);
     expect(frames[2]).toMatchObject({ type: "message", messageId: "om_s2", text: "live" });
-    expect(h.posted.reactions).toEqual([`${CHAT} om_s2 OK`]); // only the live delivery
+    expect(h.posted.reactions).toEqual([`${CHAT} om_s1 OK`, `${CHAT} om_s2 OK`]); // om_s1 when replayed, om_s2 live: nothing before a listener existed
     expect(h.injected).toEqual([]);
     expect(h.labelLookups).toEqual([]); // a stream has one channel: no name lookups
     expect(bridge.attachListener(DEFAULT_PROFILE, [CHAT]).status).toBe(409);
