@@ -161,6 +161,10 @@ describe("rex-lark through its command line, against a real bridge", () => {
     const add = await cli(["bindings", "add", "--block", BLOCK2, "--session", SESSION, "--chat", "oc_new"]);
     expect(add.code).toBe(0);
     expect(add.out.join()).toContain("已绑定 rex/oc_new");
+    const twoIdentities = await cli(["bindings", "add", "--block", BLOCK2, "--session", SESSION, "--chat", "oc_alt", "--profile", "alt"]);
+    expect(twoIdentities.code).toBe(1);
+    expect(twoIdentities.err.join()).toContain("一个终端只能有一个身份");
+    expect(await cli(["bindings", "add", "--chat", "oc_new", "--mode", "stream", "--label", "s"])).toMatchObject({ code: 1 });
     const stream = await cli(["bindings", "add", "--chat", "oc_s2", "--mode", "stream", "--label", "s2"]);
     expect(stream.code).toBe(0);
     const status = await cli(["status"]);

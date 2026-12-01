@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { Database } from "bun:sqlite";
 import type { Binding, BlockStateRow, InjectBinding, PendingBind } from "./types.ts";
+import { Home } from "./bridge/channels.ts";
 
 /**
  * Schema history: v1 is every database written before profiles existed (one identity, keyed by chat_id);
@@ -180,6 +181,8 @@ function toPending(r: Row): PendingBind {
 
 export type InjectBindingInput = Omit<InjectBinding, "bound_at" | "mode"> & { mode?: "inject" };
 export type StreamBindingInput = { profile: string; chat_id: string; mode: "stream"; label: string | null };
+export type BindInput = InjectBindingInput | StreamBindingInput;
+export type BindResult = { ok: true; binding: Binding } | { ok: false; reason: string };
 
 export const Bindings = {
   list(db: Database): Binding[] {
@@ -197,14 +200,33 @@ export const Bindings = {
   listByBlock(db: Database, blockId: string): InjectBinding[] {
     return (db.query("SELECT * FROM bindings WHERE mode = 'inject' AND block_id = ? ORDER BY bound_at").all(blockId) as Row[]).map((r) => toBinding(r) as InjectBinding);
   },
-  /** Binding a chat to another tab (or stream) under the same profile replaces its previous binding. */
-  add(db: Database, b: InjectBindingInput | StreamBindingInput): void {
+  /**
+   * The one way a binding comes to be, so the chat's `bind` and `rex-lark bindings add` enforce the
+   * same rules: a chat has one binding per profile and changes delivery mode only through `unbind`;
+   * a tab has one identity. Rebinding a chat to another tab takes the old tab's home mark with it.
+   */
+  bind(db: Database, b: BindInput): BindResult {
     const stream = b.mode === "stream";
+    const existing = Bindings.byChat(db, b.profile, b.chat_id);
+    if (existing && (existing.mode === "stream") !== stream) {
+      return {
+        ok: false,
+        reason: existing.mode === "inject" ? `本群已绑定为终端绑定（${existing.label ?? existing.path}），换成 stream 绑定前先 unbind。` : `本群已绑定为 stream 绑定（${existing.label ?? ""}），换成终端绑定前先 unbind。`,
+      };
+    }
+    if (!stream) {
+      const elsewhere = Bindings.byBlock(db, b.block_id);
+      if (elsewhere && elsewhere.profile !== b.profile) {
+        return { ok: false, reason: `终端已绑定为 profile ${elsewhere.profile}（${elsewhere.label ?? elsewhere.path}），一个终端只能有一个身份：先在那个群 unbind。` };
+      }
+      if (existing?.mode === "inject" && existing.block_id !== b.block_id && Home.get(db, b.profile, existing.block_id) === b.chat_id) Home.clear(db, b.profile, existing.block_id);
+    }
     db.query(
       `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
          path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
     ).run(b.profile, b.chat_id, stream ? "stream" : "inject", stream ? null : b.block_id, stream ? null : b.session_id, stream ? "" : b.path, b.label, Date.now());
+    return { ok: true, binding: Bindings.byChat(db, b.profile, b.chat_id)! };
   },
   remove(db: Database, profile: string, chatId: string): boolean {
     return db.query("DELETE FROM bindings WHERE profile = ? AND chat_id = ?").run(profile, chatId).changes > 0;

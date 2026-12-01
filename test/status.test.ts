@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { seed } from "./harness.ts";
 import { openDb, Bindings, Monitor, PendingBinds } from "../src/db.ts";
 import { chatStatus, formatLiveBinding, liveBindings, liveStateText, localStatus } from "../src/bridge/status.ts";
 import { DEFAULT_PROFILE } from "../src/profiles.ts";
@@ -6,7 +7,7 @@ import type { RexCli } from "../src/bridge/rex-cli.ts";
 
 const S = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
 const bind = (db: ReturnType<typeof openDb>, chat: string, block: string, label: string) =>
-  Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: chat, block_id: `block:${block}`, session_id: S, path: `/repo/${label}`, label });
+  seed(db, { profile: DEFAULT_PROFILE, chat_id: chat, block_id: `block:${block}`, session_id: S, path: `/repo/${label}`, label });
 
 describe("chatStatus", () => {
   test("shows this chat's binding, the monitor switch and a count; never a code or another chat", () => {
@@ -84,8 +85,8 @@ describe("liveBindings", () => {
 describe("profiles in status", () => {
   test("one group under two profiles: chat status answers per profile, local status lists both", () => {
     const db = openDb(":memory:");
-    Bindings.add(db, { profile: "rex", chat_id: "oc_g", block_id: "block:aaa", session_id: S, path: "/repo/alpha", label: "alpha" });
-    Bindings.add(db, { profile: "alt", chat_id: "oc_g", block_id: "block:bbb", session_id: S, path: "/repo/beta", label: "beta" });
+    seed(db, { profile: "rex", chat_id: "oc_g", block_id: "block:aaa", session_id: S, path: "/repo/alpha", label: "alpha" });
+    seed(db, { profile: "alt", chat_id: "oc_g", block_id: "block:bbb", session_id: S, path: "/repo/beta", label: "beta" });
     expect(chatStatus(db, "alt", "oc_g")).toContain("  oc_g → beta（终端 bbb）");
     expect(chatStatus(db, "rex", "oc_g")).toContain("  oc_g → alpha（终端 aaa）");
     expect(chatStatus(db, "alt", "oc_g")).not.toContain("alpha");

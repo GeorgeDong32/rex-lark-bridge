@@ -6,7 +6,7 @@ import type { InjectBindingInput, StreamBindingInput } from "../src/db.ts";
 import { DEFAULT_CONFIG, sockPath, type Config } from "../src/config.ts";
 import { serveBridge } from "../src/cli.ts";
 import type { Bridge } from "../src/bridge/bridge.ts";
-import { BLOCK, BLOCK2, CLOCK0, fakeCli, recordingTransport, type Harness } from "./harness.ts";
+import { BLOCK, BLOCK2, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
 
 export interface HarnessOptions {
   profiles?: string[];
@@ -57,7 +57,7 @@ export async function startHarness(opts: HarnessOptions = {}) {
   const profiles = opts.profiles ?? ["rex"];
   const transports = new Map(profiles.map((p) => [p, recordingTransport(h, p)]));
   h.emit = (msg) => h.emitAs("rex", msg);
-  for (const b of opts.bindings ?? []) Bindings.add(db, b);
+  for (const b of opts.bindings ?? []) seed(db, b);
   const cli = fakeCli();
   const log = (m: string) => void h.logs.push(m);
   const start = () =>
