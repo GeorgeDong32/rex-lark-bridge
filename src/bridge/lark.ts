@@ -29,8 +29,6 @@ export function stripResourcePlaceholders(text: string): string {
 }
 
 export interface LarkTransportOptions {
-  /** The bot identity this connection serves; only used to tell the instances apart in logs. */
-  profile: string;
   appId: string;
   appSecret: string;
   domain: "feishu" | "lark";

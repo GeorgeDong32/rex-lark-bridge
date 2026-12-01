@@ -190,7 +190,7 @@ async function cmdBindings(args: string[]): Promise<number> {
       const profiles = [...new Set(Bindings.list(db).filter((b) => b.chat_id === target).map((b) => b.profile))];
       if (await anotherBridgeIsRunning()) {
         const client = createBridgeClient(sockPath());
-        for (const profile of profiles) await client.unbind(profile, target); // a stream's listener hears the end of it
+        for (const profile of profiles) await client.unbind(profile, target);
       } else {
         for (const profile of profiles) Bindings.remove(db, profile, target);
       }
@@ -213,7 +213,7 @@ async function cmdBindings(args: string[]): Promise<number> {
           console.error(err instanceof Error ? err.message : String(err));
           return 1;
         }
-        if (await anotherBridgeIsRunning()) await createBridgeClient(sockPath()).unbind(profile, chatId); // out with the old listener first
+        if (await anotherBridgeIsRunning()) await createBridgeClient(sockPath()).unbind(profile, chatId);
         Bindings.add(db, { profile, chat_id: chatId, mode: "stream", label });
         console.log(`已绑定 ${profile}/${chatId} → stream「${label}」：rex-lark listen --chat ${chatId}`);
         return 0;
@@ -243,7 +243,6 @@ async function cmdBindings(args: string[]): Promise<number> {
   }
 }
 
-/** What to call each bound chat: the group's name from Feishu, 私聊 for a direct message, the chat id when nothing answers in time. */
 async function channelNames(bindings: Binding[], timeoutMs = 2000): Promise<Record<string, string>> {
   const profiles = loadProfiles();
   const rests = new Map<string, ReturnType<typeof createLarkRest>>();
@@ -267,7 +266,6 @@ async function channelNames(bindings: Binding[], timeoutMs = 2000): Promise<Reco
   return Object.fromEntries(entries.filter((e): e is [string, string] => e !== null));
 }
 
-/** `rex-lark profile add|ls|rm`: the second and later identities; `rex` stays in the environment and is not managed here. */
 async function cmdProfile(args: string[]): Promise<number> {
   const [sub, name] = args;
   if (sub === "ls" || sub === undefined) {
@@ -304,7 +302,6 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   const config = loadConfig();
   const db = openDb(dbPath());
   const cli = new RexCli(resolveRexBin(config.rexBin));
-  // One connection per profile. `rex` is required and fatal when it cannot connect; the others are skipped with a log line.
   const profiles = loadProfiles();
   if (!dryRun && !profiles.has(DEFAULT_PROFILE)) {
     log("缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）；只看出站可用 --dry-run");
@@ -325,7 +322,6 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       continue;
     }
     const transport = createLarkTransport({
-      profile,
       ...profiles.get(profile)!,
       domain: config.domain,
       userName: profile === DEFAULT_PROFILE ? (process.env.LARK_BOT_USERNAME ?? "rex-lark") : profile,
@@ -396,7 +392,6 @@ async function cmdStart(dryRun: boolean): Promise<number> {
 async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<number> {
   const chatId = flag(args, "--chat");
   const profile = flag(args, "--profile");
-  // --chat addresses a stream binding from anywhere, so the tab the shell happens to sit in does not count
   const blockId = chatId ? undefined : (flag(args, "--block") ?? process.env.REX_BLOCK);
   if (chatId && flag(args, "--block")) {
     console.error("--block 和 --chat 只能给一个");
@@ -495,7 +490,7 @@ async function cmdListen(args: string[]): Promise<number> {
             ac.abort();
             break;
           }
-          console.log(JSON.stringify(frame)); // hello and message: hello first, so a consumer knows the stream is live
+          console.log(JSON.stringify(frame));
         }
         if (ended) break;
       }
@@ -717,7 +712,7 @@ async function cmdStatus(): Promise<number> {
       credentials: readCredentials() ? "ok" : "missing",
       profiles: [...new Set([DEFAULT_PROFILE, ...loadProfiles().keys(), ...storedProfiles()])].sort(),
       chatNames: await channelNames(bindings),
-      homes: Home.all(db),
+      homes: Home.chatIds(db),
       streams: live?.streams,
     }),
   );

@@ -18,7 +18,7 @@ export interface LocalServerOptions {
   send: (body: SendRequest) => Promise<SendResponse>;
   /** `rex-lark listen --chat …`: takes the listener slots and answers with the stream the frames go into. */
   inbound?: (profile: string, chats: string[]) => { status: 200; stream: ReadableStream<Uint8Array> } | { status: 400 | 404 | 409; message: string };
-  /** `rex-lark bindings rm` while the bridge runs, so a stream's listener hears the end of it. */
+  /** `rex-lark bindings rm` with the bridge up: the chat's `unbind` without the chat reply. */
   unbind?: (profile: string, chatId: string) => Promise<SendResponse>;
 }
 
@@ -130,7 +130,6 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
   };
 }
 
-/** Routes for `rex-lark listen` and `bindings rm`; after the status and monitor routes. */
 function streamRoutes(opts: LocalServerOptions, req: Request, url: URL): Response | Promise<Response> | null {
   if (url.pathname === ROUTES.inbound && req.method === "GET") {
     if (!opts.inbound) return new Response("not supported\n", { status: 404 });

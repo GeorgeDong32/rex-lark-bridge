@@ -37,7 +37,6 @@ function writeProfilesFile(data: ProfilesFile): void {
   chmodSync(file, 0o600);
 }
 
-/** Names stored in profiles.json (rex is not stored; it lives in the environment). */
 export function storedProfiles(): string[] {
   return Object.keys(readProfilesFile().profiles).sort();
 }

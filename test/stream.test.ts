@@ -12,15 +12,15 @@ describe("stream registry", () => {
       now += 100;
       expect(r.push("rex", "oc_a", msg(i, now))).toBe(false);
     }
-    expect(r.stats("rex", "oc_a")).toEqual({ listening: false, buffered: 3, dropped: 2 }); // the oldest two fell off
+    expect(r.stats("rex", "oc_a")).toEqual({ listening: false, buffered: 3, dropped: 2 });
     now += 5000;
-    expect(r.stats("rex", "oc_a")).toEqual({ listening: false, buffered: 0, dropped: 5 }); // the rest expired
+    expect(r.stats("rex", "oc_a")).toEqual({ listening: false, buffered: 0, dropped: 5 });
     r.push("rex", "oc_a", msg(6, now));
     const got: InboundFrame[] = [];
     const first = r.attach("rex", "oc_a", (f) => void got.push(f));
     expect(first).toMatchObject({ ok: true });
     expect(ids((first as { buffered: InboundFrame[] }).buffered)).toEqual(["om_6"]);
-    expect(r.attach("rex", "oc_a", () => undefined)).toEqual({ ok: false, status: 409 }); // one listener per binding
+    expect(r.attach("rex", "oc_a", () => undefined)).toEqual({ ok: false, status: 409 });
     expect(r.push("rex", "oc_a", msg(7, now))).toBe(true);
     expect(ids(got)).toEqual(["om_7"]);
     expect(r.stats("rex", "oc_a")).toEqual({ listening: true, buffered: 0, dropped: 5 });
@@ -35,7 +35,7 @@ describe("stream registry", () => {
     expect(r.attach("rex", "oc_a", () => { throw new Error("gone"); })).toMatchObject({ ok: true });
     expect(r.push("rex", "oc_a", msg(1))).toBe(false);
     expect(r.stats("rex", "oc_a")).toEqual({ listening: false, buffered: 1, dropped: 0 });
-    expect(r.attach("rex", "oc_a", () => undefined)).toMatchObject({ ok: true, buffered: [expect.objectContaining({ messageId: "om_1" })] }); // replayed to the new listener
+    expect(r.attach("rex", "oc_a", () => undefined)).toMatchObject({ ok: true, buffered: [expect.objectContaining({ messageId: "om_1" })] });
     expect(r.stats("rex", "oc_a")).toEqual({ listening: true, buffered: 0, dropped: 0 });
   });
 
@@ -46,7 +46,7 @@ describe("stream registry", () => {
     const sinkA = (f: InboundFrame) => void a.push(f);
     r.attach("rex", "oc_a", sinkA);
     r.attach("rex", "oc_b", (f) => void b.push(f));
-    r.detach("rex", "oc_a", () => undefined); // a stranger cannot free the slot
+    r.detach("rex", "oc_a", () => undefined);
     expect(r.stats("rex", "oc_a").listening).toBe(true);
     r.detach("rex", "oc_a", sinkA);
     expect(r.stats("rex", "oc_a").listening).toBe(false);

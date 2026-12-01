@@ -1,7 +1,6 @@
 import { specToText, type CardSpec } from "./cards.ts";
 import type { InboundHandler, Transport } from "./transport.ts";
 
-/** `--dry-run`: exercises the whole outbound pipeline and prints what would be sent, one per profile. */
 export function createConsoleTransport(profile: string, print: (s: string) => void = console.log): Transport {
   const tag = `[dry-run ${profile}]`;
   const card = (head: string, spec: CardSpec) => print(`\n${tag} ${head}\n${specToText(spec)}\n`);

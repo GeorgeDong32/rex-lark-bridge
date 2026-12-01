@@ -103,7 +103,6 @@ describe("local server", () => {
 });
 
 describe("stream routes", () => {
-  // 13 s of real silence: run with REX_LARK_SLOW=1 (the suite's own timeout is 10 s)
   test.skipIf(!process.env.REX_LARK_SLOW)("a listener left idle for 13 s still gets the next frame", async () => {
     const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
     let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -150,7 +149,7 @@ describe("stream routes", () => {
     expect(await client.send({ chatId: "oc", profile: "alt", text: "hi", kind: "reply" })).toMatchObject({ ok: true, chatId: "oc" });
     expect((await post({ blockId: "block:1", chatId: "oc", text: "x" })).status).toBe(400);
     expect((await post({ text: "x" })).status).toBe(400);
-    expect((await post({ chatId: "oc", text: "x", to: "oc" })).status).toBe(400); // a stream binding has one channel
+    expect((await post({ chatId: "oc", text: "x", to: "oc" })).status).toBe(400);
     const ac = new AbortController();
     const busy = await client.inbound("rex", ["oc_busy"], ac.signal);
     expect(busy.status).toBe(409);

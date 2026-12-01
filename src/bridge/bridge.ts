@@ -31,6 +31,7 @@ export interface BridgeDeps {
   /** One transport per profile (bot identity). Inbound arrives tagged with its profile; outbound goes out through the binding's profile. */
   transports: Map<string, Transport>;
   log: (msg: string) => void;
+  now?: () => number;
 }
 
 export type { InjectResult } from "./rex-terminal.ts";
@@ -49,6 +50,7 @@ export class Bridge {
   private lastInbound = new Map<string, { messageId: string; replyTo?: string; at: number }>();
   private turns: Turns;
   private streams: StreamRegistry = createStreamRegistry();
+  private now: () => number;
   /** open id → profile of every bot this bridge serves, so a message naming another of them can be left to it. */
   private bots = new Map<string, string>();
 
@@ -56,6 +58,7 @@ export class Bridge {
     this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
     this.terminal = createRexTerminal(deps.cli, { submitDelayMs: deps.config.submitDelayMs, submitVerifyMs: deps.config.submitVerifyMs, log: deps.log });
     this.turns = createTurns(deps.config);
+    this.now = deps.now ?? (() => Date.now());
   }
 
   /** Wire every transport's inbound handler and learn each bot's open id. Call once before `start`. */
@@ -139,20 +142,15 @@ export class Bridge {
     }
   }
 
-  /** The channel of this tab's most recent inbound message, while it is still recent enough to answer. */
   private latestInboundChannel(profile: string, channels: Channel[]): string | undefined {
     let latest: { chatId: string; at: number } | null = null;
     for (const c of channels) {
       const hit = this.lastInbound.get(`${profile}:${c.chatId}`);
       if (hit && (!latest || hit.at > latest.at)) latest = { chatId: c.chatId, at: hit.at };
     }
-    return latest && Date.now() - latest.at < REPLY_TARGET_TTL_MS ? latest.chatId : undefined;
+    return latest && this.now() - latest.at < REPLY_TARGET_TTL_MS ? latest.chatId : undefined;
   }
 
-  /**
-   * The chats this tab is bound to, labelled the way the agent will name them; home is the tab's home chat, when
-   * set. A tab with one channel is the common case and makes no lookup at all: its label is the chat id.
-   */
   private async channelsOf(binding: InjectBinding): Promise<{ channels: Channel[]; home: string | null }> {
     const transport = this.deps.transports.get(binding.profile);
     const home = Home.get(this.deps.db, binding.profile, binding.block_id);
@@ -257,7 +255,6 @@ export class Bridge {
     const blockId = binding.mode === "inject" ? binding.block_id : shortId(binding.chat_id);
     const { channels, home } =
       binding.mode === "stream" ? { channels: [{ chatId: binding.chat_id, label: binding.label ?? binding.chat_id, home: true }], home: binding.chat_id as string | null } : await this.channelsOf(binding);
-    // A reply answers where the latest message came from; announcements and cards go home.
     const answerTo = kind === "reply" && !to ? this.latestInboundChannel(binding.profile, channels) : undefined;
     const picked = pickChannel(channels, to ?? answerTo, home);
     if (!("channel" in picked)) return { ok: false, reason: picked.error };
@@ -277,7 +274,7 @@ export class Bridge {
     if (files.length > MAX_AGENT_FILES) result.failed.push(`一次最多 ${MAX_AGENT_FILES} 个文件，多出的 ${files.length - MAX_AGENT_FILES} 个未发`);
     if (trimmed) {
       const target = kind === "reply" && valid.length === 0 ? this.lastInbound.get(`${binding.profile}:${chatId}`) : undefined;
-      const replyTo = target && Date.now() - target.at < REPLY_TARGET_TTL_MS ? target.messageId : undefined;
+      const replyTo = target && this.now() - target.at < REPLY_TARGET_TTL_MS ? target.messageId : undefined;
       await transport.postCard(
         chatId,
         agentMessageCard({
@@ -344,7 +341,7 @@ export class Bridge {
       const refs = msg.resources ?? [];
       const text = normalizeInboundText(msg.text);
       if (!text && !refs.length) return;
-      this.lastInbound.set(`${profile}:${msg.chatId}`, { messageId: msg.messageId, replyTo: msg.replyTo, at: Date.now() });
+      this.lastInbound.set(`${profile}:${msg.chatId}`, { messageId: msg.messageId, replyTo: msg.replyTo, at: this.now() });
       const files = await this.fetchFiles(profile, msg, refs);
       const body = text || (files.length ? `发了 ${files.length} 个附件` : "发了附件，但没能下载");
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
@@ -355,23 +352,22 @@ export class Bridge {
         await transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
       } else {
         await transport.postText(msg.chatId, `注入失败：${result.reason}`, msg.replyTo);
-        if (result.gone) for (const b of Bindings.listByBlock(db, binding.block_id)) await this.releaseBinding(b); // the tab is gone: every channel lets go
+        if (result.gone) for (const b of Bindings.listByBlock(db, binding.block_id)) await this.releaseBinding(b);
       }
     } catch (err) {
       log(`处理入站消息失败: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  /** A stream binding gets the message much as Feishu has it: line breaks stay, only the leading @ goes. */
   private async onStreamInbound(profile: string, binding: StreamBinding, msg: InboundMessage, transport: Transport): Promise<void> {
     const refs = msg.resources ?? [];
     const text = stripControlChars(stripLeadingMention(msg.text)).trim();
     if (!text && !refs.length) return;
-    this.lastInbound.set(`${profile}:${msg.chatId}`, { messageId: msg.messageId, replyTo: msg.replyTo, at: Date.now() });
+    this.lastInbound.set(`${profile}:${msg.chatId}`, { messageId: msg.messageId, replyTo: msg.replyTo, at: this.now() });
     const files = await this.fetchFiles(profile, msg, refs);
     const resources: StreamResource[] = files.map((f) => ({ type: f.kind, fileKey: "", path: f.path }));
     for (let i = files.length; i < refs.length; i++) resources.push({ type: refs[i]!.type, fileKey: refs[i]!.fileKey, error: "下载失败" });
-    const live = this.streams.push(profile, msg.chatId, { messageId: msg.messageId, replyTo: msg.replyTo, text, authorName: msg.authorName, resources, at: Date.now() });
+    const live = this.streams.push(profile, msg.chatId, { messageId: msg.messageId, replyTo: msg.replyTo, text, authorName: msg.authorName, resources, at: this.now() });
     this.deps.log(`入站 → ${profile}/${binding.label ?? msg.chatId}（stream，${live ? "已推送" : "缓存"}）`);
     if (live) await transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
   }
@@ -492,7 +488,6 @@ export class Bridge {
     }
   }
 
-  /** Nothing more reaches this terminal: its queued card and turn state go, and with them the binding. */
   private async releaseBinding(binding: InjectBinding): Promise<void> {
     const { db } = this.deps;
     const blockId = binding.block_id;
@@ -504,7 +499,6 @@ export class Bridge {
     }
   }
 
-  /** A stream binding's end reaches its listener before the binding goes. */
   private async releaseAny(binding: Binding): Promise<void> {
     if (binding.mode === "inject") return this.releaseBinding(binding);
     this.streams.end(binding.profile, binding.chat_id, "unbind");
@@ -539,22 +533,14 @@ export class Bridge {
     const stream = new ReadableStream<Uint8Array>({
       start: (ctrl) => {
         const line = (f: InboundFrame) => enc.encode(`${JSON.stringify(f)}\n`);
-        const replay = (f: InboundFrame) => {
-          try {
-            ctrl.enqueue(line(f));
-          } catch {
-            // already gone: nothing to do, the registry buffers from here
-          }
-        };
         for (const { chatId } of bindings) {
           const sink = (f: InboundFrame) => ctrl.enqueue(line(f));
           sinks.push({ chatId, sink });
           const r = this.streams.attach(profile, chatId, sink);
           if (!r.ok) continue;
-          replay({ type: "hello", chatId, profile, buffered: r.buffered.length });
+          sink({ type: "hello", chatId, profile, buffered: r.buffered.length });
           for (const m of r.buffered) {
-            replay(m);
-            // delivered now, so it gets the same mark a live delivery gets
+            sink(m);
             void this.deps.transports.get(profile)?.react(chatId, m.messageId, DELIVERED_REACTION).catch(() => undefined);
           }
         }

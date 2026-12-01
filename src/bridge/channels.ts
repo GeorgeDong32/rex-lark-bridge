@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Settings } from "../db.ts";
 
-/** One chat a tab is bound to, as the agent sees it. */
 export interface Channel {
   chatId: string;
   /** The group's name, or 私聊 for a direct message. */
@@ -28,8 +27,7 @@ export const Home = {
   clearChat(db: Database, chatId: string): void {
     db.query("DELETE FROM settings WHERE key LIKE 'home:%' AND value = ?").run(chatId);
   },
-  /** Chat ids that are some tab's home. */
-  all(db: Database): Set<string> {
+  chatIds(db: Database): Set<string> {
     return new Set((db.query("SELECT value FROM settings WHERE key LIKE 'home:%'").all() as { value: string }[]).map((r) => r.value));
   },
 };

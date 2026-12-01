@@ -13,6 +13,7 @@ import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
 import { localStatus } from "../src/bridge/status.ts";
+import { createLineSplitter } from "../src/bridge/rex-cli.ts";
 import { DEFAULT_PROFILE } from "../src/profiles.ts";
 import { Home } from "../src/bridge/channels.ts";
 import type { SendResponse } from "../src/bridge/protocol.ts";
@@ -85,12 +86,15 @@ function recordingTransport(h: Harness, profile: string): Transport {
   };
 }
 
+const CLOCK0 = 1_800_000_000_000;
+
 async function setup(
   cliOverrides: Record<string, unknown> = {},
   configOver: Partial<typeof DEFAULT_CONFIG> = {},
   bound = true,
   monitored = false,
   profiles: string[] = [DEFAULT_PROFILE],
+  clock: { now: number } = { now: CLOCK0 },
 ) {
   const h: Harness = {
     posted: { cards: [], texts: [], reactions: [], unreacts: [], files: [] },
@@ -121,7 +125,7 @@ async function setup(
   h.posted = h.byProfile[DEFAULT_PROFILE]!;
   h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
   const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
-  const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m) });
+  const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m), now: () => clock.now });
   await bridge.bindInbound();
   return { h, bridge, db, terminal: createRexTerminal(cli, { ...config, log: () => {} }) };
 }
@@ -614,14 +618,14 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
     expect(h.byProfile.alt!.cards).toHaveLength(0);
     expect(h.byProfile.alt!.reactions).toEqual([]);
     expect(h.logs.some((l) => l.includes("profile alt") && l.includes("已忽略"))).toBe(true);
-    expect(h.byProfile.alt!.texts).toEqual([]); // no reply either
+    expect(h.byProfile.alt!.texts).toEqual([]);
     await bridge.stop();
   });
 
   test("status and unbound-chat replies name the profile the message arrived on", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, both);
     Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
-    await h.emit(inbound("monitor on")); // unbound on rex: only bind/help are served
+    await h.emit(inbound("monitor on"));
     expect(h.posted.texts[0]).toContain("本群未绑定");
     await h.emitAs("alt", inbound("status"));
     expect(h.byProfile.alt!.texts[0]).toContain("本群绑定（alt）：");
@@ -663,13 +667,14 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     expect(ok(await bridge.sendFromAgent(BLOCK, "e", "notify", [], "home")).chatId).toBe("oc_dm");
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
-    expect(h.byProfile.alt!.cards.at(-1)!.chatId).toBe("oc_dm"); // the blocked card: home, like everything without --to
+    expect(h.byProfile.alt!.cards.at(-1)!.chatId).toBe("oc_dm");
     expect(h.logs.some((l) => l.includes("alt/私聊"))).toBe(true);
     await bridge.stop();
   });
 
   test("a reply without --to answers in the channel the latest message came from; notify still goes home; a stale message falls back to home", async () => {
-    const { h, bridge, db } = await setup({}, {}, false, false, [ALT]);
+    const clock = { now: CLOCK0 };
+    const { h, bridge, db } = await setup({}, {}, false, false, [ALT], clock);
     twoChannels(db);
     await h.emitAs(ALT, inbound("群里问", { chatId: "oc_group", messageId: "om_g1" }));
     expect(ok(await bridge.sendFromAgent(BLOCK, "答群里", "reply")).chatId).toBe("oc_group");
@@ -677,11 +682,8 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     expect(ok(await bridge.sendFromAgent(BLOCK, "公告", "notify")).chatId).toBe("oc_dm");
     await h.emitAs(ALT, inbound("私聊又问", { chatId: "oc_dm", messageId: "om_d1" }));
     expect(ok(await bridge.sendFromAgent(BLOCK, "答私聊", "reply")).chatId).toBe("oc_dm");
-    expect(ok(await bridge.sendFromAgent(BLOCK, "群里问", "reply", [], "oc_group")).chatId).toBe("oc_group"); // --to still wins
-    const key = `${ALT}:oc_dm`;
-    const stale = (bridge as unknown as { lastInbound: Map<string, { at: number }> }).lastInbound.get(key)!;
-    (bridge as unknown as { lastInbound: Map<string, { at: number }> }).lastInbound.set(key, { ...stale, at: Date.now() - 31 * 60_000 });
-    (bridge as unknown as { lastInbound: Map<string, { at: number }> }).lastInbound.set(`${ALT}:oc_group`, { ...stale, at: Date.now() - 31 * 60_000 });
+    expect(ok(await bridge.sendFromAgent(BLOCK, "群里问", "reply", [], "oc_group")).chatId).toBe("oc_group");
+    clock.now += 31 * 60_000;
     expect(ok(await bridge.sendFromAgent(BLOCK, "太久没动静", "reply")).chatId).toBe("oc_dm");
     await bridge.stop();
   });
@@ -796,35 +798,25 @@ describe("Bridge shared chat (one group, two identities): a message that @-names
     await h.emit(inbound("@alt 查一下", { mentions: [{ openId: "ou_alt", name: "alt" }] }));
     await h.emitAs("alt", inbound("@alt 查一下", { mentions: [{ openId: "ou_alt", name: "alt" }], messageId: "om_2" }));
     await h.emit(inbound("@alt bind 7BNSN2", { mentions: [{ openId: "ou_alt", name: "alt" }], messageId: "om_3" }));
-    expect(h.injected).toEqual([BLOCK2]); // rex heard neither the request nor the command meant for alt
+    expect(h.injected).toEqual([BLOCK2]);
     expect(h.logs.filter((l) => l.includes("@ 的是 alt"))).toHaveLength(2);
     await h.emit(inbound("@someone 看看这个", { mentions: [{ openId: "ou_user", name: "someone" }], messageId: "om_4" }));
     await h.emitAs("alt", inbound("@someone 看看这个", { mentions: [{ openId: "ou_user", name: "someone" }], messageId: "om_4" }));
-    expect(h.injected.slice(1)).toEqual([BLOCK, BLOCK2]); // naming a user addresses nobody in particular: both hear it
-    expect(h.logs.filter((l) => l.includes("已忽略"))).toHaveLength(2); // only the two messages meant for alt
+    expect(h.injected.slice(1)).toEqual([BLOCK, BLOCK2]);
+    expect(h.logs.filter((l) => l.includes("已忽略"))).toHaveLength(2);
     await bridge.stop();
   });
 });
 
-/** Reads a listener's stream into frames until the predicate holds. */
 async function pump(stream: ReadableStream<Uint8Array>, frames: InboundFrame[], until: () => boolean, timeoutMs = 2000): Promise<void> {
   const reader = stream.getReader();
   const dec = new TextDecoder();
-  let buf = "";
+  const lines = createLineSplitter(64 * 1024);
   const deadline = Date.now() + timeoutMs;
   while (!until() && Date.now() < deadline) {
     const next = await Promise.race([reader.read(), Bun.sleep(deadline - Date.now()).then(() => null)]);
     if (!next || next.done) break;
-    buf += dec.decode(next.value, { stream: true });
-    for (const line of buf.split("\n")) {
-      if (!line) continue;
-      try {
-        frames.push(JSON.parse(line) as InboundFrame);
-      } catch {
-        // a partial line: the rest arrives with the next chunk
-      }
-    }
-    buf = buf.includes("\n") ? buf.slice(buf.lastIndexOf("\n") + 1) : buf;
+    for (const line of lines.push(dec.decode(next.value, { stream: true }))) frames.push(JSON.parse(line) as InboundFrame);
   }
   reader.releaseLock();
 }
@@ -835,7 +827,7 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
     await h.emit(inbound("第一行\n第二行", { messageId: "om_s1" }));
     expect(h.injected).toEqual([]);
-    expect(h.posted.reactions).toEqual([]); // nobody listens yet: nothing to acknowledge
+    expect(h.posted.reactions).toEqual([]);
     expect(bridge.streamStatuses()).toEqual([expect.objectContaining({ chatId: CHAT, label: "daemon", listening: false, buffered: 1 })]);
     const res = bridge.attachListener(DEFAULT_PROFILE, [CHAT]);
     expect(res.status).toBe(200);
@@ -846,9 +838,9 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     await h.emit(inbound("live", { messageId: "om_s2" }));
     await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.length >= 3);
     expect(frames[2]).toMatchObject({ type: "message", messageId: "om_s2", text: "live" });
-    expect(h.posted.reactions).toEqual([`${CHAT} om_s1 OK`, `${CHAT} om_s2 OK`]); // om_s1 when replayed, om_s2 live: nothing before a listener existed
+    expect(h.posted.reactions).toEqual([`${CHAT} om_s1 OK`, `${CHAT} om_s2 OK`]);
     expect(h.injected).toEqual([]);
-    expect(h.labelLookups).toEqual([]); // a stream has one channel: no name lookups
+    expect(h.labelLookups).toEqual([]);
     expect(bridge.attachListener(DEFAULT_PROFILE, [CHAT]).status).toBe(409);
     expect(bridge.attachListener(DEFAULT_PROFILE, ["oc_none"]).status).toBe(404);
     Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: "oc_tab", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
@@ -869,7 +861,7 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     expect(card.replyTo).toBe("om_q");
     expect(card.spec.footer).toContain("daemon");
     expect(card.spec.footer).toContain("stream-");
-    expect(h.byProfile[DEFAULT_PROFILE]).toBeUndefined(); // no such identity here; the card went out as alt only
+    expect(h.byProfile[DEFAULT_PROFILE]).toBeUndefined();
     expect(h.byProfile.alt!.unreacts).toEqual([`${CHAT} om_q OK`]);
     expect(await bridge.sendFromAgent({ profile: "alt", chatId: "oc_none" }, "x", "reply")).toMatchObject({ ok: false });
     expect(await bridge.sendFromAgent({ profile: DEFAULT_PROFILE, chatId: CHAT }, "x", "reply")).toMatchObject({ ok: false, reason: expect.stringContaining("没有 chat") });
@@ -885,7 +877,7 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     PendingBinds.add(db, { code: "STRM01", profile: DEFAULT_PROFILE, mode: "stream", block_id: null, session_id: null, path: "", label: "daemon", expires_at: Date.now() + 60_000 });
     await h.emit(inbound("bind STRM01", { messageId: "om_c1" }));
     expect(h.posted.texts.at(-1)).toContain("本群已绑定为终端绑定");
-    expect(PendingBinds.get(db, "STRM01")).not.toBeNull(); // the code survives the refusal
+    expect(PendingBinds.get(db, "STRM01")).not.toBeNull();
     const req = await requestBind(db, createRexTerminal(fakeCli(), { ...DEFAULT_CONFIG, log: () => {} }), BLOCK, SESSION);
     Bindings.remove(db, DEFAULT_PROFILE, CHAT);
     Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
