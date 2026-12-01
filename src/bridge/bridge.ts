@@ -552,7 +552,11 @@ export class Bridge {
           const r = this.streams.attach(profile, chatId, sink);
           if (!r.ok) continue;
           replay({ type: "hello", chatId, profile, buffered: r.buffered.length });
-          for (const m of r.buffered) replay(m);
+          for (const m of r.buffered) {
+            replay(m);
+            // delivered now, so it gets the same mark a live delivery gets
+            void this.deps.transports.get(profile)?.react(chatId, m.messageId, DELIVERED_REACTION).catch(() => undefined);
+          }
         }
       },
       cancel: () => {
