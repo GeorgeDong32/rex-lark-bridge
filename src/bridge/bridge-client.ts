@@ -43,13 +43,20 @@ export function createBridgeClient(sockPath: string, timeoutMs = 1500): BridgeCl
         return null;
       }
     },
-    send(req) {
-      return fetch(`http://rex-lark${ROUTES.send}`, {
+    async send(req) {
+      const res = await fetch(`http://rex-lark${ROUTES.send}`, {
         unix: sockPath,
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(req),
-      }).then((res) => res.json() as Promise<SendResponse>);
+      });
+      if (res.ok) return (await res.json()) as SendResponse;
+      const reason = await res.text().catch(() => "");
+      try {
+        return JSON.parse(reason) as SendResponse;
+      } catch {
+        return { ok: false, reason: reason.trim() || `bridge 回了 ${res.status}` };
+      }
     },
     async monitor(on) {
       const r = await post<MonitorBroadcast | { ok: true }>(ROUTES.monitor, { on }, 120_000);

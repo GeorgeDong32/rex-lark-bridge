@@ -3,7 +3,7 @@ import { existsSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
-import { openDb, Bindings, BlockState, Monitor, PendingBinds } from "./db.ts";
+import { openDb, Bindings, BlockState, Monitor } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge } from "./bridge/bridge.ts";
 import { BIND_TTL_MS, cleanStreamLabel, requestBind, requestStreamBind } from "./bridge/bind.ts";
@@ -113,16 +113,16 @@ async function cmdBind(args: string[]): Promise<number> {
     }
     const db = openDb(dbPath());
     try {
-      let label: string;
+      let req: ReturnType<typeof requestStreamBind>;
       try {
-        label = requestStreamBind(db, profile, flag(args, "--label") ?? "", ttlMin * 60_000).label;
+        req = requestStreamBind(db, profile, flag(args, "--label") ?? "", ttlMin * 60_000);
       } catch (err) {
         console.error(err instanceof Error ? err.message : String(err));
         return 1;
       }
       const botName = await botNameFromBridge(profile);
-      console.log(`bind id: ${PendingBinds.list(db).find((p) => p.mode === "stream" && p.label === label)!.code}   （profile ${profile}，stream 绑定「${label}」，${ttlMin} 分钟内有效，一次性）`);
-      console.log(`\n在飞书里对 ${botName ?? (profile === DEFAULT_PROFILE ? "机器人" : `${profile} 机器人`)} 发（群或私聊，不用 @）：bind ${PendingBinds.list(db).find((p) => p.mode === "stream" && p.label === label)!.code}`);
+      console.log(`bind id: ${req.code}   （profile ${profile}，stream 绑定「${req.label}」，${ttlMin} 分钟内有效，一次性）`);
+      console.log(`\n在飞书里对 ${botName ?? (profile === DEFAULT_PROFILE ? "机器人" : `${profile} 机器人`)} 发（群或私聊，不用 @）：bind ${req.code}`);
       return 0;
     } finally {
       db.close();
@@ -218,17 +218,22 @@ async function cmdBindings(args: string[]): Promise<number> {
         console.log(`已绑定 ${profile}/${chatId} → stream「${label}」：rex-lark listen --chat ${chatId}`);
         return 0;
       }
+      const blockId = flag(args, "--block") ?? target;
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
-      const sessionId = flag(args, "--session") ?? (await resolveSession(cli, target));
+      const sessionId = flag(args, "--session") ?? (await resolveSession(cli, blockId));
       if (!sessionId) {
-        console.error(`找不到窗格 ${target}`);
+        console.error(`找不到窗格 ${blockId}`);
         return 1;
       }
-      const { path, label } = await createRexTerminal(cli, { ...config, log }).workspace(target, sessionId);
-      Bindings.add(db, { profile, chat_id: chatId, block_id: target, session_id: sessionId, path, label });
-      if (args.includes("--home")) Home.set(db, profile, target, chatId);
-      console.log(`已绑定 ${profile}/${chatId} → ${path}（终端 ${shortId(target)}）${args.includes("--home") ? "，主渠道" : ""}`);
+      const ws = await createRexTerminal(cli, { ...config, log }).workspace(blockId, sessionId).catch((err: unknown) => {
+        console.error(err instanceof Error ? err.message : String(err));
+        return null;
+      });
+      if (!ws) return 1;
+      Bindings.add(db, { profile, chat_id: chatId, block_id: blockId, session_id: sessionId, path: ws.path, label: ws.label });
+      if (args.includes("--home")) Home.set(db, profile, blockId, chatId);
+      console.log(`已绑定 ${profile}/${chatId} → ${ws.path}（终端 ${shortId(blockId)}）${args.includes("--home") ? "，主渠道" : ""}`);
       return 0;
     }
     console.log(USAGE);
@@ -417,6 +422,7 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
   }
   try {
     const body = await createBridgeClient(sockPath()).send(chatId ? { chatId, profile: profile || DEFAULT_PROFILE, text, kind, files } : { blockId: blockId!, text, kind, files, to });
+    if (!body.ok) console.error(`未发送：${body.reason}`); // the bridge answered and refused: not "bridge down" below
     if (body.ok) {
       console.log(`已发到飞书${body.channel && body.channel !== body.chatId ? `「${body.channel}」（${body.chatId}）` : `群 ${body.chatId}`}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
       for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);

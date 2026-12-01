@@ -23,7 +23,7 @@ interface TurnState {
 }
 
 export interface Turns {
-  /** A line landed in the tab: from Feishu, a broadcast, or `rex-lark send`. */
+  /** A line landed in the tab from Feishu or a broadcast. */
   injected(blockId: string): void;
   /** The agent posted a reply or notice into its group. */
   agentPosted(blockId: string): void;
