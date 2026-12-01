@@ -64,11 +64,21 @@ async function readJsonBody(req: Request): Promise<{ ok: true; body: unknown } |
 
 const bodyError = (r: { status: 400 | 413 }) => new Response(r.status === 413 ? "body too large\n" : "invalid json\n", { status: r.status });
 
+/**
+ * Bun's default idle timeout (10 s) closes a streaming response that goes quiet, which is exactly what
+ * `rex-lark listen` does between messages. On Bun 1.4.5 the per-request `server.timeout(req, 0)` does not
+ * prevent that; only the server-level setting does. The socket is owner-only, so an unlimited idle
+ * connection costs nothing but a file descriptor.
+ */
+export const SERVER_IDLE_TIMEOUT_SECONDS = 0;
+
 export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop(): Promise<void> }> {
   await refuseIfOwned(opts.sockPath);
   rmSync(opts.sockPath, { force: true });
   const server = Bun.serve({
     unix: opts.sockPath,
+    // bun-types declares idleTimeout for port-bound servers only; the runtime honors it on a unix socket too
+    ...({ idleTimeout: SERVER_IDLE_TIMEOUT_SECONDS } as object),
     async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === ROUTES.status && req.method === "GET") {
@@ -82,7 +92,7 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
         if (typeof (body.body as { on?: unknown } | null)?.on !== "boolean") return new Response("on (boolean) required\n", { status: 400 });
         return Response.json((await opts.monitor((body.body as { on: boolean }).on)) ?? { ok: true });
       }
-      const streamed = streamRoutes(opts, server, req, url);
+      const streamed = streamRoutes(opts, req, url);
       if (streamed) return streamed;
       if (url.pathname !== ROUTES.send) return new Response("not found\n", { status: 404 });
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
@@ -119,12 +129,7 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
 }
 
 /** Routes for `rex-lark listen` and `bindings rm`; after the status and monitor routes. */
-function streamRoutes(
-  opts: LocalServerOptions,
-  server: ReturnType<typeof Bun.serve>,
-  req: Request,
-  url: URL,
-): Response | Promise<Response> | null {
+function streamRoutes(opts: LocalServerOptions, req: Request, url: URL): Response | Promise<Response> | null {
   if (url.pathname === ROUTES.inbound && req.method === "GET") {
     if (!opts.inbound) return new Response("not supported\n", { status: 404 });
     const profile = url.searchParams.get("profile") ?? "rex";
@@ -132,7 +137,6 @@ function streamRoutes(
     if (!chats.length || chats.length > 32 || chats.some((c) => c.length > 128)) return new Response("chat: one to 32 chat ids, at most 128 characters each\n", { status: 400 });
     const r = opts.inbound(profile, chats);
     if (!("stream" in r)) return new Response(`${r.message}\n`, { status: r.status });
-    server.timeout(req, 0);
     return new Response(r.stream, { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } });
   }
   if (url.pathname === ROUTES.unbind && req.method === "POST") {

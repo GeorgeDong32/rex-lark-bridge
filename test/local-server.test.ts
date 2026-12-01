@@ -103,6 +103,25 @@ describe("local server", () => {
 });
 
 describe("stream routes", () => {
+  // 13 s of real silence: run with REX_LARK_SLOW=1 (the suite's own timeout is 10 s)
+  test.skipIf(!process.env.REX_LARK_SLOW)("a listener left idle for 13 s still gets the next frame", async () => {
+    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+    let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const server = await startLocalServer({
+      ...opts(sockPath),
+      inbound: () => ({ status: 200, stream: new ReadableStream<Uint8Array>({ start: (c) => (ctrl = c, void c.enqueue(new TextEncoder().encode('{"type":"hello"}\n'))) }) }),
+    });
+    const ac = new AbortController();
+    const res = await createBridgeClient(sockPath).inbound("rex", ["oc_a"], ac.signal);
+    const reader = res.body!.getReader();
+    await reader.read();
+    await Bun.sleep(13_000);
+    ctrl!.enqueue(new TextEncoder().encode('{"type":"late"}\n'));
+    expect(JSON.parse(new TextDecoder().decode((await reader.read()).value)).type).toBe("late");
+    ac.abort();
+    await server.stop();
+  }, 30_000);
+
   test("send takes exactly one of blockId or chatId; listen answers 200 / 404 / 409 and streams ndjson; unbind reaches the bridge", async () => {
     const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
     const enc = new TextEncoder();
