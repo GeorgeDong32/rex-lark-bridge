@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SocketInUseError, isStaleSocketCode, startLocalServer } from "../src/bridge/local-server.ts";
 import { createBridgeClient } from "../src/bridge/bridge-client.ts";
+import { ROUTES } from "../src/bridge/protocol.ts";
 
 const opts = (sockPath: string) => ({
   sockPath,
@@ -97,6 +98,55 @@ describe("local server", () => {
     expect((await fetch("http://rex-lark/other", { unix: sockPath })).status).toBe(404);
     const health = await fetch("http://rex-lark/v1/status", { unix: sockPath });
     expect(await health.json()).toEqual({ ok: true, pid: process.pid, startedAt: "2026-11-26T00:00:00.000Z", bindings: 2, botName: "Rex on Air" });
+    await server.stop();
+  });
+});
+
+describe("stream routes", () => {
+  test("send takes exactly one of blockId or chatId; listen answers 200 / 404 / 409 and streams ndjson; unbind reaches the bridge", async () => {
+    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    let listener: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const unbound: string[] = [];
+    const server = await startLocalServer({
+      sockPath,
+      status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 0 }),
+      send: async (b) => (b.chatId ? { ok: true as const, chatId: b.chatId } : { ok: true as const, chatId: "oc" }),
+      inbound: (profile, chats) => {
+        if (chats.includes("oc_missing")) return { status: 404, message: `profile ${profile} 下没有 chat oc_missing 的绑定` };
+        if (chats.includes("oc_busy")) return { status: 409, message: "chat oc_busy 已有监听者" };
+        // like the bridge: the first frame goes out at once, which is also what flushes the headers
+        const stream = new ReadableStream<Uint8Array>({ start: (c) => (listener = c, void c.enqueue(enc.encode('{"type":"hello","chatId":"oc_a","profile":"alt","buffered":0}\n'))) });
+        return { status: 200, stream };
+      },
+      unbind: async (profile, chatId) => {
+        unbound.push(`${profile}:${chatId}`);
+        return { ok: true, chatId };
+      },
+    });
+    const client = createBridgeClient(sockPath);
+    const post = (body: unknown) => fetch(`http://rex-lark${ROUTES.send}`, { unix: sockPath, method: "POST", body: JSON.stringify(body) });
+    expect(await client.send({ blockId: "block:1", text: "hi", kind: "reply" })).toMatchObject({ ok: true });
+    expect(await client.send({ chatId: "oc", profile: "alt", text: "hi", kind: "reply" })).toMatchObject({ ok: true, chatId: "oc" });
+    expect((await post({ blockId: "block:1", chatId: "oc", text: "x" })).status).toBe(400);
+    expect((await post({ text: "x" })).status).toBe(400);
+    expect((await post({ chatId: "oc", text: "x", to: "oc" })).status).toBe(400); // a stream binding has one channel
+    const ac = new AbortController();
+    const busy = await client.inbound("rex", ["oc_busy"], ac.signal);
+    expect(busy.status).toBe(409);
+    expect(busy.message).toContain("已有监听者");
+    expect((await client.inbound("rex", ["oc_missing"], ac.signal)).status).toBe(404);
+    expect((await fetch(`http://rex-lark${ROUTES.inbound}?profile=rex`, { unix: sockPath })).status).toBe(400);
+    const live = await client.inbound("alt", ["oc_a", "oc_b"], ac.signal);
+    expect(live.status).toBe(200);
+    listener!.enqueue(enc.encode('{"type":"end","chatId":"oc_a","profile":"alt","reason":"unbind"}\n'));
+    const reader = live.body!.getReader();
+    expect(JSON.parse(dec.decode((await reader.read()).value))).toEqual({ type: "hello", chatId: "oc_a", profile: "alt", buffered: 0 });
+    expect(JSON.parse(dec.decode((await reader.read()).value))).toMatchObject({ type: "end", reason: "unbind" });
+    expect(await client.unbind("alt", "oc_a")).toEqual({ ok: true, chatId: "oc_a" });
+    expect(unbound).toEqual(["alt:oc_a"]);
+    ac.abort();
     await server.stop();
   });
 });

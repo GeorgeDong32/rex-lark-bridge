@@ -37,5 +37,6 @@ rex-lark reply "<回答，Lark markdown>"
 
 ## 排错
 
+- 不在 Rex 终端里运行的进程（守护进程、GUI agent）当一个会话的 agent：`rex-lark bind --mode stream --label <名字>` 铸码，兑换后由它跑 `rex-lark listen --chat <chat_id>` 收消息（stdout 一行一个 JSON），用 `rex-lark reply "<text>" --chat <chat_id>` 回复。
 - `rex-lark status` 看绑定、待确认的 bind id、桥接是否就位。
 - `reply` / `notify` 报"bridge 未运行" → 需要 `rex-lark start` 在跑；报"没有绑定" → 先走绑定流程。照实告诉用户，不要假装已发送。

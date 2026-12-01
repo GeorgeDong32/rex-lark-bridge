@@ -1,33 +1,35 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { Database } from "bun:sqlite";
-import type { Binding, BlockStateRow, PendingBind } from "./types.ts";
+import type { Binding, BlockStateRow, InjectBinding, PendingBind } from "./types.ts";
 
 /**
  * Schema history: v1 is every database written before profiles existed (one identity, keyed by chat_id);
- * v2 keys bindings by (profile, chat_id) and stamps pending binds with their profile. Existing rows
- * become profile `rex`, which is exactly the identity they already had.
+ * v2 keys bindings by (profile, chat_id) and stamps pending binds with their profile, every existing row
+ * becoming `rex`; v3 adds the delivery mode, so a binding may point at no tab at all (a stream).
  */
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const CURRENT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS bindings (
     profile    TEXT NOT NULL DEFAULT 'rex',
     chat_id    TEXT NOT NULL,
-    block_id   TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    path       TEXT NOT NULL,
+    mode       TEXT NOT NULL DEFAULT 'inject' CHECK (mode IN ('inject', 'stream')),
+    block_id   TEXT,
+    session_id TEXT,
+    path       TEXT NOT NULL DEFAULT '',
     label      TEXT,
     bound_at   INTEGER NOT NULL,
     PRIMARY KEY (profile, chat_id)
   );
-  CREATE INDEX IF NOT EXISTS idx_bindings_block ON bindings(block_id);
+  CREATE INDEX IF NOT EXISTS idx_bindings_block ON bindings(block_id) WHERE block_id IS NOT NULL;
   CREATE TABLE IF NOT EXISTS pending_binds (
     code       TEXT PRIMARY KEY,
     profile    TEXT NOT NULL DEFAULT 'rex',
-    block_id   TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    path       TEXT NOT NULL,
+    mode       TEXT NOT NULL DEFAULT 'inject' CHECK (mode IN ('inject', 'stream')),
+    block_id   TEXT,
+    session_id TEXT,
+    path       TEXT NOT NULL DEFAULT '',
     label      TEXT,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
@@ -81,6 +83,40 @@ const MIGRATE_TO_V2 = `
   ALTER TABLE pending_binds_v2 RENAME TO pending_binds;
 `;
 
+/** v2 → v3: the delivery mode; the tab columns become nullable for stream bindings. Existing rows are tabs. */
+const MIGRATE_TO_V3 = `
+  CREATE TABLE bindings_v3 (
+    profile    TEXT NOT NULL DEFAULT 'rex',
+    chat_id    TEXT NOT NULL,
+    mode       TEXT NOT NULL DEFAULT 'inject' CHECK (mode IN ('inject', 'stream')),
+    block_id   TEXT,
+    session_id TEXT,
+    path       TEXT NOT NULL DEFAULT '',
+    label      TEXT,
+    bound_at   INTEGER NOT NULL,
+    PRIMARY KEY (profile, chat_id)
+  );
+  INSERT INTO bindings_v3 (profile, chat_id, mode, block_id, session_id, path, label, bound_at)
+    SELECT profile, chat_id, 'inject', block_id, session_id, path, label, bound_at FROM bindings;
+  DROP TABLE bindings;
+  ALTER TABLE bindings_v3 RENAME TO bindings;
+  CREATE TABLE pending_binds_v3 (
+    code       TEXT PRIMARY KEY,
+    profile    TEXT NOT NULL DEFAULT 'rex',
+    mode       TEXT NOT NULL DEFAULT 'inject' CHECK (mode IN ('inject', 'stream')),
+    block_id   TEXT,
+    session_id TEXT,
+    path       TEXT NOT NULL DEFAULT '',
+    label      TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  INSERT INTO pending_binds_v3 (code, profile, mode, block_id, session_id, path, label, created_at, expires_at)
+    SELECT code, profile, 'inject', block_id, session_id, path, label, created_at, expires_at FROM pending_binds;
+  DROP TABLE pending_binds;
+  ALTER TABLE pending_binds_v3 RENAME TO pending_binds;
+`;
+
 function userVersion(db: Database): number {
   return (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
 }
@@ -95,7 +131,10 @@ function migrate(db: Database): void {
   if (version > SCHEMA_VERSION) throw new Error(`state.db 来自更新的 rex-lark（schema v${version}，本版本支持到 v${SCHEMA_VERSION}）`);
   const fresh = version === 0 && !hasTable(db, "bindings");
   db.transaction(() => {
-    if (!fresh) db.exec(MIGRATE_TO_V2);
+    if (!fresh) {
+      if (version < 2) db.exec(MIGRATE_TO_V2);
+      if (version < 3) db.exec(MIGRATE_TO_V3);
+    }
     db.exec(CURRENT_SCHEMA);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   })();
@@ -118,27 +157,57 @@ export function openDb(path: string): Database {
   return db;
 }
 
+type Row = Record<string, unknown>;
+
+function toBinding(r: Row): Binding {
+  const base = { profile: r.profile as string, chat_id: r.chat_id as string, label: (r.label as string | null) ?? null, bound_at: Number(r.bound_at) };
+  return r.mode === "stream"
+    ? { ...base, mode: "stream", block_id: null, session_id: null, path: "" }
+    : { ...base, mode: "inject", block_id: r.block_id as string, session_id: r.session_id as string, path: r.path as string };
+}
+
+function toPending(r: Row): PendingBind {
+  return {
+    code: r.code as string,
+    profile: r.profile as string,
+    mode: r.mode === "stream" ? "stream" : "inject",
+    block_id: (r.block_id as string | null) ?? null,
+    session_id: (r.session_id as string | null) ?? null,
+    path: r.path as string,
+    label: (r.label as string | null) ?? null,
+    created_at: Number(r.created_at),
+    expires_at: Number(r.expires_at),
+  };
+}
+
+export type InjectBindingInput = Omit<InjectBinding, "bound_at" | "mode"> & { mode?: "inject" };
+export type StreamBindingInput = { profile: string; chat_id: string; mode: "stream"; label: string | null };
+
 export const Bindings = {
   list(db: Database): Binding[] {
-    return db.query("SELECT * FROM bindings ORDER BY profile, bound_at").all() as Binding[];
+    return (db.query("SELECT * FROM bindings ORDER BY profile, bound_at").all() as Row[]).map(toBinding);
   },
   byChat(db: Database, profile: string, chatId: string): Binding | null {
-    return (db.query("SELECT * FROM bindings WHERE profile = ? AND chat_id = ?").get(profile, chatId) as Binding | null) ?? null;
+    const row = db.query("SELECT * FROM bindings WHERE profile = ? AND chat_id = ?").get(profile, chatId) as Row | null;
+    return row ? toBinding(row) : null;
+  },
+  /** The tab's binding; a chat bound to a stream has no block and never matches. */
+  byBlock(db: Database, blockId: string): InjectBinding | null {
+    const row = db.query("SELECT * FROM bindings WHERE mode = 'inject' AND block_id = ? ORDER BY bound_at DESC LIMIT 1").get(blockId) as Row | null;
+    return row ? (toBinding(row) as InjectBinding) : null;
   },
   /** Every chat this tab is bound to, oldest binding first (all under one profile: a tab has one identity). */
-  listByBlock(db: Database, blockId: string): Binding[] {
-    return db.query("SELECT * FROM bindings WHERE block_id = ? ORDER BY bound_at").all(blockId) as Binding[];
+  listByBlock(db: Database, blockId: string): InjectBinding[] {
+    return (db.query("SELECT * FROM bindings WHERE mode = 'inject' AND block_id = ? ORDER BY bound_at").all(blockId) as Row[]).map((r) => toBinding(r) as InjectBinding);
   },
-  byBlock(db: Database, blockId: string): Binding | null {
-    return (db.query("SELECT * FROM bindings WHERE block_id = ? ORDER BY bound_at DESC LIMIT 1").get(blockId) as Binding | null) ?? null;
-  },
-  /** Binding a chat to another tab (under the same profile) replaces its previous tab. */
-  add(db: Database, b: Omit<Binding, "bound_at">): void {
+  /** Binding a chat to another tab (or stream) under the same profile replaces its previous binding. */
+  add(db: Database, b: InjectBindingInput | StreamBindingInput): void {
+    const stream = b.mode === "stream";
     db.query(
-      `INSERT INTO bindings (profile, chat_id, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(profile, chat_id) DO UPDATE SET block_id = excluded.block_id, session_id = excluded.session_id,
+      `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
          path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
-    ).run(b.profile, b.chat_id, b.block_id, b.session_id, b.path, b.label, Date.now());
+    ).run(b.profile, b.chat_id, stream ? "stream" : "inject", stream ? null : b.block_id, stream ? null : b.session_id, stream ? "" : b.path, b.label, Date.now());
   },
   remove(db: Database, profile: string, chatId: string): boolean {
     return db.query("DELETE FROM bindings WHERE profile = ? AND chat_id = ?").run(profile, chatId).changes > 0;
@@ -171,12 +240,14 @@ export const Monitor = {
 
 export const PendingBinds = {
   get(db: Database, code: string): PendingBind | null {
-    return (db.query("SELECT * FROM pending_binds WHERE code = ?").get(code) as PendingBind | null) ?? null;
+    const row = db.query("SELECT * FROM pending_binds WHERE code = ?").get(code) as Row | null;
+    return row ? toPending(row) : null;
   },
   add(db: Database, p: Omit<PendingBind, "created_at">): void {
-    db.query("INSERT INTO pending_binds (code, profile, block_id, session_id, path, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+    db.query("INSERT INTO pending_binds (code, profile, mode, block_id, session_id, path, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       p.code,
       p.profile,
+      p.mode,
       p.block_id,
       p.session_id,
       p.path,
@@ -190,7 +261,7 @@ export const PendingBinds = {
     return db.query("DELETE FROM pending_binds WHERE code = ?").run(code).changes > 0;
   },
   list(db: Database): PendingBind[] {
-    return db.query("SELECT * FROM pending_binds ORDER BY created_at DESC").all() as PendingBind[];
+    return (db.query("SELECT * FROM pending_binds ORDER BY created_at DESC").all() as Row[]).map(toPending);
   },
   /** `rex-lark bind --home`: the chat that redeems the code becomes its tab's home channel. */
   wantsHome(db: Database, code: string): boolean {

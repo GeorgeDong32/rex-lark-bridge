@@ -51,13 +51,15 @@ rex-lark launchd status
 | --- | --- |
 | `rex-lark init` | 扫码创建本机飞书 bot |
 | `rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>]` | 在目标终端里运行，打印一次性 bind id；`--profile` 缺省 `rex` |
+| `rex-lark bind --mode stream --label <名字> [--profile <名字>]` | 不在终端里的 agent：打印一次性 bind id，兑换后本群由 `rex-lark listen` 的进程服务 |
+| `rex-lark listen --chat <chat_id> [--chat <chat_id>…] [--profile <名字>]` | stream 绑定的接收端：消息一行一条 JSON 写到 stdout，桥重启自动重连 |
 | `rex-lark profile ls \| add <名字> --env-file <.env> \| rm <名字>` | 第二个飞书身份：把该 bot 的 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 拷进 `~/.config/rex-lark/profiles.json`（600），然后 `rex-lark launchd restart` |
 | `rex-lark start [--dry-run]` | 启动 bridge |
 | `rex-lark status` | bridge 存活、绑定、每个绑定终端的 agent 与状态、monitor |
 | `rex-lark monitor [on\|off]` | 本机全局开关 |
 | `rex-lark bindings ls \| rm <chat_id> \| add …` | 不经飞书管理绑定（`ls` 带渠道名和主渠道标记） |
 | `rex-lark send --block <id> "<text>"` | 走与飞书入站相同的注入路径，调试用 |
-| `rex-lark reply "<text>" [--file <路径>[,…]]` | agent 回答：引用回复最近一条飞书消息 |
+| `rex-lark reply "<text>" [--file <路径>[,…]]` | agent 回答：引用回复最近一条飞书消息；stream 绑定的进程用 `--chat <chat_id> [--profile <名字>]` 代替终端 |
 | `rex-lark notify "<text>" [--file …]` | agent 通知：顶层卡片 |
 | `rex-lark launchd install \| uninstall \| restart \| status` | 常驻 |
 
@@ -82,6 +84,22 @@ rex-lark bind --profile assistant                                     # 在要�
 - `rex-lark status` 列出每个终端的渠道（`渠道名（chat_id）`）和主渠道。绑了多个渠道时，注入到终端的消息前缀会带渠道名，例如 `【rex-lark 飞书投递·名字·某群】`。
 - 绑了多个渠道又没设主渠道时，不带 `--to` 的 reply / notify 会被拒绝并列出渠道（不猜）；状态卡发到最新绑定的渠道并记日志。
 - 同一个群绑了多个身份（比如 `rex` 和另一个 profile 各绑一个终端）时：消息 @ 了哪个机器人，就只进那个身份的终端（按 open_id 判断，不靠名字）；@ 的是人、或谁都没 @，两边终端都收到。
+
+### 不在终端里的 agent（stream 绑定）
+
+守护进程、GUI agent、脚本也能当一个会话的 agent：绑定不指向终端，消息由进程从桥里读。
+
+1. 任何目录下 `rex-lark bind --mode stream --label <名字>`，照打印的那行在飞书里发 `bind <id>`。会话已有终端绑定时要先 `unbind`（同一个会话同一身份只能有一种绑定）。
+2. 进程里 `rex-lark listen --chat <chat_id>`（`--chat` 可重复，一个进程服务多个会话）：stdout 一行一个 JSON——`{"type":"hello",…,"buffered":N}` 先到，然后是缓存的、再是实时的 `{"type":"message","chatId":…,"messageId":…,"text":…,"resources":[{"path":…}],…}`（文本保留换行，附件已下载到 inbox 并给出路径）；绑定解除时收到 `{"type":"end"}` 并退出 0。桥重启会自动重连。一个 stream 绑定同一时刻只能有一个监听者（后来的退出码 3）。
+3. 回复用 `rex-lark reply "<text>" --chat <chat_id>`（身份按绑定的 profile；没有 `--to`，stream 绑定只有一个渠道）。shell 里最简单的接收端：
+
+   ```sh
+   rex-lark listen --chat oc_xxx | while IFS= read -r line; do
+     text=$(printf '%s' "$line" | jq -r 'select(.type=="message") | .text')
+     [ -n "$text" ] && rex-lark reply "收到：$text" --chat oc_xxx
+   done
+   ```
+4. 监听者不在线时桥缓存最近 50 条 / 30 分钟，上线先补发。stream 绑定没有状态卡、blocked、Done（那是 Rex 终端的事），要汇报进展就自己 `reply` / `notify`。同一 workspace 里一个终端 agent 和一个进程 agent 各绑各的会话互不干扰——绑定按会话，不按目录。
 
 ## 配置
 

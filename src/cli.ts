@@ -3,10 +3,10 @@ import { existsSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
-import { openDb, Bindings, BlockState, Monitor } from "./db.ts";
+import { openDb, Bindings, BlockState, Monitor, PendingBinds } from "./db.ts";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
 import { Bridge } from "./bridge/bridge.ts";
-import { BIND_TTL_MS, requestBind } from "./bridge/bind.ts";
+import { BIND_TTL_MS, cleanStreamLabel, requestBind, requestStreamBind } from "./bridge/bind.ts";
 import { createRexTerminal } from "./bridge/rex-terminal.ts";
 import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
 import { createBridgeClient } from "./bridge/bridge-client.ts";
@@ -14,7 +14,9 @@ import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
 import { createLarkRest } from "./bridge/lark-rest.ts";
 import { Home } from "./bridge/channels.ts";
-import type { Binding } from "./types.ts";
+import { createLineSplitter } from "./bridge/rex-cli.ts";
+import type { InboundFrame } from "./bridge/stream.ts";
+import type { Binding, InjectBinding } from "./types.ts";
 import type { Transport } from "./bridge/transport.ts";
 import { DEFAULT_PROFILE, isKnownProfile, loadProfiles, parseEnvFile, profilesPath, removeProfile, saveProfile, storedProfiles } from "./profiles.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
@@ -31,11 +33,15 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
   rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>] [--home]
                                       在目标终端里运行：打印一次性 bind id，然后去飞书（群或私聊，不用 @）对 profile 的机器人发 bind <id>
                                       --profile 缺省 rex；其他身份先 rex-lark profile add；--home 把兑换的会话设为该终端的主渠道
+  rex-lark bind --mode stream --label <名字> [--ttl <分钟>] [--profile <名字>]
+                                      不在终端里运行的 agent：兑换后本群的消息不进任何终端，由 rex-lark listen 的进程接收
+  rex-lark listen --chat <chat_id> [--chat <chat_id>…] [--profile <名字>]
+                                      stream 绑定的接收端：把消息一行一条 JSON 写到 stdout，直到绑定解除（退出码 0）；桥重启会自动重连
   rex-lark start [--dry-run]          启动 bridge（--dry-run 只打印卡片，不连飞书）
   rex-lark monitor [on|off]           本机全局：本地发起的轮次结束是否也发 ✅ Done（离开前 on、回来 off；不带参数显示状态）
   rex-lark status                     bridge 存活、按 profile 分档的绑定、每个终端的 agent 与状态、monitor
-  rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>] [--profile <名字>]
-                                      不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）
+  rex-lark bindings ls | rm <chat_id> | add --block <id> --chat <chat_id> [--session <id>] [--profile <名字>] [--home]
+                                      不经飞书直接管理绑定（dry-run 时 --chat 可填 dry-run）；stream 绑定：add --chat <chat_id> --mode stream --label <名字>
   rex-lark profile ls | add <名字> --env-file <.env 路径> [--id-key <变量名> --secret-key <变量名>] | rm <名字>
                                       第二个飞书身份：把它的 FEISHU_APP_ID / FEISHU_APP_SECRET 拷进 ~/.config/rex-lark/profiles.json（600）
   rex-lark send --block <id> [--session <id>] "<text>"
@@ -44,6 +50,7 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       agent 用：把回答/通知发回本终端绑定的飞书会话（经正在跑的 bridge）；本终端绑了多个渠道时
                                       不带 --to 发主渠道，--to 填 chat_id（rex-lark status 列出「渠道名（chat_id）」）或 home；
                                       --file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
+                                      stream 绑定的进程：把 --block 换成 --chat <chat_id> [--profile <名字>]（身份按绑定，没有 --to）
   rex-lark launchd install | uninstall
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
                                       install 把当前 shell 里的 LARK_APP_ID / LARK_APP_SECRET 写进 ~/.config/rex-lark/env.sh（600）
@@ -88,15 +95,42 @@ function flag(args: string[], name: string): string | undefined {
 }
 
 async function cmdBind(args: string[]): Promise<number> {
-  const blockId = flag(args, "--block") ?? process.env.REX_BLOCK;
-  if (!blockId) {
-    console.error("请在 Rex 终端里运行（会自动带 REX_BLOCK），或用 --block <id> 指定目标终端。");
+  const mode = flag(args, "--mode") ?? "inject";
+  if (mode !== "inject" && mode !== "stream") {
+    console.error("--mode 只能是 inject（终端）或 stream（进程）");
     return 1;
   }
   const ttlMin = Number(flag(args, "--ttl") ?? BIND_TTL_MS / 60000);
   const profile = flag(args, "--profile") ?? DEFAULT_PROFILE;
   if (!isKnownProfile(profile)) {
     console.error(`profile ${profile} 未配置：rex-lark profile add ${profile} --env-file <含 FEISHU_APP_ID / FEISHU_APP_SECRET 的 .env>`);
+    return 1;
+  }
+  if (mode === "stream") {
+    if (args.includes("--home")) {
+      console.error("stream 绑定只有一个渠道，没有主渠道：去掉 --home");
+      return 1;
+    }
+    const db = openDb(dbPath());
+    try {
+      let label: string;
+      try {
+        label = requestStreamBind(db, profile, flag(args, "--label") ?? "", ttlMin * 60_000).label;
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        return 1;
+      }
+      const botName = await botNameFromBridge(profile);
+      console.log(`bind id: ${PendingBinds.list(db).find((p) => p.mode === "stream" && p.label === label)!.code}   （profile ${profile}，stream 绑定「${label}」，${ttlMin} 分钟内有效，一次性）`);
+      console.log(`\n在飞书里对 ${botName ?? (profile === DEFAULT_PROFILE ? "机器人" : `${profile} 机器人`)} 发（群或私聊，不用 @）：bind ${PendingBinds.list(db).find((p) => p.mode === "stream" && p.label === label)!.code}`);
+      return 0;
+    } finally {
+      db.close();
+    }
+  }
+  const blockId = flag(args, "--block") ?? process.env.REX_BLOCK;
+  if (!blockId) {
+    console.error("请在 Rex 终端里运行（会自动带 REX_BLOCK），或用 --block <id> 指定目标终端。");
     return 1;
   }
   const config = loadConfig();
@@ -133,9 +167,18 @@ async function cmdBindings(args: string[]): Promise<number> {
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
       const names = await channelNames(list);
+      const streams = new Map(((await createBridgeClient(sockPath()).status())?.streams ?? []).map((x) => [`${x.profile}:${x.chatId}`, x]));
+      const inject = list.filter((b): b is InjectBinding => b.mode === "inject");
+      const lives = new Map(inject.map((b, i) => [b, i]));
+      const live = await liveBindings(cli, inject);
+      let i = 0;
       for (const b of list) {
-        const [live] = await liveBindings(cli, [b]);
-        console.log(`${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live!)}${Home.get(db, b.profile, b.block_id) === b.chat_id ? "\t主渠道" : ""}`);
+        if (b.mode === "stream") {
+          const st = streams.get(`${b.profile}:${b.chat_id}`);
+          console.log(`${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? "stream"}\tstream · ${st?.listening ? "监听中" : "无监听者"}`);
+          continue;
+        }
+        console.log(`${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live[i++]!)}${Home.get(db, b.profile, b.block_id) === b.chat_id ? "\t主渠道" : ""}`);
       }
       return 0;
     }
@@ -144,9 +187,15 @@ async function cmdBindings(args: string[]): Promise<number> {
       return 1;
     }
     if (sub === "rm" || sub === "remove") {
-      const n = Bindings.removeChat(db, target);
+      const profiles = [...new Set(Bindings.list(db).filter((b) => b.chat_id === target).map((b) => b.profile))];
+      if (await anotherBridgeIsRunning()) {
+        const client = createBridgeClient(sockPath());
+        for (const profile of profiles) await client.unbind(profile, target); // a stream's listener hears the end of it
+      } else {
+        for (const profile of profiles) Bindings.remove(db, profile, target);
+      }
       Home.clearChat(db, target);
-      console.log(n ? `已解除 ${target}（${n} 个 profile）` : `没有绑定 ${target}`);
+      console.log(profiles.length ? `已解除 ${target}（${profiles.length} 个 profile）` : `没有绑定 ${target}`);
       return 0;
     }
     if (sub === "add") {
@@ -156,6 +205,19 @@ async function cmdBindings(args: string[]): Promise<number> {
         return 1;
       }
       const profile = flag(args, "--profile") ?? DEFAULT_PROFILE;
+      if (flag(args, "--mode") === "stream") {
+        let label: string;
+        try {
+          label = cleanStreamLabel(flag(args, "--label") ?? "");
+        } catch (err) {
+          console.error(err instanceof Error ? err.message : String(err));
+          return 1;
+        }
+        if (await anotherBridgeIsRunning()) await createBridgeClient(sockPath()).unbind(profile, chatId); // out with the old listener first
+        Bindings.add(db, { profile, chat_id: chatId, mode: "stream", label });
+        console.log(`已绑定 ${profile}/${chatId} → stream「${label}」：rex-lark listen --chat ${chatId}`);
+        return 0;
+      }
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
       const sessionId = flag(args, "--session") ?? (await resolveSession(cli, target));
@@ -286,9 +348,11 @@ async function cmdStart(dryRun: boolean): Promise<number> {
   try {
     server = await startLocalServer({
       sockPath: sockPath(),
-      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: connected }),
-      send: (b) => bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? [], b.to),
+      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: connected, streams: bridge.streamStatuses() }),
+      send: (b) => bridge.sendFromAgent(b.chatId ? { profile: b.profile ?? DEFAULT_PROFILE, chatId: b.chatId } : b.blockId!, b.text, b.kind, b.files ?? [], b.to),
       monitor: (on) => bridge.setMonitor(on),
+      inbound: (profile, chats) => bridge.attachListener(profile, chats),
+      unbind: (profile, chatId) => bridge.releaseChat(profile, chatId),
     });
   } catch (err) {
     for (const t of transports.values()) await t.stop();
@@ -325,16 +389,34 @@ async function cmdStart(dryRun: boolean): Promise<number> {
 
 /** `rex-lark reply` / `notify`: hand the text to the running bridge over its Unix socket. */
 async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<number> {
-  const blockId = flag(args, "--block") ?? process.env.REX_BLOCK;
+  const chatId = flag(args, "--chat");
+  const profile = flag(args, "--profile");
+  // --chat addresses a stream binding from anywhere, so the tab the shell happens to sit in does not count
+  const blockId = chatId ? undefined : (flag(args, "--block") ?? process.env.REX_BLOCK);
+  if (chatId && flag(args, "--block")) {
+    console.error("--block 和 --chat 只能给一个");
+    return 1;
+  }
+  if (chatId && flag(args, "--to")) {
+    console.error("stream 绑定只有一个渠道，没有 --to");
+    return 1;
+  }
+  if (profile && !chatId) {
+    console.error("--profile 跟 --chat 一起用");
+    return 1;
+  }
   const files = args.flatMap((a, i) => (args[i - 1] === "--file" ? a.split(",").map((f) => f.trim()).filter(Boolean) : []));
   const to = flag(args, "--to");
-  const text = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--block" && args[i - 1] !== "--file" && args[i - 1] !== "--to").join(" ").trim();
-  if (!blockId || (!text && files.length === 0)) {
+  const text = args
+    .filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--block" && args[i - 1] !== "--file" && args[i - 1] !== "--to" && args[i - 1] !== "--chat" && args[i - 1] !== "--profile")
+    .join(" ")
+    .trim();
+  if ((!blockId && !chatId) || (!text && files.length === 0)) {
     console.log(USAGE);
     return 1;
   }
   try {
-    const body = await createBridgeClient(sockPath()).send({ blockId, text, kind, files, to });
+    const body = await createBridgeClient(sockPath()).send(chatId ? { chatId, profile: profile || DEFAULT_PROFILE, text, kind, files } : { blockId: blockId!, text, kind, files, to });
     if (body.ok) {
       console.log(`已发到飞书${body.channel && body.channel !== body.chatId ? `「${body.channel}」（${body.chatId}）` : `群 ${body.chatId}`}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
       for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);
@@ -346,6 +428,75 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
     console.error(`bridge 未运行或不可达（先 rex-lark start）：${err instanceof Error ? err.message : String(err)}`);
     return 1;
   }
+}
+
+/**
+ * `rex-lark listen`: frames to stdout, one JSON per line, notes to stderr. Exits 0 when the binding
+ * ends, 2 when the binding is not a stream's, 3 when another listener holds it; when the bridge goes
+ * away it reconnects with backoff, so the process survives a restart.
+ */
+async function cmdListen(args: string[]): Promise<number> {
+  const chats = args.flatMap((a, i) => (args[i - 1] === "--chat" ? [a] : []));
+  if (!chats.length) {
+    console.error("listen 需要 --chat <chat_id>（可重复）");
+    return 2;
+  }
+  const profile = flag(args, "--profile") ?? DEFAULT_PROFILE;
+  const client = createBridgeClient(sockPath());
+  const ac = new AbortController();
+  const decoder = new TextDecoder();
+  process.on("SIGINT", () => ac.abort());
+  process.on("SIGTERM", () => ac.abort());
+  let backoff = 1000;
+  while (!ac.signal.aborted) {
+    let res: Awaited<ReturnType<typeof client.inbound>>;
+    try {
+      res = await client.inbound(profile, chats, ac.signal);
+    } catch (err) {
+      if (ac.signal.aborted) return 0;
+      console.error(`bridge 不可达（${err instanceof Error ? err.message : String(err)}），${backoff / 1000} s 后重试`);
+      await Bun.sleep(backoff);
+      backoff = Math.min(backoff * 2, 30_000);
+      continue;
+    }
+    if (res.status !== 200 || !res.body) {
+      console.error(res.status === 409 ? `已有监听者：${res.message}` : res.status === 404 ? `没有 stream 绑定：${res.message}` : `不是 stream 绑定：${res.message}`);
+      return res.status === 409 ? 3 : 2;
+    }
+    backoff = 1000;
+    console.error(`listen：profile ${profile}，${chats.length} 个会话`);
+    const reader = res.body.getReader();
+    const lines = createLineSplitter(64 * 1024);
+    let ended = false;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        for (const line of lines.push(decoder.decode(value, { stream: true }))) {
+          let frame: InboundFrame;
+          try {
+            frame = JSON.parse(line) as InboundFrame;
+          } catch {
+            continue;
+          }
+          if (frame.type === "end") {
+            console.error(`listen：${frame.chatId} 的绑定已解除（${frame.reason}）`);
+            ended = true;
+            ac.abort();
+            break;
+          }
+          if (frame.type === "message") console.log(JSON.stringify(frame));
+        }
+        if (ended) break;
+      }
+    } catch (err) {
+      if (ac.signal.aborted && !ended) return 0;
+      if (ended) break;
+      console.error(`listen：连接断开（${err instanceof Error ? err.message : String(err)}），重连`);
+    }
+    if (ended) return 0;
+  }
+  return 0;
 }
 
 /** Fail here, before a second Feishu connection is opened; `startLocalServer` is the authority on the socket itself. */
@@ -360,8 +511,9 @@ async function botNameFromBridge(profile = DEFAULT_PROFILE): Promise<string | un
 }
 
 /** Ask whoever owns the Unix socket; a refused connection means no bridge is running. */
-async function bridgeStatus(): Promise<string> {
-  const s = await createBridgeClient(sockPath()).status();
+type LiveStatus = Awaited<ReturnType<ReturnType<typeof createBridgeClient>["status"]>>;
+async function bridgeStatus(s?: LiveStatus): Promise<string> {
+  s ??= await createBridgeClient(sockPath()).status();
   if (!s) return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
   const bots = s.profiles?.length ? s.profiles.map((p) => p.botName ?? p.name).join("、") : s.botName;
   return `bridge：运行中（pid ${s.pid}，启动于 ${new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${bots ? `，bot ${bots}` : ""}）`;
@@ -546,7 +698,8 @@ async function cmdStatus(): Promise<number> {
   } catch (err) {
     rexBinError = err instanceof Error ? err.message : String(err);
   }
-  console.log(await bridgeStatus());
+  const live = await createBridgeClient(sockPath()).status();
+  console.log(await bridgeStatus(live));
   const bindings = Bindings.list(db);
   console.log(
     localStatus(db, {
@@ -555,9 +708,10 @@ async function cmdStatus(): Promise<number> {
       profiles: [...new Set([DEFAULT_PROFILE, ...loadProfiles().keys(), ...storedProfiles()])].sort(),
       chatNames: await channelNames(bindings),
       homes: Home.all(db),
+      streams: live?.streams,
     }),
   );
-  const tabs = [...new Map(bindings.map((b) => [b.block_id, b])).values()];
+  const tabs = [...new Map(bindings.filter((b): b is InjectBinding => b.mode === "inject").map((b) => [b.block_id, b])).values()];
   if (tabs.length && rexBin) {
     console.log("终端现状：");
     for (const l of await liveBindings(new RexCli(rexBin), tabs)) console.log(formatLiveBinding(l));
@@ -621,6 +775,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdAgentSend("reply", rest);
     case "notify":
       return cmdAgentSend("notify", rest);
+    case "listen":
+      return cmdListen(rest);
     case "launchd":
       return cmdLaunchd(rest[0] ?? "");
     case "monitor":

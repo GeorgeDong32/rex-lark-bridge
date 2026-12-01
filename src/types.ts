@@ -43,23 +43,41 @@ export interface ProcessInfo {
   ancestors?: ProcInfo[] | null;
 }
 
-/** A Feishu chat bound to one Rex block: the tab that ran `rex-lark bind`. `profile` is the bot identity the chat is bound under. */
-export interface Binding {
+type BindingBase = {
+  /** The bot identity the chat is bound under. */
   profile: string;
   chat_id: string;
-  block_id: string;
-  session_id: string;
-  path: string;
   label: string | null;
   bound_at: number;
+};
+
+/** A chat bound to a Rex block: inbound is typed into that tab. */
+export interface InjectBinding extends BindingBase {
+  mode: "inject";
+  block_id: string;
+  session_id: string;
+  /** The tab's workspace (git root), for display. */
+  path: string;
 }
+
+/** A chat bound to no tab: inbound is streamed to whichever process runs `rex-lark listen --chat`. */
+export interface StreamBinding extends BindingBase {
+  mode: "stream";
+  block_id: null;
+  session_id: null;
+  path: "";
+}
+
+/** Where a chat's inbound goes: a Rex tab, or a stream a process reads. */
+export type Binding = InjectBinding | StreamBinding;
 
 /** One-time code from `rex-lark bind`, redeemed by `bind <code>` sent to the same profile's bot. */
 export interface PendingBind {
   code: string;
   profile: string;
-  block_id: string;
-  session_id: string;
+  mode: "inject" | "stream";
+  block_id: string | null;
+  session_id: string | null;
   path: string;
   label: string | null;
   created_at: number;

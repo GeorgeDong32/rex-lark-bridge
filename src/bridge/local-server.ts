@@ -16,6 +16,10 @@ export interface LocalServerOptions {
   /** `rex-lark monitor on` arrives here so the broadcast and its Done suppression run in-process; off only flips the switch. */
   monitor?: (on: boolean) => Promise<MonitorBroadcast | null>;
   send: (body: SendRequest) => Promise<SendResponse>;
+  /** `rex-lark listen --chat …`: takes the listener slots and answers with the stream the frames go into. */
+  inbound?: (profile: string, chats: string[]) => { status: 200; stream: ReadableStream<Uint8Array> } | { status: 400 | 404 | 409; message: string };
+  /** `rex-lark bindings rm` while the bridge runs, so a stream's listener hears the end of it. */
+  unbind?: (profile: string, chatId: string) => Promise<SendResponse>;
 }
 
 /** Something answers on the socket, or something is there that neither answers nor is clearly stale: the file is left alone. */
@@ -78,18 +82,31 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
         if (typeof (body.body as { on?: unknown } | null)?.on !== "boolean") return new Response("on (boolean) required\n", { status: 400 });
         return Response.json((await opts.monitor((body.body as { on: boolean }).on)) ?? { ok: true });
       }
+      const streamed = streamRoutes(opts, server, req, url);
+      if (streamed) return streamed;
       if (url.pathname !== ROUTES.send) return new Response("not found\n", { status: 404 });
       if (req.method !== "POST") return new Response("method not allowed\n", { status: 405 });
       const body = await readJsonBody(req);
       if (!body.ok) return bodyError(body);
-      const b = (body.body ?? {}) as { blockId?: unknown; text?: unknown; kind?: unknown; files?: unknown; to?: unknown };
+      const b = (body.body ?? {}) as { blockId?: unknown; chatId?: unknown; profile?: unknown; text?: unknown; kind?: unknown; files?: unknown; to?: unknown };
       const files = Array.isArray(b.files) ? b.files : [];
-      if (typeof b.blockId !== "string" || typeof b.text !== "string") return new Response("blockId and text required\n", { status: 400 });
+      if (typeof b.text !== "string") return new Response("text required\n", { status: 400 });
+      const byChat = typeof b.chatId === "string" && b.chatId.length > 0 && b.chatId.length <= 128;
+      const byBlock = typeof b.blockId === "string" && b.blockId.length > 0;
+      if (byChat === byBlock) return new Response("exactly one of blockId or chatId required\n", { status: 400 });
+      if (byChat && b.profile !== undefined && (typeof b.profile !== "string" || b.profile.length > 64)) return new Response("profile: at most 64 characters\n", { status: 400 });
+      if (byChat && b.to !== undefined) return new Response("to is for a tab with several channels; a stream binding has one\n", { status: 400 });
       if (!b.text && files.length === 0) return new Response("text or files required\n", { status: 400 });
       if (files.length > MAX_AGENT_FILES || files.some((f) => typeof f !== "string")) return new Response(`files: at most ${MAX_AGENT_FILES} paths\n`, { status: 400 });
       if (b.to !== undefined && (typeof b.to !== "string" || b.to.length > 128)) return new Response("to: a channel label or chat id, at most 128 characters\n", { status: 400 });
       const kind = b.kind === "notify" ? "notify" : "reply";
-      const result = await opts.send({ blockId: b.blockId, text: b.text, kind, files: files as string[], to: b.to });
+      const result = await opts.send({
+        ...(byChat ? { chatId: b.chatId as string, profile: b.profile as string | undefined } : { blockId: b.blockId as string }),
+        text: b.text,
+        kind,
+        files: files as string[],
+        to: b.to as string | undefined,
+      });
       return Response.json(result, { status: result.ok ? 200 : 409 });
     },
   });
@@ -99,4 +116,33 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<{ stop
       rmSync(opts.sockPath, { force: true });
     },
   };
+}
+
+/** Routes for `rex-lark listen` and `bindings rm`; after the status and monitor routes. */
+function streamRoutes(
+  opts: LocalServerOptions,
+  server: ReturnType<typeof Bun.serve>,
+  req: Request,
+  url: URL,
+): Response | Promise<Response> | null {
+  if (url.pathname === ROUTES.inbound && req.method === "GET") {
+    if (!opts.inbound) return new Response("not supported\n", { status: 404 });
+    const profile = url.searchParams.get("profile") ?? "rex";
+    const chats = url.searchParams.getAll("chat").filter((c) => c.length > 0);
+    if (!chats.length || chats.length > 32 || chats.some((c) => c.length > 128)) return new Response("chat: one to 32 chat ids, at most 128 characters each\n", { status: 400 });
+    const r = opts.inbound(profile, chats);
+    if (!("stream" in r)) return new Response(`${r.message}\n`, { status: r.status });
+    server.timeout(req, 0);
+    return new Response(r.stream, { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } });
+  }
+  if (url.pathname === ROUTES.unbind && req.method === "POST") {
+    if (!opts.unbind) return new Response("not supported\n", { status: 404 });
+    return readJsonBody(req).then((body) => {
+      if (!body.ok) return bodyError(body);
+      const b = (body.body ?? {}) as { profile?: unknown; chatId?: unknown };
+      if (typeof b.chatId !== "string" || !b.chatId) return new Response("chatId required\n", { status: 400 });
+      return opts.unbind!(typeof b.profile === "string" && b.profile ? b.profile : "rex", b.chatId).then(Response.json);
+    });
+  }
+  return null;
 }

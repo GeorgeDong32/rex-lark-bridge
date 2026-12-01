@@ -42,8 +42,9 @@
 - **profile（身份）**：一个飞书应用 = 一个 bot。`rex` 是默认身份，凭据走 `LARK_APP_ID` / `LARK_APP_SECRET` 环境变量（存量 shell / launchd 不动）；其他 profile 用 `rex-lark profile add <名字> --env-file <.env>` 把凭据拷进 `~/.config/rex-lark/profiles.json`（600）。**身份是绑定的属性，不是每条消息的选择**：bridge 为每个 profile 各开一条 websocket，消息到达哪个 bot 就只路由给该 profile 档下的绑定；出站按发起 block 的绑定选 profile，`rex-lark reply` / `notify` 不需要新参数。
 - **渠道（channel）/ 主渠道（home）**：同一终端在同一 profile 下可绑多个会话，每个会话是一个渠道；主渠道是终端的属性（settings 表 `home:<profile>:<block>` → chat_id，`bind --home` 或聊天里的 `home` 命令设置）。出站不带 `--to`：`reply` 回到该终端最近一条入站消息所在的渠道（`REPLY_TARGET_TTL_MS` 内），`notify` 与状态卡发主渠道；只绑一个会话时就是它；`--to <chat_id | home>` 指定——渠道名只用于显示，群名会重复会改，寻址只认 id；多渠道且无主渠道时 reply / notify 拒绝并列出渠道，状态卡发最新绑定的渠道并记日志。多渠道终端的入站前缀带渠道名。渠道名实时查 `GET /im/v1/chats/:id`（每个 transport 缓存 10 分钟），私聊显示「私聊」。同一群绑了多个身份时，入站 mention 的 open_id 若属于本桥的另一个身份（启动时各 transport 用 `/bot/v3/info` 报的），这边不投递、记日志；@ 人或没 @ 则各进各的终端。
 - **终端（block）**：Rex 的一个 tab，`block:<uuid>`，事件里带 `session_id`。`REX_BLOCK` 环境变量在每个 tab 里自动存在。
-- **绑定（binding）**：`bindings((profile, chat_id) PK → block_id)`。同一 profile 下一个群对应恰好一个终端，再 bind 另一个终端就是切换；一个终端只能属于一个 profile（在另一个 profile 里 bind 它会被拒绝，先 unbind）。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入。
-- **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。
+- **绑定（binding）与投递方式（mode）**：`bindings((profile, chat_id) PK → mode, block_id | NULL)`。`inject` 指向一个 Rex tab（入站敲进终端）；`stream` 不指向任何终端（入站进桥内队列，由跑 `rex-lark listen --chat <chat_id>` 的进程读取，守护进程 / GUI agent / 脚本都可以）。同一 profile 下一个群对应恰好一个绑定，再 bind 就是切换；**跨模式切换要先 unbind**（群已有终端绑定时 stream 码被拒，反之亦然）。一个终端只能属于一个 profile（在另一个 profile 里 bind 它会被拒绝）。**绑定即准入**：只有被绑定终端的状态会发卡，只有被绑定终端会收到注入；stream 绑定没有状态卡、blocked、Done、monitor 广播和主渠道——那些都是终端的事。CWD / workspace 从来不是绑定的键，只用于显示，所以同一 workspace 里的一个终端 agent 和一个进程 agent 各绑各的会话互不干扰。
+- **bind id**：`rex-lark bind` 在目标终端里生成的一次性 6 位码（10 分钟有效），群里 `@bot bind <id>` 兑换成绑定。发起 bind 的终端就是被绑定的终端，所以不需要按目录猜。`rex-lark bind --mode stream --label <名字>` 在任何目录都能跑：码兑换成 stream 绑定，不涉及终端。
+- **stream 的监听者（listener）**：一个 stream 绑定同一时刻只允许一个 `listen` 连接（后来的 409）。监听者不在线时入站在桥内缓存（`STREAM_BUFFER_MAX` 50 条 / `STREAM_BUFFER_TTL_MS` 30 分钟，超出丢最旧、计数进 `status`），上线先补发再实时。协议是 Unix socket 上的长连接 `GET /v1/inbound?chat=<id>&profile=<p>`，一行一个 JSON（`hello` / `message` / `end`）；客户端断开靠 `req.signal` 与流的 `cancel()` 感知（实测 SIGKILL 也能感知）；Bun 的 `idleTimeout` 实测不掐静默的流式响应，仍对该请求 `server.timeout(req, 0)` 保险。
 - **卡片平铺**：状态卡片、`notify`、终端退出通知是群里的顶层消息，平铺好读；`reply`（含 `--file`）与命令确认、"注入失败"作为对你那条消息的回复贴在下面（`postCard(…, replyTo)` 嵌套）。通道层已关 `requireMention`，群里不用 @：每条消息都经 `onNewMention` / `onNewMessage` 到达同一个 handler。
 
 ---
@@ -72,9 +73,10 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/commands.ts` | 纯函数：命令解析、入站文本规范化、bind 码生成（Lark 的 thread id 文法只在 `lark.ts` 里） |
 | `profiles.ts` | profile 清单：`rex` 来自环境变量，其余来自 `profiles.json`（600）；`parseEnvFile`、`isKnownProfile` |
 | `bridge/channels.ts` | 主渠道的存取（settings）与 `pickChannel`：`--to <chat_id \| home>` 的解析与缺省规则 |
-| `bridge/bind.ts` | `rex-lark bind [--profile]`：为 tab 铸带 profile 的一次性码并登记 pending_bind |
+| `bridge/bind.ts` | `rex-lark bind [--profile] [--mode inject\|stream]`：为 tab 或 stream 铸带 profile 的一次性码并登记 pending_bind |
+| `bridge/stream.ts` | stream 绑定的入站队列：每个绑定一个监听者槽位、有界短期缓存、`hello` / `message` / `end` 帧 |
 | `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处） |
-| `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`；启动前探测 socket 防多实例 |
+| `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`、`GET /v1/inbound`（流）、`POST /v1/unbind`；启动前探测 socket 防多实例 |
 | `bridge/bridge-client.ts` | CLI 侧的 socket client：`status()` / `send()` / `monitor()` |
 | `bridge/capture-clean.ts` | 纯函数：去 ANSI、去框线、折叠空行、截断、Lark markdown 转义、活码打码 |
 | `bridge/cards.ts` | 纯函数：状态卡片 / agent 消息卡片 / 通知卡片的 `CardSpec` |
@@ -107,15 +109,15 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 
 ### 5.2 绑定流程（bind id）
 1. 用户在目标终端里（通常是对 agent 说"绑一下"）运行 `rex-lark bind`：读 `$REX_BLOCK`，`block call process` 取 cwd → `workspaceRoot`（git 根，无 `.git` 取 cwd）作 `path`、目录名作 `label`，生成 6 位码（去掉 0/O/1/I）写 `pending_binds`，10 分钟过期。bridge 启动时经 `/bot/v3/info` 取一次 bot 名；CLI 向 bridge 要 bot 名后打印：`bind id: K7Q2XF` 和"在飞书里对 {bot 名} 发（群或私聊，不用 @）：bind K7Q2XF"——一行可直接复制，不带 @（纯文本粘贴的 @ 不会被当成提及，名字含空格还会扰乱命令解析）。
-2. 群里 `@bot bind K7Q2XF`：归一化（大小写、连字符）→ 查 `pending_binds` → 发起终端还活着（否则作废并提示重来）→ `bindings` 以 `chat_id` 为主键写入（同一群再 bind 即切换）→ 删 pending → 回"✅ 已绑定 {label}（终端 {短 id}）→ 本群"。
+2. 群里 `@bot bind K7Q2XF`：归一化（大小写、连字符）→ 查 `pending_binds` → 本群已有另一模式的绑定则拒绝（先 unbind）→（inject 码）发起终端还活着（否则作废并提示重来）→ `bindings` 以 `(profile, chat_id)` 为主键写入（同一群再 bind 即切换）→ 删 pending → 回"✅ 已绑定 {label}（终端 {短 id}）→ 本群"；（stream 码）不需要终端，回 listen / reply 的 `--chat` 用法。
 3. `@bot unbind`：删绑定。`@bot status`：绑定、待确认的 bind id。
 
 ### 5.3 入站（飞书 → Rex）
 **不需要 @**：群与终端一一对应，群里每句话都该进终端。adapter 底层 `@larksuite/channel` 默认 `requireMention: true`，而 adapter 的公开配置关不掉它，于是用它标 `@internal` 的 `channelFactory` 注入 `policy: { requireMention: false, dmMode: "open" }`（依赖版本全部锁死；单聊同样可以 bind，bot 的私聊就是一个普通 `oc_` 会话）。@ 消息进 `onNewMention`，其余进 `onNewMessage`（无过滤 pattern），汇到同一个 handler；bridge 从不订阅线程。**前提**：飞书应用要有「接收群聊中所有消息」权限（`im:message.group_msg`），否则飞书根本不会把不 @ 的消息推给 bot——init 后实测，缺了要去开发者后台加权限并发版。bridge 自己发的消息（`authorIsMe`）跳过，避免自问自答。
 
-1. 第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `monitor` / `help`；未绑定的会话只响应 `bind` / `help`）→ 走 §5.2 命令，不注入（消息里带 @ 时先剥掉 @）。
-2. `chat_id` 查 `bindings` → 被绑定终端；没有绑定静默忽略。
-3. 文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
+1. 第一个词 ∈ 命令集（`bind` / `unbind` / `status` / `monitor` / `home` / `help`；未绑定的会话只响应 `bind` / `help`）→ 走 §5.2 命令，不注入（消息里带 @ 时先剥掉 @）。@ 了本桥另一个身份 bot 的消息（按 mention 的 open_id 判断）不投递、只记日志。
+2. `chat_id` 查 `bindings`；是 `stream` 绑定则不敲终端：附件下载后打包成一帧 `message`（文本保留换行，只剥 @ 与控制字符；`resources[]` 带本地 `path` 或 `error`）推给监听者并贴 OK 反应，没有监听者只缓存。
+3. （inject）被绑定终端不存在则静默忽略。文本规范化：去 @、换行与连续空白压成单空格；空则忽略。
 4. **附件**：消息带 `resources[{type, fileKey, name}]`（adapter 从原始事件解析，图片在文本里只剩 `![image](key)` 占位）→ bridge 调 transport 的 `fetchResources` 下载到 `inbox/`，占位从文本里剥掉，路径拼进文本末尾（`附件 N 个：/path… ，用 read 查看`）；纯图消息文本为"发了 N 个附件"。
 5. **注入模板**：注入的是单行 `inboundTemplate`（默认 `【rex-lark 飞书投递】（默认用 rex-lark reply 回复）{text}`——提示放在用户文字**前面**且写成"默认"，用户在文字里明确要求"在终端回复"时不会被盖掉，知道发送者时前缀为 `【rex-lark 飞书投递·名字】`），没装 skill 的 agent 也知道该用 `rex-lark reply` 回；详细约定在 `skill/SKILL.md`。bridge 记住每个群最近一条消息。
 6. **存活与归属校验**：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的 `foreground.pid` ≠ `program_status` 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"（防止文字 + Enter 落进 shell 被当命令执行）。
@@ -123,7 +125,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 8. 成功 → `transport.react(chatId, messageId, "OK")`，只表示"已送进终端"；agent `rex-lark reply` 引用回复该消息后撤掉（`removeReaction`）。
 
 ### 5.4 agent → 飞书（`rex-lark reply` / `notify`）
-CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；bridge 查绑定 → 无标题卡片**引用回复**该群最近 30 分钟内最后一条消息（`replyTo`），没有则顶层；`📢 通知` 始终顶层。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
+CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.config/rex-lark/bridge.sock`，`/v1/send {blockId, text, kind}`）；stream 绑定的进程用 `--chat <chat_id> [--profile <名字>]` 代替（`{chatId, profile, text, kind}`，与 `blockId` 二选一，没有 `to`，也不看 shell 里的 `REX_BLOCK`），卡片 footer 为 `{label} · stream-{短 chat id} on {host}`。bridge 查绑定 → 无标题卡片**引用回复**该群最近 30 分钟内最后一条消息（`replyTo`），没有则顶层；`📢 通知` 始终顶层。文本按 Lark markdown 原样透传（agent 自己写的）。bridge 没在跑或终端没绑定，CLI 非零退出并说明原因。
 
 ### 5.5 启动与恢复
 1. 读 config、打开 db、校验凭据存在（dry-run 跳过）。
@@ -136,27 +138,29 @@ CLI 在终端里读 `$REX_BLOCK`，`POST` 到 bridge 的 Unix socket（`~/.confi
 ## 6. 数据与配置
 
 ```sql
--- 一个 profile 里一个群恰好绑定一个终端（发起 rex-lark bind 的那个）；schema v2，存量行迁移为 profile rex
+-- 一个 profile 里一个群恰好一个绑定；mode 决定入站去哪：inject = 一个 Rex tab，stream = 桥内队列
 CREATE TABLE bindings (
   profile    TEXT NOT NULL DEFAULT 'rex',
   chat_id    TEXT NOT NULL,
-  block_id   TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  path       TEXT NOT NULL,      -- 工作区（git 根），只用于显示
+  mode       TEXT NOT NULL DEFAULT 'inject' CHECK (mode IN ('inject', 'stream')),
+  block_id   TEXT,                      -- inject 必填，stream 为 NULL
+  session_id TEXT,
+  path       TEXT NOT NULL DEFAULT '',  -- 工作区（git 根），只用于显示
   label      TEXT,
   bound_at   INTEGER NOT NULL,
   PRIMARY KEY (profile, chat_id)
 );
--- 本机全局设置：monitor = on|off（本地轮次结束是否也发 Done）
+-- 本机全局设置：monitor = on|off（本地轮次结束是否也发 Done）；home:<profile>:<block> → chat_id（主渠道）
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE INDEX idx_bindings_block ON bindings(block_id);
+CREATE INDEX idx_bindings_block ON bindings(block_id) WHERE block_id IS NOT NULL;
 -- rex-lark bind 生成、同一 profile 的机器人收到 bind <code> 时兑换的一次性码
 CREATE TABLE pending_binds (
   code       TEXT PRIMARY KEY,
   profile    TEXT NOT NULL DEFAULT 'rex',
-  block_id   TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  path       TEXT NOT NULL,
+  mode       TEXT NOT NULL DEFAULT 'inject' CHECK (mode IN ('inject', 'stream')),
+  block_id   TEXT,                      -- stream 码为 NULL
+  session_id TEXT,
+  path       TEXT NOT NULL DEFAULT '',
   label      TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
@@ -171,7 +175,7 @@ CREATE TABLE block_state (
 );
 ```
 
-schema 版本记在 `PRAGMA user_version`（现为 2）。v1 → v2 在一个事务里重建 `bindings` / `pending_binds` 并给每行写 `profile = 'rex'`，其他表不动；比本版本新的库直接拒绝打开。迁移前先备份 `state.db`。
+schema 版本记在 `PRAGMA user_version`（现为 3），每步迁移一个事务，链式执行（v1 → v2 → v3）：v1 → v2 重建 `bindings` / `pending_binds` 并给每行写 `profile = 'rex'`；v2 → v3 再重建一次，加 `mode`（存量行全是 `inject`），`block_id` / `session_id` 改为可空；其他表不动。比本版本新的库直接拒绝打开。迁移前先备份 `state.db`。
 
 `~/.config/rex-lark/config.json`（非敏感项）：
 ```json
