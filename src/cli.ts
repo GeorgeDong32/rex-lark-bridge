@@ -333,7 +333,10 @@ export async function serveBridge(deps: ServeBridgeDeps, opts: { watch: boolean;
     server = await startLocalServer({
       sockPath: deps.sockPath,
       status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: deps.identity, streams: bridge.streamStatuses() }),
-      send: (b) => bridge.sendFromAgent(b.chatId ? { profile: b.profile ?? DEFAULT_PROFILE, chatId: b.chatId } : b.blockId!, b.text, b.kind, b.files ?? [], b.to),
+      send: (b) =>
+        b.chatId !== undefined
+          ? bridge.sendFromAgent({ profile: b.profile ?? DEFAULT_PROFILE, chatId: b.chatId }, b.text, b.kind, b.files ?? [])
+          : bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? [], b.to),
       monitor: (on) => bridge.setMonitor(on),
       inbound: (profile, chats) => bridge.attachListener(profile, chats),
       unbind: (profile, chatId) => bridge.releaseChat(profile, chatId),

@@ -61,9 +61,9 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 
 | 文件（`src/`） | 职责 |
 | --- | --- |
-| `cli.ts` | 子命令 `init` / `bind` / `start [--dry-run]` / `status` / `bindings` / `send` / `reply` / `notify` / `monitor` / `launchd` / `skill`；只做参数解析、组装依赖和打印 |
+| `cli.ts` | 子命令 `init` / `bind` / `listen` / `start [--dry-run]` / `status` / `bindings` / `send` / `reply` / `notify` / `monitor` / `launchd` / `skill`；只做参数解析、组装依赖和打印；`serveBridge` 是 socket ↔ bridge 的唯一 adapter（`cmdStart` 与测试 harness 共用）；入口在 `import.meta.main` 下，测试直接调 `main(argv)` |
 | `config.ts` | `~/.config/rex-lark/config.json` 读写、默认值、校验；凭据只从 env 读 |
-| `db.ts` | `bun:sqlite` 打开、建表；bindings / pending_binds / block_state / settings 的 CRUD |
+| `db.ts` | `bun:sqlite` 打开、建表与迁移链；`Bindings.bind` 是绑定产生的唯一入口（一会话一绑定、跨模式先 unbind、一终端一身份都在这里），`list` / `byChat` / `byBlock` / `remove`；pending_binds / block_state / settings 的 CRUD |
 | `rex-bin.ts` | 解析 rex 可执行文件：`config.rexBin` → `$REX_BIN_DIR/rex` → `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex` → `PATH`；短 id |
 | `bridge/rex-cli.ts` | 唯一的 Rex 出口：`events()` 流、`capture()`、`inspectBlock()`、`blockProcess()`、`programStatus()`、`listSessions()`、`listBlocks()`、`send()`、`sendKey()` |
 | `bridge/rex-terminal.ts` | 对一个终端 tab 做事：workspace 解析、读屏幕、注入一行（剥控制字符、owner 校验、type→Enter→校验、按 tab 串行） |
@@ -75,7 +75,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/channels.ts` | 主渠道的存取（settings）与 `pickChannel`：`--to <chat_id \| home>` 的解析与缺省规则 |
 | `bridge/bind.ts` | `rex-lark bind [--profile] [--mode inject\|stream]`：为 tab 或 stream 铸带 profile 的一次性码并登记 pending_bind |
 | `bridge/stream.ts` | stream 绑定的入站队列：每个绑定一个监听者槽位、有界短期缓存、`hello` / `message` / `end` 帧 |
-| `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处） |
+| `bridge/protocol.ts` | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处）；`SendRequest` 是互斥的判别联合（tab 或 chat，不能都有），`parseSendRequest` 是唯一检查请求形状的地方 |
 | `bridge/local-server.ts` | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`、`GET /v1/inbound`（流）、`POST /v1/unbind`；启动前探测 socket 防多实例 |
 | `bridge/bridge-client.ts` | CLI 侧的 socket client：`status()` / `send()` / `monitor()` |
 | `bridge/capture-clean.ts` | 纯函数：去 ANSI、去框线、折叠空行、截断、Lark markdown 转义、活码打码 |
