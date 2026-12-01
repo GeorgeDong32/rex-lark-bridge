@@ -408,18 +408,12 @@ export class Bridge {
         if (pending.profile !== profile) {
           return reply(`这个 bind id 属于 profile ${pending.profile}，请对那个机器人发送 bind ${code}。`);
         }
-        const existing = Bindings.byChat(db, profile, msg.chatId);
-        if (existing && existing.mode !== pending.mode) {
-          return reply(
-            existing.mode === "inject"
-              ? `本群已绑定为终端绑定（${escapeLarkMarkdown(existing.label ?? existing.path)}），换成 stream 绑定前先 unbind。`
-              : `本群已绑定为 stream 绑定（${escapeLarkMarkdown(existing.label ?? "")}），换成终端绑定前先 unbind。`,
-          );
-        }
+        const input = pending.mode === "stream" ? { profile, chat_id: msg.chatId, mode: "stream" as const, label: pending.label } : { profile, chat_id: msg.chatId, block_id: pending.block_id!, session_id: pending.session_id!, path: pending.path, label: pending.label };
+        const bound = Bindings.bind(db, input);
+        if (!bound.ok) return reply(escapeLarkMarkdown(bound.reason));
         if (pending.mode === "stream") {
           PendingBinds.remove(db, code);
           this.streams.forget(profile, msg.chatId);
-          Bindings.add(db, { profile, chat_id: msg.chatId, mode: "stream", label: pending.label });
           const profileArg = profile === DEFAULT_PROFILE ? "" : ` --profile ${profile}`;
           return reply(
             `✅ 已绑定 ${escapeLarkMarkdown(pending.label ?? "stream")} → 本群（stream）。\n` +
@@ -427,21 +421,10 @@ export class Bridge {
           );
         }
         if (!(await cli.inspectBlock(pending.block_id!, pending.session_id!).catch(() => null))) {
+          Bindings.remove(db, profile, msg.chatId);
           PendingBinds.remove(db, code);
           return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。");
         }
-        const elsewhere = Bindings.byBlock(db, pending.block_id!);
-        if (elsewhere && elsewhere.profile !== profile) {
-          return reply(`终端 ${shortId(pending.block_id!)} 已绑定为 profile ${elsewhere.profile}（${escapeLarkMarkdown(elsewhere.label ?? elsewhere.path)}），一个终端只能有一个身份：先在那个群 unbind。`);
-        }
-        Bindings.add(db, {
-          profile,
-          chat_id: msg.chatId,
-          block_id: pending.block_id!,
-          session_id: pending.session_id!,
-          path: pending.path,
-          label: pending.label,
-        });
         if (wantsHome) Home.set(db, profile, pending.block_id!, msg.chatId);
         PendingBinds.remove(db, code);
         return reply(

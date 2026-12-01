@@ -6,7 +6,7 @@ import { requestBind } from "../src/bridge/bind.ts";
 import { createRexTerminal } from "../src/bridge/rex-terminal.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness } from "./harness.ts";
+import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InboundMessage } from "../src/bridge/transport.ts";
@@ -51,7 +51,7 @@ async function setup(
     ...cliOverrides,
   });
   const db = openDb(":memory:");
-  if (bound) Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+  if (bound) seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   if (monitored) Monitor.set(db, true);
   const transports = new Map(profiles.map((p) => [p, recordingTransport(h, p)]));
   h.posted = h.byProfile[DEFAULT_PROFILE]!;
@@ -476,8 +476,8 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
 
   test("a message arriving on a profile routes only to that profile's binding, both directions", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, both);
-    Bindings.add(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
+    seed(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
+    seed(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
     await h.emitAs("alt", inbound("给 alt 的话", { messageId: "om_alt" }));
     await h.emitAs("rex", inbound("给 rex 的话", { messageId: "om_rex" }));
     expect(h.injected).toEqual([BLOCK2, BLOCK]);
@@ -490,7 +490,7 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
 
   test("rex-lark reply / notify leave through the binding's own profile", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, both);
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
+    seed(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
     await h.emitAs("alt", inbound("问题", { messageId: "om_alt_q" }));
     const r = await bridge.sendFromAgent(BLOCK2, "回答", "reply");
     expect(r.ok).toBe(true);
@@ -530,8 +530,8 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
 
   test("unbind from one profile leaves the other profile's binding alone", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, both);
-    Bindings.add(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
+    seed(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
+    seed(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
     await h.emitAs("alt", inbound("unbind"));
     expect(Bindings.byChat(db, "alt", CHAT)).toBeNull();
     expect(Bindings.byChat(db, "rex", CHAT)?.block_id).toBe(BLOCK);
@@ -544,7 +544,7 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
 
   test("a profile with no binding logs the message and does nothing else", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, both);
-    Bindings.add(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
+    seed(db, { profile: "rex", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rex-tab" });
     await h.emitAs("alt", inbound("有人对 alt 说话"));
     expect(h.injected).toEqual([]);
     expect(h.byProfile.alt!.cards).toHaveLength(0);
@@ -556,7 +556,7 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
 
   test("status and unbound-chat replies name the profile the message arrived on", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, both);
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
+    seed(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
     await h.emit(inbound("monitor on"));
     expect(h.posted.texts[0]).toContain("本群未绑定");
     await h.emitAs("alt", inbound("status"));
@@ -568,7 +568,7 @@ describe("Bridge profiles (identity is a property of the binding)", () => {
 
   test("a binding whose profile is not connected: replies fail with a reason, cards are logged not sent", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, [DEFAULT_PROFILE]);
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "alt-tab" });
+    seed(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "alt-tab" });
     const r = await bridge.sendFromAgent(BLOCK, "回答", "reply");
     expect(r).toEqual({ ok: false, reason: expect.stringContaining("profile alt 未连接") });
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
@@ -586,8 +586,8 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
   };
   const ALT = "alt";
   const twoChannels = (db: ReturnType<typeof openDb>) => {
-    Bindings.add(db, { profile: ALT, chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
-    Bindings.add(db, { profile: ALT, chat_id: "oc_dm", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    seed(db, { profile: ALT, chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    seed(db, { profile: ALT, chat_id: "oc_dm", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
     Home.set(db, ALT, BLOCK, "oc_dm");
   };
 
@@ -632,8 +632,8 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
 
   test("several channels and no home: reply is refused with the fix, cards go to the newest channel with a log line", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, [ALT]);
-    Bindings.add(db, { profile: ALT, chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
-    Bindings.add(db, { profile: ALT, chat_id: "oc_dm", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    seed(db, { profile: ALT, chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    seed(db, { profile: ALT, chat_id: "oc_dm", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
     const r = await bridge.sendFromAgent(BLOCK, "x", "reply");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain("还没设主渠道");
@@ -714,7 +714,7 @@ describe("Bridge channels: a tab with one channel behaves exactly as before", ()
   test("with several channels, a label lookup that fails falls back to the chat id and addressing still works", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, ["alt"]);
     delete h.chatLabels.oc_group;
-    Bindings.add(db, { profile: "alt", chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    seed(db, { profile: "alt", chat_id: "oc_group", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
     expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [], "oc_group")).toMatchObject({ ok: true, channel: "oc_group" });
     expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [], "Group")).toMatchObject({ ok: false });
     await bridge.stop();
@@ -726,7 +726,7 @@ describe("Bridge shared chat (one group, two identities): a message that @-names
     const { h, bridge, db } = await setup({}, {}, true, false, [DEFAULT_PROFILE, "alt"]);
     h.botIds = { [DEFAULT_PROFILE]: "ou_rex", alt: "ou_alt" };
     await bridge.bindInbound();
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
+    seed(db, { profile: "alt", chat_id: CHAT, block_id: BLOCK2, session_id: SESSION, path: CWD, label: "alt-tab" });
     await h.emit(inbound("@alt 查一下", { mentions: [{ openId: "ou_alt", name: "alt" }] }));
     await h.emitAs("alt", inbound("@alt 查一下", { mentions: [{ openId: "ou_alt", name: "alt" }], messageId: "om_2" }));
     await h.emit(inbound("@alt bind 7BNSN2", { mentions: [{ openId: "ou_alt", name: "alt" }], messageId: "om_3" }));
@@ -756,7 +756,7 @@ async function pump(stream: ReadableStream<Uint8Array>, frames: InboundFrame[], 
 describe("Bridge stream bindings: a process outside any tab serves a chat", () => {
   test("inbound waits for a listener, reaches it as frames (line breaks kept), reacts only when delivered live, and never types into a tab", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, [DEFAULT_PROFILE]);
-    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
     await h.emit(inbound("第一行\n第二行", { messageId: "om_s1" }));
     expect(h.injected).toEqual([]);
     expect(h.posted.reactions).toEqual([]);
@@ -775,14 +775,14 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     expect(h.labelLookups).toEqual([]);
     expect(bridge.attachListener(DEFAULT_PROFILE, [CHAT]).status).toBe(409);
     expect(bridge.attachListener(DEFAULT_PROFILE, ["oc_none"]).status).toBe(404);
-    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: "oc_tab", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: "oc_tab", block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
     expect(bridge.attachListener(DEFAULT_PROFILE, [CHAT, "oc_tab"])).toMatchObject({ status: 400, message: expect.stringContaining("oc_tab") });
     await bridge.stop();
   });
 
   test("reply --chat sends as the binding's profile, nested under the latest frame, with a stream footer; unbind ends the listener", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, ["alt"]);
-    Bindings.add(db, { profile: "alt", chat_id: CHAT, mode: "stream", label: "daemon" });
+    seed(db, { profile: "alt", chat_id: CHAT, mode: "stream", label: "daemon" });
     const res = bridge.attachListener("alt", [CHAT]);
     const frames: InboundFrame[] = [];
     await h.emitAs("alt", inbound("问", { messageId: "om_q" }));
@@ -812,7 +812,7 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     expect(PendingBinds.get(db, "STRM01")).not.toBeNull();
     const req = await requestBind(db, createRexTerminal(fakeCli(), { ...DEFAULT_CONFIG, log: () => {} }), BLOCK, SESSION);
     Bindings.remove(db, DEFAULT_PROFILE, CHAT);
-    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
     await h.emit(inbound(`bind ${req.code}`, { messageId: "om_c2" }));
     expect(h.posted.texts.at(-1)).toContain("本群已绑定为 stream 绑定");
     await h.emit(inbound("home", { messageId: "om_c3" }));
@@ -828,7 +828,7 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
 
   test("status lists a stream binding with its listener state", async () => {
     const { bridge, db } = await setup({}, {}, false, false, [DEFAULT_PROFILE]);
-    Bindings.add(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
     const idle = localStatus(db, { credentials: "missing", streams: bridge.streamStatuses() });
     expect(idle).toContain(`${CHAT} → daemon：stream · 无监听者`);
     bridge.attachListener(DEFAULT_PROFILE, [CHAT]);

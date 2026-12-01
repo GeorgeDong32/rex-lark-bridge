@@ -214,8 +214,12 @@ async function cmdBindings(args: string[]): Promise<number> {
           console.error(err instanceof Error ? err.message : String(err));
           return 1;
         }
-        if (await anotherBridgeIsRunning()) await createBridgeClient(sockPath()).unbind(profile, chatId);
-        Bindings.add(db, { profile, chat_id: chatId, mode: "stream", label });
+        if (Bindings.byChat(db, profile, chatId)?.mode === "stream" && (await anotherBridgeIsRunning())) await createBridgeClient(sockPath()).unbind(profile, chatId);
+        const bound = Bindings.bind(db, { profile, chat_id: chatId, mode: "stream", label });
+        if (!bound.ok) {
+          console.error(bound.reason);
+          return 1;
+        }
         console.log(`已绑定 ${profile}/${chatId} → stream「${label}」：rex-lark listen --chat ${chatId}`);
         return 0;
       }
@@ -232,7 +236,11 @@ async function cmdBindings(args: string[]): Promise<number> {
         return null;
       });
       if (!ws) return 1;
-      Bindings.add(db, { profile, chat_id: chatId, block_id: blockId, session_id: sessionId, path: ws.path, label: ws.label });
+      const bound = Bindings.bind(db, { profile, chat_id: chatId, block_id: blockId, session_id: sessionId, path: ws.path, label: ws.label });
+      if (!bound.ok) {
+        console.error(bound.reason);
+        return 1;
+      }
       if (args.includes("--home")) Home.set(db, profile, blockId, chatId);
       console.log(`已绑定 ${profile}/${chatId} → ${ws.path}（终端 ${shortId(blockId)}）${args.includes("--home") ? "，主渠道" : ""}`);
       return 0;

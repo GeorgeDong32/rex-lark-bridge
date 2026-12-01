@@ -110,10 +110,10 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
     v1Db(path);
     const db = openDb(path);
     const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
-    Bindings.add(db, { profile: "alt", chat_id: "oc_a", block_id: "block:ppp", session_id: s, path: "/repo/alt", label: "alt" });
+    expect(Bindings.bind(db, { profile: "alt", chat_id: "oc_a", block_id: "block:ppp", session_id: s, path: "/repo/alt", label: "alt" }).ok).toBe(true);
     expect(Bindings.byChat(db, "alt", "oc_a")?.block_id).toBe("block:ppp");
     expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:aaa");
-    Bindings.add(db, { profile: "rex", chat_id: "oc_a", block_id: "block:new", session_id: s, path: "/repo/new", label: "new" });
+    expect(Bindings.bind(db, { profile: "rex", chat_id: "oc_a", block_id: "block:new", session_id: s, path: "/repo/new", label: "new" }).ok).toBe(true);
     expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:new");
     expect(Bindings.list(db).filter((b) => b.chat_id === "oc_a")).toHaveLength(2);
     expect(Bindings.remove(db, "alt", "oc_a")).toBe(true);
@@ -190,7 +190,7 @@ describe("schema migration (v2 → v3: the delivery mode)", () => {
     const path = tmpDb();
     v2Db(path);
     const db = openDb(path);
-    Bindings.add(db, { profile: "rex", chat_id: "oc_s", mode: "stream", label: "daemon" });
+    expect(Bindings.bind(db, { profile: "rex", chat_id: "oc_s", mode: "stream", label: "daemon" }).ok).toBe(true);
     const stream = Bindings.byChat(db, "rex", "oc_s");
     expect(stream).toMatchObject({ mode: "stream", block_id: null, session_id: null, path: "", label: "daemon" });
     expect(Bindings.byBlock(db, "oc_s")).toBeNull();
@@ -198,5 +198,35 @@ describe("schema migration (v2 → v3: the delivery mode)", () => {
     expect(() => db.exec("INSERT INTO bindings (profile, chat_id, mode, bound_at) VALUES ('rex', 'oc_x', 'carrier', 1)")).toThrow(/CHECK/);
     expect(Bindings.remove(db, "rex", "oc_s")).toBe(true);
     db.close();
+  });
+});
+
+describe("Bindings.bind: the rules every write path shares", () => {
+  const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
+  const tab = (profile: string, chat_id: string, block_id: string) => ({ profile, chat_id, block_id, session_id: s, path: `/repo/${block_id}`, label: block_id });
+
+  test("a chat changes delivery mode only through unbind; a tab has one identity; nothing is written on a refusal", () => {
+    const db = openDb(":memory:");
+    expect(Bindings.bind(db, tab("rex", "oc_a", "block:aaa")).ok).toBe(true);
+    const toStream = Bindings.bind(db, { profile: "rex", chat_id: "oc_a", mode: "stream", label: "daemon" });
+    expect(toStream).toMatchObject({ ok: false, reason: expect.stringContaining("先 unbind") });
+    expect(Bindings.byChat(db, "rex", "oc_a")).toMatchObject({ mode: "inject", block_id: "block:aaa" });
+    const twoIdentities = Bindings.bind(db, tab("alt", "oc_b", "block:aaa"));
+    expect(twoIdentities).toMatchObject({ ok: false, reason: expect.stringContaining("一个终端只能有一个身份") });
+    expect(Bindings.byChat(db, "alt", "oc_b")).toBeNull();
+    expect(Bindings.bind(db, { profile: "rex", chat_id: "oc_s", mode: "stream", label: "d" }).ok).toBe(true);
+    expect(Bindings.bind(db, tab("rex", "oc_s", "block:bbb"))).toMatchObject({ ok: false, reason: expect.stringContaining("先 unbind") });
+    const otherProfileOnOtherTab = Bindings.bind(db, tab("alt", "oc_a", "block:zzz"));
+    expect(otherProfileOnOtherTab.ok).toBe(true);
+    expect(Bindings.listByBlock(db, "block:aaa").map((b) => b.profile)).toEqual(["rex"]);
+  });
+
+  test("rebinding a chat to another tab takes the old tab's home mark with it", () => {
+    const db = openDb(":memory:");
+    expect(Bindings.bind(db, tab("rex", "oc_a", "block:aaa")).ok).toBe(true);
+    Home.set(db, "rex", "block:aaa", "oc_a");
+    expect(Bindings.bind(db, tab("rex", "oc_a", "block:bbb")).ok).toBe(true);
+    expect(Home.get(db, "rex", "block:aaa")).toBeNull();
+    expect(Home.get(db, "rex", "block:bbb")).toBeNull();
   });
 });

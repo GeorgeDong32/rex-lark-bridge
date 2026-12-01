@@ -2,6 +2,18 @@ import { basename } from "node:path";
 import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/transport.ts";
 import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
+import type { Database } from "bun:sqlite";
+import type { BindInput } from "../src/db.ts";
+
+/** Puts a binding in place without the rules `Bindings.bind` enforces: a fixture, for arranging a state the rules would refuse. */
+export function seed(db: Database, b: BindInput): void {
+  const stream = b.mode === "stream";
+  db.query(
+    `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
+       path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
+  ).run(b.profile, b.chat_id, stream ? "stream" : "inject", stream ? null : b.block_id, stream ? null : b.session_id, stream ? "" : b.path, b.label, Date.now());
+}
 
 /** The fixtures every bridge-level test shares: a tab, a chat, a second tab, a workspace. */
 export const CWD = "/tmp/rlb-bridge-test/repo";
