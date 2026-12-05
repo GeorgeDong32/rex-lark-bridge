@@ -55,7 +55,7 @@ export class Bridge {
   private bots = new Map<string, string>();
 
   constructor(private deps: BridgeDeps) {
-    this.queue = createNotifyQueue(deps.config.debounceMs, (ev) => this.deliver(ev), deps.log);
+    this.queue = createNotifyQueue(deps.config.debounceMs, deps.config.blockedHoldMs, (ev) => this.deliver(ev), deps.log);
     this.terminal = createRexTerminal(deps.cli, { submitDelayMs: deps.config.submitDelayMs, submitVerifyMs: deps.config.submitVerifyMs, log: deps.log });
     this.turns = createTurns(deps.config);
     this.now = deps.now ?? (() => Date.now());

@@ -15,7 +15,7 @@ export interface HarnessOptions {
 }
 
 /**
- * A real bridge behind the real socket adapter, in a throwaway `REX_LARK_HOME`, with recording
+ * A real bridge behind the real socket adapter, in a throwaway `REX_LARK_HOME` and without Feishu credentials, with recording
  * transports: `main([...])` from cli.ts runs against it exactly as the `rex-lark` binary would.
  */
 /** Answers the Rex CLI the way a live tab would, for the known tabs; anything else is "not found". */
@@ -35,7 +35,9 @@ export async function startHarness(opts: HarnessOptions = {}) {
   const home = mkdtempSync(join(tmpdir(), "rlb-cli-"));
   const prevHome = process.env.REX_LARK_HOME;
   const prevBin = process.env.REX_BIN_DIR;
+  const creds = ["LARK_APP_ID", "LARK_APP_SECRET"].map((k) => [k, process.env[k]] as const);
   process.env.REX_LARK_HOME = home;
+  for (const [k] of creds) delete process.env[k];
   writeFileSync(join(home, "rex"), rexStub([BLOCK, BLOCK2]), { mode: 0o755 });
   process.env.REX_BIN_DIR = home;
   let db = openDb(join(home, "state.db"));
@@ -64,7 +66,7 @@ export async function startHarness(opts: HarnessOptions = {}) {
     serveBridge(
       {
         db: (db = openDb(join(home, "state.db"))),
-        config: { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...opts.config },
+        config: { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, blockedHoldMs: 40, submitDelayMs: 5, submitVerifyMs: 60, ...opts.config },
         cli,
         transports,
         log,
@@ -93,6 +95,9 @@ export async function startHarness(opts: HarnessOptions = {}) {
       else process.env.REX_LARK_HOME = prevHome;
       if (prevBin === undefined) delete process.env.REX_BIN_DIR;
       else process.env.REX_BIN_DIR = prevBin;
+      for (const [k, v] of creds) {
+        if (v !== undefined) process.env[k] = v;
+      }
       rmSync(home, { recursive: true, force: true });
     },
   };
