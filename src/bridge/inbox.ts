@@ -103,9 +103,9 @@ const EXT_BY_TYPE: Record<string, string> = {
  */
 export function inboxFileName(messageId: string, index: number, ref: ResourceRef, contentType: string): string {
   const id = messageId.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 64) || "msg";
-  const ext = (EXT_BY_TYPE[contentType.split(";")[0]!.trim().toLowerCase()] ?? (ref.fileName?.split(".").at(-1) || "bin"))
-    .replace(/[^A-Za-z0-9]/g, "")
-    .slice(0, 10) || "bin";
+  const ext =
+    (EXT_BY_TYPE[contentType.split(";")[0]!.trim().toLowerCase()] ?? (ref.fileName?.split(".").at(-1) || "bin")).replace(/[^A-Za-z0-9]/g, "").slice(0, 10) ||
+    "bin";
   const stem = (ref.fileName?.replace(/\.[^.]*$/, "") || ref.fileKey).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60);
   return `${id}-${index}-${stem}.${ext}`;
 }

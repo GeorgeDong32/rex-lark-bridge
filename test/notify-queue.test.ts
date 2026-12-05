@@ -14,7 +14,12 @@ const sleep = (ms: number) => Bun.sleep(ms);
 describe("notify queue debounce", () => {
   test("a later notifiable status replaces the pending one", async () => {
     const flushed: string[] = [];
-    const q = createNotifyQueue(20, 20, async (e) => void flushed.push(e.state), () => {});
+    const q = createNotifyQueue(
+      20,
+      20,
+      async (e) => void flushed.push(e.state),
+      () => {},
+    );
     q.push(ev("blocked", "1"));
     q.push(ev("done", "2"));
     await sleep(60);
@@ -23,7 +28,12 @@ describe("notify queue debounce", () => {
 
   test("removed only cancels a pending blocked, never done or error", async () => {
     const flushed: string[] = [];
-    const q = createNotifyQueue(20, 20, async (e) => void flushed.push(e.state), () => {});
+    const q = createNotifyQueue(
+      20,
+      20,
+      async (e) => void flushed.push(e.state),
+      () => {},
+    );
     q.push(ev("blocked", "1"));
     q.cancelBlocked("b");
     q.push(ev("done", "2"));
@@ -34,7 +44,12 @@ describe("notify queue debounce", () => {
 
   test("drop discards whatever is pending", async () => {
     const flushed: string[] = [];
-    const q = createNotifyQueue(20, 20, async (e) => void flushed.push(e.state), () => {});
+    const q = createNotifyQueue(
+      20,
+      20,
+      async (e) => void flushed.push(e.state),
+      () => {},
+    );
     q.push(ev("error", "1"));
     q.drop("b");
     await sleep(60);
@@ -43,7 +58,12 @@ describe("notify queue debounce", () => {
 
   test("blocks are independent", async () => {
     const flushed: string[] = [];
-    const q = createNotifyQueue(20, 20, async (e) => void flushed.push(`${e.blockId}:${e.state}`), () => {});
+    const q = createNotifyQueue(
+      20,
+      20,
+      async (e) => void flushed.push(`${e.blockId}:${e.state}`),
+      () => {},
+    );
     q.push({ ...ev("blocked", "1"), blockId: "a" });
     q.push({ ...ev("blocked", "1"), blockId: "b" });
     await sleep(60);
@@ -55,7 +75,12 @@ describe("notify queue holds a blocked", () => {
   test("a blocked that clears within the hold is never announced; one that lasts is, after the hold", async () => {
     const flushed: string[] = [];
     const logs: string[] = [];
-    const q = createNotifyQueue(10, 60, async (e) => void flushed.push(e.state), (m) => void logs.push(m));
+    const q = createNotifyQueue(
+      10,
+      60,
+      async (e) => void flushed.push(e.state),
+      (m) => void logs.push(m),
+    );
     q.push(ev("blocked", "1"));
     await sleep(30);
     q.cancelBlocked("b");
@@ -71,7 +96,12 @@ describe("notify queue holds a blocked", () => {
 
   test("other states still go out after the plain debounce", async () => {
     const flushed: string[] = [];
-    const q = createNotifyQueue(10, 60_000, async (e) => void flushed.push(e.state), () => {});
+    const q = createNotifyQueue(
+      10,
+      60_000,
+      async (e) => void flushed.push(e.state),
+      () => {},
+    );
     q.push(ev("error", "1"));
     await sleep(60);
     expect(flushed).toEqual(["error"]);

@@ -126,5 +126,8 @@ export function draftPending(screen: string, draft: string): boolean {
   while (start > 0 && BOX_BORDER_LINE.test(lines[start - 1]!)) start--;
   let end = i;
   while (end + 1 < lines.length && BOX_BORDER_LINE.test(lines[end + 1]!)) end++;
-  return lines.slice(start, end + 1).join("\n").includes(draft);
+  return lines
+    .slice(start, end + 1)
+    .join("\n")
+    .includes(draft);
 }

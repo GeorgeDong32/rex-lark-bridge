@@ -4,7 +4,6 @@ import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge } from "../src/bridge/bridge.ts";
 import { requestBind } from "../src/bridge/bind.ts";
 import { createRexTerminal } from "../src/bridge/rex-terminal.ts";
-import type { CardSpec } from "../src/bridge/cards.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
 import { tmpdir } from "node:os";
@@ -18,7 +17,6 @@ import { DEFAULT_PROFILE } from "../src/profiles.ts";
 import { Home } from "../src/bridge/channels.ts";
 import type { SendResponse } from "../src/bridge/protocol.ts";
 import type { InboundFrame } from "../src/bridge/stream.ts";
-
 
 async function setup(
   cliOverrides: Record<string, unknown> = {},
@@ -98,9 +96,16 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
   });
 
   test("done is a one-line card without a screen capture", async () => {
-    const { h, bridge } = await setup({ capture: async () => {
-      throw new Error("must not capture for done");
-    } }, {}, true, true);
+    const { h, bridge } = await setup(
+      {
+        capture: async () => {
+          throw new Error("must not capture for done");
+        },
+      },
+      {},
+      true,
+      true,
+    );
     await bridge.handle(status("done", "2026-11-25T10:00:00.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards).toHaveLength(1);
@@ -253,12 +258,24 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
 
   test("a picker the user opens and closes (pi reports it as blocked · question) is not announced; a real wait is", async () => {
     const { h, bridge } = await setup({}, { blockedHoldMs: 400 });
-    await bridge.handle({ type: "status", sessionId: SESSION, blockId: BLOCK, record: { state: "blocked", kind: "question", app: "pi", msg: "Select model profile:", updated_at: "2026-11-25T10:00:00.000000+08:00" }, reason: "report" });
+    await bridge.handle({
+      type: "status",
+      sessionId: SESSION,
+      blockId: BLOCK,
+      record: { state: "blocked", kind: "question", app: "pi", msg: "Select model profile:", updated_at: "2026-11-25T10:00:00.000000+08:00" },
+      reason: "report",
+    });
     await sleep(150);
     await bridge.handle(status("working", "2026-11-25T10:00:00.150000+08:00"));
     await sleep(400);
     expect(h.posted.cards).toHaveLength(0);
-    await bridge.handle({ type: "status", sessionId: SESSION, blockId: BLOCK, record: { state: "blocked", kind: "question", app: "pi", msg: "Fix the failing test?", updated_at: "2026-11-25T10:00:01.000000+08:00" }, reason: "report" });
+    await bridge.handle({
+      type: "status",
+      sessionId: SESSION,
+      blockId: BLOCK,
+      record: { state: "blocked", kind: "question", app: "pi", msg: "Fix the failing test?", updated_at: "2026-11-25T10:00:01.000000+08:00" },
+      reason: "report",
+    });
     await sleep(150);
     expect(h.posted.cards).toHaveLength(0);
     await sleep(400);
@@ -321,9 +338,7 @@ describe("Bridge inbound", () => {
     const { h, bridge } = await setup();
     await h.emit(inbound("看看这张", { resources: [{ type: "image", fileKey: "img_v3_abc" }] })); // the adapter already stripped the placeholder
     expect(h.fetched).toEqual([{ messageId: "om_user_1", keys: ["img_v3_abc"] }]);
-    expect(h.sent[0]).toBe(
-      "【rex-lark 飞书投递】（默认用 rex-lark reply 回复）看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）",
-    );
+    expect(h.sent[0]).toBe("【rex-lark 飞书投递】（默认用 rex-lark reply 回复）看看这张（附件 1 个：/tmp/inbox/om_user_1-1.png，用 read 查看）");
     await bridge.stop();
   });
 
@@ -467,7 +482,12 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     writeFileSync(png, Buffer.alloc(10));
     await h.emit(inbound("@rex-mini 看图"));
     const r = await bridge.sendFromAgent(BLOCK, "结果见图", "reply", [png, "/tmp/does-not-exist.png", "relative.png"]);
-    expect(r).toEqual({ ok: true, chatId: CHAT, channel: CHAT, files: { sent: ["shot.png"], failed: [expect.stringContaining("does-not-exist.png：文件不存在"), "relative.png：路径必须是绝对路径"] } });
+    expect(r).toEqual({
+      ok: true,
+      chatId: CHAT,
+      channel: CHAT,
+      files: { sent: ["shot.png"], failed: [expect.stringContaining("does-not-exist.png：文件不存在"), "relative.png：路径必须是绝对路径"] },
+    });
     expect(h.posted.cards.at(-1)!.replyTo).toBeUndefined(); // top-level so the image sits right under it
     expect(h.posted.files).toEqual([{ chatId: CHAT, path: png }]);
     expect(h.posted.unreacts).toHaveLength(0); // not an answer to a specific message any more
@@ -475,7 +495,10 @@ describe("agent -> Feishu (rex-lark reply / notify)", () => {
     expect(only.ok).toBe(true);
     expect(h.posted.files).toHaveLength(2);
     expect(await bridge.sendFromAgent(BLOCK, "", "reply", ["/nope"])).toMatchObject({ ok: false });
-    expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [png, png, png, png, png])).toMatchObject({ ok: true, files: { sent: ["shot.png", "shot.png", "shot.png", "shot.png"], failed: [expect.stringContaining("最多 4 个")] } });
+    expect(await bridge.sendFromAgent(BLOCK, "x", "reply", [png, png, png, png, png])).toMatchObject({
+      ok: true,
+      files: { sent: ["shot.png", "shot.png", "shot.png", "shot.png"], failed: [expect.stringContaining("最多 4 个")] },
+    });
     await bridge.stop();
   });
 
@@ -679,7 +702,9 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
     twoChannels(db);
     await h.emitAs(ALT, inbound("从群里来", { chatId: "oc_group", authorName: "Ada" }));
     await h.emitAs(ALT, inbound("从私聊来", { chatId: "oc_dm" }));
-    expect(h.sent[0]).toMatch(/^【rex-lark 飞书投递·Ada·Group】（本终端绑了多个渠道：不带 --to 的 reply 回到最近一条消息的渠道，notify 发主渠道；--to <chat_id> 指定）（默认用 rex-lark reply 回复）从群里来$/);
+    expect(h.sent[0]).toMatch(
+      /^【rex-lark 飞书投递·Ada·Group】（本终端绑了多个渠道：不带 --to 的 reply 回到最近一条消息的渠道，notify 发主渠道；--to <chat_id> 指定）（默认用 rex-lark reply 回复）从群里来$/,
+    );
     expect(h.sent[1]).toMatch(/^【rex-lark 飞书投递·私聊】（本终端绑了多个渠道/);
     await bridge.stop();
     const single = await setup();
@@ -826,7 +851,10 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     expect(h.byProfile[DEFAULT_PROFILE]).toBeUndefined();
     expect(h.byProfile.alt!.unreacts).toEqual([`${CHAT} om_q OK`]);
     expect(await bridge.sendFromAgent({ profile: "alt", chatId: "oc_none" }, "x", "reply")).toMatchObject({ ok: false });
-    expect(await bridge.sendFromAgent({ profile: DEFAULT_PROFILE, chatId: CHAT }, "x", "reply")).toMatchObject({ ok: false, reason: expect.stringContaining("没有 chat") });
+    expect(await bridge.sendFromAgent({ profile: DEFAULT_PROFILE, chatId: CHAT }, "x", "reply")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("没有 chat"),
+    });
     expect(await bridge.releaseChat("alt", CHAT)).toEqual({ ok: true, chatId: CHAT });
     await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.at(-1)?.type === "end");
     expect(frames.at(-1)).toMatchObject({ type: "end", chatId: CHAT, reason: "unbind" });
@@ -836,7 +864,16 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
 
   test("a code of the other mode is refused where a binding exists; home means nothing to a stream; a stream code redeems with the listen instructions", async () => {
     const { h, bridge, db } = await setup({}, {}, true, false, [DEFAULT_PROFILE]);
-    PendingBinds.add(db, { code: "STRM01", profile: DEFAULT_PROFILE, mode: "stream", block_id: null, session_id: null, path: "", label: "daemon", expires_at: Date.now() + 60_000 });
+    PendingBinds.add(db, {
+      code: "STRM01",
+      profile: DEFAULT_PROFILE,
+      mode: "stream",
+      block_id: null,
+      session_id: null,
+      path: "",
+      label: "daemon",
+      expires_at: Date.now() + 60_000,
+    });
     await h.emit(inbound("bind STRM01", { messageId: "om_c1" }));
     expect(h.posted.texts.at(-1)).toContain("本群已绑定为终端绑定");
     expect(PendingBinds.get(db, "STRM01")).not.toBeNull();

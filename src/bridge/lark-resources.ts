@@ -59,9 +59,7 @@ async function readCapped(res: Response, max: number): Promise<Buffer | null> {
  */
 export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
   async function download(messageId: string, ref: ResourceRef, index: number): Promise<FetchedResource> {
-    const res = await opts.rest.get(
-      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(ref.fileKey)}?type=${ref.type}`,
-    );
+    const res = await opts.rest.get(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(ref.fileKey)}?type=${ref.type}`);
     const contentType = res.headers.get("content-type") ?? "";
     if (!res.ok || contentType.startsWith("application/json")) {
       const text = await res.text();

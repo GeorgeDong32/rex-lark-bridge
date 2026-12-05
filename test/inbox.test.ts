@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INBOX_SWEEP_HOUR, inboxFileName, msUntilNextLocalHour, pruneInbox, scheduleDaily } from "../src/bridge/inbox.ts";
@@ -20,7 +20,12 @@ describe("inbox retention", () => {
       clear: () => void (timers.queue = []),
     };
     let runs = 0;
-    const sched = scheduleDaily(INBOX_SWEEP_HOUR, () => runs++, fake, () => now);
+    const sched = scheduleDaily(
+      INBOX_SWEEP_HOUR,
+      () => runs++,
+      fake,
+      () => now,
+    );
     expect(timers.queue).toHaveLength(1);
     expect(timers.queue[0]!.at).toBe(new Date(2026, 10, 26, 3, 0, 0).getTime());
     now = new Date(timers.queue[0]!.at);
@@ -59,9 +64,13 @@ describe("inbox retention", () => {
 
 describe("inboxFileName", () => {
   test("every part is reduced to letters, digits, _ . -, with the content type deciding the extension", () => {
-    expect(inboxFileName("om_abc123", 1, { type: "image", fileKey: "img_v1", fileName: "shot 1.png" }, "image/png; charset=utf-8")).toBe("om_abc123-1-shot 1.png".replace(" ", "_"));
+    expect(inboxFileName("om_abc123", 1, { type: "image", fileKey: "img_v1", fileName: "shot 1.png" }, "image/png; charset=utf-8")).toBe(
+      "om_abc123-1-shot 1.png".replace(" ", "_"),
+    );
     expect(inboxFileName("om_abc123", 2, { type: "file", fileKey: "file_v2" }, "application/octet-stream")).toBe("om_abc123-2-file_v2.bin");
-    expect(inboxFileName("om_abc123", 3, { type: "file", fileKey: "f", fileName: "report.final.pdf" }, "application/json")).toBe("om_abc123-3-report.final.pdf");
+    expect(inboxFileName("om_abc123", 3, { type: "file", fileKey: "f", fileName: "report.final.pdf" }, "application/json")).toBe(
+      "om_abc123-3-report.final.pdf",
+    );
   });
 
   test("an id, name or extension that is not tame cannot travel or execute", () => {
@@ -69,6 +78,8 @@ describe("inboxFileName", () => {
     expect(name).toBe("_etc_passwd-1-.._.._x.png"); // a run of stray characters folds into one _
     expect(name).not.toContain("/");
     expect(inboxFileName("om_x", 1, { type: "file", fileKey: "k", fileName: "a.b?c*d" }, "text/x-evil;..")).toBe("om_x-1-a.bcd"); // unknown type: the name's last segment, letters and digits only
-    expect(inboxFileName("x".repeat(100), 1, { type: "file", fileKey: "k", fileName: "n".repeat(100) }, "text/plain")).toBe(`${"x".repeat(64)}-1-${"n".repeat(60)}.txt`);
+    expect(inboxFileName("x".repeat(100), 1, { type: "file", fileKey: "k", fileName: "n".repeat(100) }, "text/plain")).toBe(
+      `${"x".repeat(64)}-1-${"n".repeat(60)}.txt`,
+    );
   });
 });

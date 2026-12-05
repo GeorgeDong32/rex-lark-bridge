@@ -10,9 +10,10 @@ const SKIP = /^(node_modules|\.git|\.jj|coverage|bun.lockb)$/;
 /** Exactly what a push publishes: the files jj tracks, or every text file outside the ignored directories in a snapshot without jj. */
 function trackedFiles(): string[] {
   const out = Bun.spawnSync(["jj", "file", "list"], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
-  const names = out.exitCode === 0
-    ? out.stdout.toString().split("\n")
-    : [...new Bun.Glob("**/*").scanSync({ cwd: ROOT, onlyFiles: true, dot: true })].filter((f) => !SKIP.test(f.split("/")[0]!) && !f.includes("fixtures/"));
+  const names =
+    out.exitCode === 0
+      ? out.stdout.toString().split("\n")
+      : [...new Bun.Glob("**/*").scanSync({ cwd: ROOT, onlyFiles: true, dot: true })].filter((f) => !SKIP.test(f.split("/")[0]!) && !f.includes("fixtures/"));
   return names.filter((f) => f && TEXT.test(f) && f !== "test/repo.test.ts").map((f) => join(ROOT, f));
 }
 
@@ -70,7 +71,9 @@ describe("docs defer to the code", () => {
   const UNDOCUMENTED = new Set(["hostLabel", "rexBin", "inboundPrefix", "monitorAwayText"]);
 
   test("README's config table carries every default, and no other value", () => {
-    const rows = text("README.md").split("\n").filter((l) => l.startsWith("| `"));
+    const rows = text("README.md")
+      .split("\n")
+      .filter((l) => l.startsWith("| `"));
     for (const [key, value] of Object.entries(DEFAULT_CONFIG)) {
       if (UNDOCUMENTED.has(key)) continue;
       const row = rows.find((l) => l.includes("`" + key + "`"));

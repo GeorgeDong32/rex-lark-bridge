@@ -47,21 +47,21 @@ rex-lark launchd status
 
 ## 命令
 
-| 命令 | 作用 |
-| --- | --- |
-| `rex-lark init` | 扫码创建本机飞书 bot |
-| `rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>]` | 在目标终端里运行，打印一次性 bind id；`--profile` 缺省 `rex` |
-| `rex-lark bind --mode stream --label <名字> [--profile <名字>]` | 不在终端里的 agent：打印一次性 bind id，兑换后本群由 `rex-lark listen` 的进程服务 |
-| `rex-lark listen --chat <chat_id> [--chat <chat_id>…] [--profile <名字>]` | stream 绑定的接收端：消息一行一条 JSON 写到 stdout，桥重启自动重连 |
-| `rex-lark profile ls \| add <名字> --env-file <.env> \| rm <名字>` | 第二个飞书身份：把该 bot 的 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 拷进 `~/.config/rex-lark/profiles.json`（600），然后 `rex-lark launchd restart` |
-| `rex-lark start [--dry-run]` | 启动 bridge |
-| `rex-lark status` | bridge 存活、绑定、每个绑定终端的 agent 与状态、monitor |
-| `rex-lark monitor [on\|off]` | 本机全局开关 |
-| `rex-lark bindings ls \| rm <chat_id> \| add …` | 不经飞书管理绑定（`ls` 带渠道名和主渠道标记） |
-| `rex-lark send --block <id> "<text>"` | 走与飞书入站相同的注入路径，调试用 |
-| `rex-lark reply "<text>" [--file <路径>[,…]]` | agent 回答：引用回复最近一条飞书消息；stream 绑定的进程用 `--chat <chat_id> [--profile <名字>]` 代替终端 |
-| `rex-lark notify "<text>" [--file …]` | agent 通知：顶层卡片 |
-| `rex-lark launchd install \| uninstall \| restart \| status` | 常驻 |
+| 命令                                                                      | 作用                                                                                                                                              |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rex-lark init`                                                           | 扫码创建本机飞书 bot                                                                                                                              |
+| `rex-lark bind [--block <id>] [--ttl <分钟>] [--profile <名字>]`          | 在目标终端里运行，打印一次性 bind id；`--profile` 缺省 `rex`                                                                                      |
+| `rex-lark bind --mode stream --label <名字> [--profile <名字>]`           | 不在终端里的 agent：打印一次性 bind id，兑换后本群由 `rex-lark listen` 的进程服务                                                                 |
+| `rex-lark listen --chat <chat_id> [--chat <chat_id>…] [--profile <名字>]` | stream 绑定的接收端：消息一行一条 JSON 写到 stdout，桥重启自动重连                                                                                |
+| `rex-lark profile ls \| add <名字> --env-file <.env> \| rm <名字>`        | 第二个飞书身份：把该 bot 的 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 拷进 `~/.config/rex-lark/profiles.json`（600），然后 `rex-lark launchd restart` |
+| `rex-lark start [--dry-run]`                                              | 启动 bridge                                                                                                                                       |
+| `rex-lark status`                                                         | bridge 存活、绑定、每个绑定终端的 agent 与状态、monitor                                                                                           |
+| `rex-lark monitor [on\|off]`                                              | 本机全局开关                                                                                                                                      |
+| `rex-lark bindings ls \| rm <chat_id> \| add …`                           | 不经飞书管理绑定（`ls` 带渠道名和主渠道标记）                                                                                                     |
+| `rex-lark send --block <id> "<text>"`                                     | 走与飞书入站相同的注入路径，调试用                                                                                                                |
+| `rex-lark reply "<text>" [--file <路径>[,…]]`                             | agent 回答：引用回复最近一条飞书消息；stream 绑定的进程用 `--chat <chat_id> [--profile <名字>]` 代替终端                                          |
+| `rex-lark notify "<text>" [--file …]`                                     | agent 通知：顶层卡片                                                                                                                              |
+| `rex-lark launchd install \| uninstall \| restart \| status`              | 常驻                                                                                                                                              |
 
 飞书里的命令（不用 @）：`bind <id>`、`unbind`、`status`、`monitor on|off`、`help`。
 
@@ -99,26 +99,31 @@ rex-lark bind --profile assistant                                     # 在要�
      [ -n "$text" ] && rex-lark reply "收到：$text" --chat oc_xxx
    done
    ```
+
 4. 监听者不在线时桥缓存最近 50 条 / 30 分钟，上线先补发。stream 绑定没有状态卡、blocked、Done（那是 Rex 终端的事），要汇报进展就自己 `reply` / `notify`。同一 workspace 里一个终端 agent 和一个进程 agent 各绑各的会话互不干扰——绑定按会话，不按目录。
 
 ## 配置
 
 `~/.config/rex-lark/config.json`，非敏感；密钥只在环境变量 `LARK_APP_ID` / `LARK_APP_SECRET`（launchd 安装时写进 `env.sh`，权限 600）。常用项：
 
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `notifyStates` | `["blocked", "done"]` | 哪些状态推卡片（`error` 可加） |
-| `inboundTemplate` | `{prefix}（默认用 rex-lark reply 回复）{text}` | 注入终端的单行模板；提示在前、写明"默认"，用户原文在最后 |
-| `monitorBroadcast` | `true` | `monitor on` 时向所有绑定终端注入离开提示 |
-| `doneSuppressAfterReplyMs` | `60000` | agent 刚 reply/notify 过就跳过 Done |
-| `blockedHoldMs` | `30000` | blocked 持续这么久才发卡片；pi 把扩展的选择菜单也报成 blocked，随手开合的菜单等不到就不发 |
-| `remoteTurnWindowMs` | `60000` | 注入后多久内进入 working 算飞书发起的轮次 |
-| `inboxMaxBytes` | `209715200` | 附件目录总量上限，超了从最旧的删（保留 7 天，每天 03:00 清） |
-| `submitDelayMs` / `submitVerifyMs` | `1200` / `2500` | 打字后到回车的间隔、回车后的提交验证窗口 |
-| `notifyBlockClosed` | `true` | 终端关闭时发「👋 终端已退出，绑定已解除」 |
-| `debounceMs` | `800` | 同一终端新状态替换待发旧状态的窗口 |
-| `tailLines` / `maxLines` / `maxChars` | `30` / `40` / `1200` | blocked 卡片截屏尾部的行数与字数上限 |
-| `domain` | `feishu` | adapter 品牌；Lark 品牌改 `lark` |
+| 键                                    | 默认                                           | 说明                                                                                      |
+| ------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `notifyStates`                        | `["blocked", "done"]`                          | 哪些状态推卡片（`error` 可加）                                                            |
+| `inboundTemplate`                     | `{prefix}（默认用 rex-lark reply 回复）{text}` | 注入终端的单行模板；提示在前、写明"默认"，用户原文在最后                                  |
+| `monitorBroadcast`                    | `true`                                         | `monitor on` 时向所有绑定终端注入离开提示                                                 |
+| `doneSuppressAfterReplyMs`            | `60000`                                        | agent 刚 reply/notify 过就跳过 Done                                                       |
+| `blockedHoldMs`                       | `30000`                                        | blocked 持续这么久才发卡片；pi 把扩展的选择菜单也报成 blocked，随手开合的菜单等不到就不发 |
+| `remoteTurnWindowMs`                  | `60000`                                        | 注入后多久内进入 working 算飞书发起的轮次                                                 |
+| `inboxMaxBytes`                       | `209715200`                                    | 附件目录总量上限，超了从最旧的删（保留 7 天，每天 03:00 清）                              |
+| `submitDelayMs` / `submitVerifyMs`    | `1200` / `2500`                                | 打字后到回车的间隔、回车后的提交验证窗口                                                  |
+| `notifyBlockClosed`                   | `true`                                         | 终端关闭时发「👋 终端已退出，绑定已解除」                                                 |
+| `debounceMs`                          | `800`                                          | 同一终端新状态替换待发旧状态的窗口                                                        |
+| `tailLines` / `maxLines` / `maxChars` | `30` / `40` / `1200`                           | blocked 卡片截屏尾部的行数与字数上限                                                      |
+| `domain`                              | `feishu`                                       | adapter 品牌；Lark 品牌改 `lark`                                                          |
+
+## 开发
+
+`bun run check` 一把跑完类型检查、lint（oxlint）和格式检查（oxfmt），然后跑测试；改完代码先 `bun run format`。
 
 ## 权限说明
 

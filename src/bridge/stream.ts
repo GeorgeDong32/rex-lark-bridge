@@ -122,6 +122,7 @@ export function createStreamRegistry(opts: { max?: number; ttlMs?: number; now?:
       slots.delete(key(profile, chatId));
     },
     endAll(reason) {
+      // oxlint-disable-next-line unicorn/no-useless-spread -- end() deletes from the map while it is iterated
       for (const k of [...slots.keys()]) {
         const [profile, chatId] = [k.slice(0, k.indexOf(":")), k.slice(k.indexOf(":") + 1)];
         this.end(profile, chatId, reason);

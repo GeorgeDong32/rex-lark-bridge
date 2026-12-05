@@ -12,7 +12,16 @@ export function seed(db: Database, b: BindInput): void {
     `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
        path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
-  ).run(b.profile, b.chat_id, stream ? "stream" : "inject", stream ? null : b.block_id, stream ? null : b.session_id, stream ? "" : b.path, b.label, Date.now());
+  ).run(
+    b.profile,
+    b.chat_id,
+    stream ? "stream" : "inject",
+    stream ? null : b.block_id,
+    stream ? null : b.session_id,
+    stream ? "" : b.path,
+    b.label,
+    Date.now(),
+  );
 }
 
 /** The fixtures every bridge-level test shares: a tab, a chat, a second tab, a workspace. */
@@ -40,7 +49,13 @@ export function fakeCli(overrides: Record<string, unknown> = {}): RexCli {
 }
 
 export interface Harness {
-  posted: { cards: { chatId: string; spec: CardSpec; replyTo?: string }[]; texts: string[]; reactions: string[]; unreacts: string[]; files: { chatId: string; path: string }[] };
+  posted: {
+    cards: { chatId: string; spec: CardSpec; replyTo?: string }[];
+    texts: string[];
+    reactions: string[];
+    unreacts: string[];
+    files: { chatId: string; path: string }[];
+  };
   sent: string[];
   keys: string[];
   fetched: { messageId: string; keys: string[] }[];
@@ -84,4 +99,3 @@ export function recordingTransport(h: Harness, profile: string): Transport {
 }
 
 export const CLOCK0 = 1_800_000_000_000;
-

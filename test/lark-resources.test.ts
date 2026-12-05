@@ -25,10 +25,15 @@ const ref = (fileKey: string): ResourceRef => ({ type: "image", fileKey, fileNam
 
 describe("resource fetcher", () => {
   test("at most 10 resources per message, each written owner-only under a tame name", async () => {
-    const rest = fakeRest(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, () => new Response("x".repeat(i + 1), { headers: { "content-type": "image/png" } })])));
+    const rest = fakeRest(
+      Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, () => new Response("x".repeat(i + 1), { headers: { "content-type": "image/png" } })])),
+    );
     const dir = join(mkdtempSync(join(tmpdir(), "rlb-fetch-")), "inbox");
     const errors: string[] = [];
-    const out = await createResourceFetcher({ rest, dir, onError: (m) => void errors.push(m) }).fetch("om_1", Array.from({ length: 12 }, (_, i) => ref(`k${i}`)));
+    const out = await createResourceFetcher({ rest, dir, onError: (m) => void errors.push(m) }).fetch(
+      "om_1",
+      Array.from({ length: 12 }, (_, i) => ref(`k${i}`)),
+    );
     expect(out).toHaveLength(10);
     expect(rest.calls).toHaveLength(10);
     expect(errors).toEqual(["一条消息带了 12 个附件，只取前 10 个"]);

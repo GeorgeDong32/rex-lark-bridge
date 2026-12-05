@@ -41,8 +41,8 @@ export const REPLY_TARGET_TTL_MS = 30 * 60 * 1000;
 /** Reaction that marks a Feishu message as delivered to the terminal; removed once the agent answers. */
 const DELIVERED_REACTION = "OK";
 
-const USAGE = "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`home` 把本群设为该终端的主渠道（rex-lark reply 不带 --to 时发到这里）；`monitor on|off` 本机所有终端本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
-
+const USAGE =
+  "用法：在目标终端里运行 `rex-lark bind` 拿到 bind id，再在这里发 `bind <id>`；`unbind` 解除绑定；`home` 把本群设为该终端的主渠道（rex-lark reply 不带 --to 时发到这里）；`monitor on|off` 本机所有终端本地发起的轮次结束是否也发 ✅ Done；`status` 查看绑定";
 
 export class Bridge {
   private queue: NotifyQueue;
@@ -157,7 +157,9 @@ export class Bridge {
       if (rows.length === 1 || !transport?.chatLabel) return chatId;
       return Promise.race([transport.chatLabel(chatId).catch(() => chatId), Bun.sleep(LABEL_TIMEOUT_MS).then(() => chatId)]);
     };
-    const channels = await Promise.all(rows.map(async (b): Promise<Channel> => ({ chatId: b.chat_id, label: await label(b.chat_id), home: b.chat_id === home })));
+    const channels = await Promise.all(
+      rows.map(async (b): Promise<Channel> => ({ chatId: b.chat_id, label: await label(b.chat_id), home: b.chat_id === home })),
+    );
     return { channels, home };
   }
 
@@ -214,7 +216,15 @@ export class Bridge {
       const verdict = this.turns.finished(ev.blockId, Monitor.get(db));
       if (!verdict.send) return { verdict };
       return {
-        spec: noticeCard({ emoji: "✅", text: "Done", workspace, blockLabel: await this.terminal.label(ev.blockId, ev.sessionId), blockId: shortId(ev.blockId), hostLabel: config.hostLabel, time: formatTime(ev.updatedAt) }),
+        spec: noticeCard({
+          emoji: "✅",
+          text: "Done",
+          workspace,
+          blockLabel: await this.terminal.label(ev.blockId, ev.sessionId),
+          blockId: shortId(ev.blockId),
+          hostLabel: config.hostLabel,
+          time: formatTime(ev.updatedAt),
+        }),
         log: `已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`,
       };
     };
@@ -239,20 +249,31 @@ export class Bridge {
    * so they stay adjacent), then each file as an image / file message. Files that cannot be sent are
    * reported per file; the call fails only when nothing went out.
    */
-  async sendFromAgent(target: string | { profile: string; chatId: string }, text: string, kind: "reply" | "notify", files: string[] = [], to?: string): Promise<SendResponse> {
+  async sendFromAgent(
+    target: string | { profile: string; chatId: string },
+    text: string,
+    kind: "reply" | "notify",
+    files: string[] = [],
+    to?: string,
+  ): Promise<SendResponse> {
     const { db, config } = this.deps;
     const binding = typeof target === "string" ? Bindings.byBlock(db, target) : Bindings.byChat(db, target.profile, target.chatId);
     if (!binding) {
       return {
         ok: false,
-        reason: typeof target === "string" ? "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 bind <id>" : `profile ${target.profile} 下没有 chat ${target.chatId} 的绑定`,
+        reason:
+          typeof target === "string"
+            ? "当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 bind <id>"
+            : `profile ${target.profile} 下没有 chat ${target.chatId} 的绑定`,
       };
     }
     const transport = this.deps.transports.get(binding.profile);
     if (!transport) return { ok: false, reason: `绑定的 profile ${binding.profile} 未连接（bridge 启动时该身份失败或未配置）` };
     const blockId = binding.mode === "inject" ? binding.block_id : shortId(binding.chat_id);
     const { channels, home } =
-      binding.mode === "stream" ? { channels: [{ chatId: binding.chat_id, label: binding.label ?? binding.chat_id, home: true }], home: binding.chat_id as string | null } : await this.channelsOf(binding);
+      binding.mode === "stream"
+        ? { channels: [{ chatId: binding.chat_id, label: binding.label ?? binding.chat_id, home: true }], home: binding.chat_id as string | null }
+        : await this.channelsOf(binding);
     const answerTo = kind === "reply" && !to ? this.latestInboundChannel(binding.profile, channels) : undefined;
     const picked = pickChannel(channels, to ?? answerTo, home);
     if (!("channel" in picked)) return { ok: false, reason: picked.error };
@@ -313,7 +334,6 @@ export class Bridge {
     return { ok: true, chatId, channel: picked.channel.label, files: result };
   }
 
-
   private async onInbound(profile: string, msg: InboundMessage): Promise<void> {
     const { db, log } = this.deps;
     const transport = this.deps.transports.get(profile);
@@ -327,12 +347,15 @@ export class Bridge {
       }
       const cmd = parseCommand(msg.text);
       if (cmd) {
-        if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, profile, msg.chatId)) return await this.runCommand(profile, cmd.name, cmd.arg, msg);
+        if (cmd.name === "bind" || cmd.name === "help" || Bindings.byChat(db, profile, msg.chatId))
+          return await this.runCommand(profile, cmd.name, cmd.arg, msg);
         return await transport.postText(msg.chatId, "本群未绑定：这里只接受 bind <id>（先在该终端运行 rex-lark bind）。", msg.replyTo);
       }
       const binding = Bindings.byChat(db, profile, msg.chatId);
       if (!binding) {
-        log(`来自未绑定的会话 ${msg.chatId}（profile ${profile}，${msg.authorName ?? "unknown"}）：${normalizeInboundText(msg.text).slice(0, 60)} —— 已忽略，在该终端 rex-lark bind --profile ${profile} 后发 bind <id>`);
+        log(
+          `来自未绑定的会话 ${msg.chatId}（profile ${profile}，${msg.authorName ?? "unknown"}）：${normalizeInboundText(msg.text).slice(0, 60)} —— 已忽略，在该终端 rex-lark bind --profile ${profile} 后发 bind <id>`,
+        );
         return;
       }
       if (binding.mode === "stream") return this.onStreamInbound(profile, binding, msg, transport);
@@ -344,7 +367,9 @@ export class Bridge {
       const body = text || (files.length ? `发了 ${files.length} 个附件` : "发了附件，但没能下载");
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
       const several = Bindings.listByBlock(db, binding.block_id).length > 1;
-      const channel = several ? await Promise.race([transport.chatLabel?.(msg.chatId).catch(() => msg.chatId) ?? msg.chatId, Bun.sleep(LABEL_TIMEOUT_MS).then(() => msg.chatId)]) : undefined;
+      const channel = several
+        ? await Promise.race([transport.chatLabel?.(msg.chatId).catch(() => msg.chatId) ?? msg.chatId, Bun.sleep(LABEL_TIMEOUT_MS).then(() => msg.chatId)])
+        : undefined;
       const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles, channel));
       if (result.ok) {
         await transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
@@ -365,7 +390,14 @@ export class Bridge {
     const files = await this.fetchFiles(profile, msg, refs);
     const resources: StreamResource[] = files.map((f) => ({ type: f.kind, fileKey: "", path: f.path }));
     for (let i = files.length; i < refs.length; i++) resources.push({ type: refs[i]!.type, fileKey: refs[i]!.fileKey, error: "下载失败" });
-    const live = this.streams.push(profile, msg.chatId, { messageId: msg.messageId, replyTo: msg.replyTo, text, authorName: msg.authorName, resources, at: this.now() });
+    const live = this.streams.push(profile, msg.chatId, {
+      messageId: msg.messageId,
+      replyTo: msg.replyTo,
+      text,
+      authorName: msg.authorName,
+      resources,
+      at: this.now(),
+    });
     this.deps.log(`入站 → ${profile}/${binding.label ?? msg.chatId}（stream，${live ? "已推送" : "缓存"}）`);
     if (live) await transport.react(msg.chatId, msg.messageId, DELIVERED_REACTION);
   }
@@ -406,7 +438,10 @@ export class Bridge {
         if (pending.profile !== profile) {
           return reply(`这个 bind id 属于 profile ${pending.profile}，请对那个机器人发送 bind ${code}。`);
         }
-        const input = pending.mode === "stream" ? { profile, chat_id: msg.chatId, mode: "stream" as const, label: pending.label } : { profile, chat_id: msg.chatId, block_id: pending.block_id!, session_id: pending.session_id!, path: pending.path, label: pending.label };
+        const input =
+          pending.mode === "stream"
+            ? { profile, chat_id: msg.chatId, mode: "stream" as const, label: pending.label }
+            : { profile, chat_id: msg.chatId, block_id: pending.block_id!, session_id: pending.session_id!, path: pending.path, label: pending.label };
         const bound = Bindings.bind(db, input);
         if (!bound.ok) return reply(escapeLarkMarkdown(bound.reason));
         if (pending.mode === "stream") {
@@ -522,7 +557,10 @@ export class Bridge {
           sink({ type: "hello", chatId, profile, buffered: r.buffered.length });
           for (const m of r.buffered) {
             sink(m);
-            void this.deps.transports.get(profile)?.react(chatId, m.messageId, DELIVERED_REACTION).catch(() => undefined);
+            void this.deps.transports
+              .get(profile)
+              ?.react(chatId, m.messageId, DELIVERED_REACTION)
+              .catch(() => undefined);
           }
         }
       },

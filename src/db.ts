@@ -198,7 +198,9 @@ export const Bindings = {
   },
   /** Every chat this tab is bound to, oldest binding first (all under one profile: a tab has one identity). */
   listByBlock(db: Database, blockId: string): InjectBinding[] {
-    return (db.query("SELECT * FROM bindings WHERE mode = 'inject' AND block_id = ? ORDER BY bound_at").all(blockId) as Row[]).map((r) => toBinding(r) as InjectBinding);
+    return (db.query("SELECT * FROM bindings WHERE mode = 'inject' AND block_id = ? ORDER BY bound_at").all(blockId) as Row[]).map(
+      (r) => toBinding(r) as InjectBinding,
+    );
   },
   /**
    * The one way a binding comes to be, so the chat's `bind` and `rex-lark bindings add` enforce the
@@ -211,27 +213,43 @@ export const Bindings = {
     if (existing && (existing.mode === "stream") !== stream) {
       return {
         ok: false,
-        reason: existing.mode === "inject" ? `本群已绑定为终端绑定（${existing.label ?? existing.path}），换成 stream 绑定前先 unbind。` : `本群已绑定为 stream 绑定（${existing.label ?? ""}），换成终端绑定前先 unbind。`,
+        reason:
+          existing.mode === "inject"
+            ? `本群已绑定为终端绑定（${existing.label ?? existing.path}），换成 stream 绑定前先 unbind。`
+            : `本群已绑定为 stream 绑定（${existing.label ?? ""}），换成终端绑定前先 unbind。`,
       };
     }
     if (!stream) {
       const elsewhere = Bindings.byBlock(db, b.block_id);
       if (elsewhere && elsewhere.profile !== b.profile) {
-        return { ok: false, reason: `终端已绑定为 profile ${elsewhere.profile}（${elsewhere.label ?? elsewhere.path}），一个终端只能有一个身份：先在那个群 unbind。` };
+        return {
+          ok: false,
+          reason: `终端已绑定为 profile ${elsewhere.profile}（${elsewhere.label ?? elsewhere.path}），一个终端只能有一个身份：先在那个群 unbind。`,
+        };
       }
-      if (existing?.mode === "inject" && existing.block_id !== b.block_id && Home.get(db, b.profile, existing.block_id) === b.chat_id) Home.clear(db, b.profile, existing.block_id);
+      if (existing?.mode === "inject" && existing.block_id !== b.block_id && Home.get(db, b.profile, existing.block_id) === b.chat_id)
+        Home.clear(db, b.profile, existing.block_id);
     }
     db.query(
       `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
          path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
-    ).run(b.profile, b.chat_id, stream ? "stream" : "inject", stream ? null : b.block_id, stream ? null : b.session_id, stream ? "" : b.path, b.label, Date.now());
+    ).run(
+      b.profile,
+      b.chat_id,
+      stream ? "stream" : "inject",
+      stream ? null : b.block_id,
+      stream ? null : b.session_id,
+      stream ? "" : b.path,
+      b.label,
+      Date.now(),
+    );
     return { ok: true, binding: Bindings.byChat(db, b.profile, b.chat_id)! };
   },
   remove(db: Database, profile: string, chatId: string): boolean {
     return db.query("DELETE FROM bindings WHERE profile = ? AND chat_id = ?").run(profile, chatId).changes > 0;
   },
-  };
+};
 
 export const Settings = {
   get(db: Database, key: string): string | null {
@@ -259,17 +277,9 @@ export const PendingBinds = {
     return row ? toPending(row) : null;
   },
   add(db: Database, p: Omit<PendingBind, "created_at">): void {
-    db.query("INSERT INTO pending_binds (code, profile, mode, block_id, session_id, path, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      p.code,
-      p.profile,
-      p.mode,
-      p.block_id,
-      p.session_id,
-      p.path,
-      p.label,
-      Date.now(),
-      p.expires_at,
-    );
+    db.query(
+      "INSERT INTO pending_binds (code, profile, mode, block_id, session_id, path, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(p.code, p.profile, p.mode, p.block_id, p.session_id, p.path, p.label, Date.now(), p.expires_at);
   },
   remove(db: Database, code: string): boolean {
     Settings.set(db, `bind-home:${code}`, "0");
@@ -295,7 +305,10 @@ export const BlockState = {
   get(db: Database, blockId: string): BlockStateRow | null {
     return (db.query("SELECT * FROM block_state WHERE block_id = ?").get(blockId) as BlockStateRow | null) ?? null;
   },
-  upsert(db: Database, row: { blockId: string; sessionId: string; lastState: string | null; lastStatusAt: string | null; lastNotifiedAt?: string | null }): void {
+  upsert(
+    db: Database,
+    row: { blockId: string; sessionId: string; lastState: string | null; lastStatusAt: string | null; lastNotifiedAt?: string | null },
+  ): void {
     const prev = BlockState.get(db, row.blockId);
     db.query(
       `INSERT INTO block_state (block_id, session_id, last_state, last_status_at, last_notified_at, updated_at)

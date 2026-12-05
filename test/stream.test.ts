@@ -32,7 +32,11 @@ describe("stream registry", () => {
 
   test("a sink that throws has lost its listener: the frame is kept for the next one", () => {
     const r = createStreamRegistry();
-    expect(r.attach("rex", "oc_a", () => { throw new Error("gone"); })).toMatchObject({ ok: true });
+    expect(
+      r.attach("rex", "oc_a", () => {
+        throw new Error("gone");
+      }),
+    ).toMatchObject({ ok: true });
     expect(r.push("rex", "oc_a", msg(1))).toBe(false);
     expect(r.stats("rex", "oc_a")).toEqual({ listening: false, buffered: 1, dropped: 0 });
     expect(r.attach("rex", "oc_a", () => undefined)).toMatchObject({ ok: true, buffered: [expect.objectContaining({ messageId: "om_1" })] });

@@ -15,8 +15,7 @@ export const bindingLine = (b: Binding, names: Record<string, string> = {}, home
   b.mode === "stream"
     ? `${chatName(b, names)} → ${b.label ?? "stream"}：${streamTail(stream)}`
     : `${chatName(b, names)}${homes.has(b.chat_id) ? " [主渠道]" : ""} → ${b.label ?? b.path}（终端 ${shortId(b.block_id)}）`;
-const monitorLine = (on: boolean) =>
-  on ? "monitor：on（本机全局，本地轮次结束也发 ✅ Done）" : "monitor：off（只有飞书发起的轮次结束才发 ✅ Done）";
+const monitorLine = (on: boolean) => (on ? "monitor：on（本机全局，本地轮次结束也发 ✅ Done）" : "monitor：off（只有飞书发起的轮次结束才发 ✅ Done）");
 
 /**
  * `status` in a chat: this chat's binding under the profile the message arrived on, the monitor switch
@@ -26,7 +25,8 @@ const monitorLine = (on: boolean) =>
 export function chatStatus(db: Database, profile: string, chatId: string): string {
   const binding = Bindings.byChat(db, profile, chatId);
   const lines = [binding ? `本群绑定（${profile}）：` : `本群绑定（${profile}）：无`];
-  if (binding) lines.push(`  ${bindingLine(binding, {}, new Set(binding.mode === "inject" && Home.get(db, profile, binding.block_id) === chatId ? [chatId] : []))}`);
+  if (binding)
+    lines.push(`  ${bindingLine(binding, {}, new Set(binding.mode === "inject" && Home.get(db, profile, binding.block_id) === chatId ? [chatId] : []))}`);
   lines.push(monitorLine(Monitor.get(db)));
   PendingBinds.purgeExpired(db);
   const pending = PendingBinds.list(db).length;
@@ -61,12 +61,18 @@ export function localStatus(db: Database, extra: LocalStatusExtra): string {
     lines.push("待确认的 bind id：");
     for (const p of pending) {
       const minutes = Math.max(0, Math.round((p.expires_at - Date.now()) / 60000));
-      lines.push(p.mode === "stream" ? `  ${p.code} → ${p.profile}/${p.label ?? "stream"}（stream，${minutes} 分钟后过期）` : `  ${p.code} → ${p.profile}/${p.label ?? p.path}（终端 ${shortId(p.block_id!)}，${minutes} 分钟后过期）`);
+      lines.push(
+        p.mode === "stream"
+          ? `  ${p.code} → ${p.profile}/${p.label ?? "stream"}（stream，${minutes} 分钟后过期）`
+          : `  ${p.code} → ${p.profile}/${p.label ?? p.path}（终端 ${shortId(p.block_id!)}，${minutes} 分钟后过期）`,
+      );
     }
   }
   if (extra.profiles?.length) lines.push(`profile：${extra.profiles.join("、")}`);
   if (extra.rexBin) lines.push(`rex: ${extra.rexBin}`);
-  lines.push(extra.credentials === "ok" ? "凭据：LARK_APP_ID / LARK_APP_SECRET 已设置" : "凭据：缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）");
+  lines.push(
+    extra.credentials === "ok" ? "凭据：LARK_APP_ID / LARK_APP_SECRET 已设置" : "凭据：缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）",
+  );
   return lines.join("\n");
 }
 

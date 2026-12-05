@@ -62,11 +62,7 @@ export class RexCli {
 
   async run(args: string[]): Promise<string> {
     const proc = Bun.spawn([this.bin, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     if (exitCode !== 0) throw new RexCliError(`rex ${args[0]} 退出码 ${exitCode}`, args, stderr.trim(), exitCode);
     return stdout;
   }
