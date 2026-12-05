@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath, type Config } from "./config.ts";
 import { openDb, Bindings, BlockState, Monitor } from "./db.ts";
 import type { Database } from "bun:sqlite";
@@ -170,16 +170,19 @@ async function cmdBindings(args: string[]): Promise<number> {
       const names = await channelNames(list);
       const streams = new Map(((await createBridgeClient(sockPath()).status())?.streams ?? []).map((x) => [`${x.profile}:${x.chatId}`, x]));
       const inject = list.filter((b): b is InjectBinding => b.mode === "inject");
-      const lives = new Map(inject.map((b, i) => [b, i]));
       const live = await liveBindings(cli, inject);
       let i = 0;
       for (const b of list) {
         if (b.mode === "stream") {
           const st = streams.get(`${b.profile}:${b.chat_id}`);
-          console.log(`${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? "stream"}\tstream · ${st?.listening ? "监听中" : "无监听者"}`);
+          console.log(
+            `${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? "stream"}\tstream · ${st?.listening ? "监听中" : "无监听者"}`,
+          );
           continue;
         }
-        console.log(`${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live[i++]!)}${Home.get(db, b.profile, b.block_id) === b.chat_id ? "\t主渠道" : ""}`);
+        console.log(
+          `${b.profile}\t${names[b.chat_id] ?? b.chat_id}\t${b.chat_id}\t${b.label ?? b.path}\t${liveStateText(live[i++]!)}${Home.get(db, b.profile, b.block_id) === b.chat_id ? "\t主渠道" : ""}`,
+        );
       }
       return 0;
     }
@@ -188,7 +191,13 @@ async function cmdBindings(args: string[]): Promise<number> {
       return 1;
     }
     if (sub === "rm" || sub === "remove") {
-      const profiles = [...new Set(Bindings.list(db).filter((b) => b.chat_id === target).map((b) => b.profile))];
+      const profiles = [
+        ...new Set(
+          Bindings.list(db)
+            .filter((b) => b.chat_id === target)
+            .map((b) => b.profile),
+        ),
+      ];
       if (await anotherBridgeIsRunning()) {
         const client = createBridgeClient(sockPath());
         for (const profile of profiles) await client.unbind(profile, target);
@@ -214,7 +223,8 @@ async function cmdBindings(args: string[]): Promise<number> {
           console.error(err instanceof Error ? err.message : String(err));
           return 1;
         }
-        if (Bindings.byChat(db, profile, chatId)?.mode === "stream" && (await anotherBridgeIsRunning())) await createBridgeClient(sockPath()).unbind(profile, chatId);
+        if (Bindings.byChat(db, profile, chatId)?.mode === "stream" && (await anotherBridgeIsRunning()))
+          await createBridgeClient(sockPath()).unbind(profile, chatId);
         const bound = Bindings.bind(db, { profile, chat_id: chatId, mode: "stream", label });
         if (!bound.ok) {
           console.error(bound.reason);
@@ -231,10 +241,12 @@ async function cmdBindings(args: string[]): Promise<number> {
         console.error(`找不到窗格 ${blockId}`);
         return 1;
       }
-      const ws = await createRexTerminal(cli, { ...config, log }).workspace(blockId, sessionId).catch((err: unknown) => {
-        console.error(err instanceof Error ? err.message : String(err));
-        return null;
-      });
+      const ws = await createRexTerminal(cli, { ...config, log })
+        .workspace(blockId, sessionId)
+        .catch((err: unknown) => {
+          console.error(err instanceof Error ? err.message : String(err));
+          return null;
+        });
       if (!ws) return 1;
       const bound = Bindings.bind(db, { profile, chat_id: chatId, block_id: blockId, session_id: sessionId, path: ws.path, label: ws.label });
       if (!bound.ok) {
@@ -322,7 +334,10 @@ export interface ServeBridgeDeps {
  * The one adapter between the Unix socket and the bridge: every route the CLI can reach goes through
  * here. With `watch` it also runs the Rex event loop until `stop()`.
  */
-export async function serveBridge(deps: ServeBridgeDeps, opts: { watch: boolean; dryRun?: boolean }): Promise<{ bridge: Bridge; done: Promise<void>; stop(): Promise<void> }> {
+export async function serveBridge(
+  deps: ServeBridgeDeps,
+  opts: { watch: boolean; dryRun?: boolean },
+): Promise<{ bridge: Bridge; done: Promise<void>; stop(): Promise<void> }> {
   const { db, config, cli, transports, log } = deps;
   const bridge = new Bridge({ db, config, cli, transports, log });
   await bridge.bindInbound();
@@ -456,10 +471,25 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
     console.error("--profile 跟 --chat 一起用");
     return 1;
   }
-  const files = args.flatMap((a, i) => (args[i - 1] === "--file" ? a.split(",").map((f) => f.trim()).filter(Boolean) : []));
+  const files = args.flatMap((a, i) =>
+    args[i - 1] === "--file"
+      ? a
+          .split(",")
+          .map((f) => f.trim())
+          .filter(Boolean)
+      : [],
+  );
   const to = flag(args, "--to");
   const text = args
-    .filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--block" && args[i - 1] !== "--file" && args[i - 1] !== "--to" && args[i - 1] !== "--chat" && args[i - 1] !== "--profile")
+    .filter(
+      (a, i) =>
+        !a.startsWith("--") &&
+        args[i - 1] !== "--block" &&
+        args[i - 1] !== "--file" &&
+        args[i - 1] !== "--to" &&
+        args[i - 1] !== "--chat" &&
+        args[i - 1] !== "--profile",
+    )
     .join(" ")
     .trim();
   if ((!blockId && !chatId) || (!text && files.length === 0)) {
@@ -467,10 +497,14 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
     return 1;
   }
   try {
-    const body = await createBridgeClient(sockPath()).send(chatId ? { chatId, profile: profile || DEFAULT_PROFILE, text, kind, files } : { blockId: blockId!, text, kind, files, to });
+    const body = await createBridgeClient(sockPath()).send(
+      chatId ? { chatId, profile: profile || DEFAULT_PROFILE, text, kind, files } : { blockId: blockId!, text, kind, files, to },
+    );
     if (!body.ok) console.error(`未发送：${body.reason}`); // the bridge answered and refused: not "bridge down" below
     if (body.ok) {
-      console.log(`已发到飞书${body.channel && body.channel !== body.chatId ? `「${body.channel}」（${body.chatId}）` : `群 ${body.chatId}`}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`);
+      console.log(
+        `已发到飞书${body.channel && body.channel !== body.chatId ? `「${body.channel}」（${body.chatId}）` : `群 ${body.chatId}`}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`,
+      );
       for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);
       return 0;
     }
@@ -512,7 +546,9 @@ async function cmdListen(args: string[]): Promise<number> {
       continue;
     }
     if (res.status !== 200 || !res.body) {
-      console.error(res.status === 409 ? `已有监听者：${res.message}` : res.status === 404 ? `没有 stream 绑定：${res.message}` : `不是 stream 绑定：${res.message}`);
+      console.error(
+        res.status === 409 ? `已有监听者：${res.message}` : res.status === 404 ? `没有 stream 绑定：${res.message}` : `不是 stream 绑定：${res.message}`,
+      );
       return res.status === 409 ? 3 : 2;
     }
     backoff = 1000;
@@ -617,7 +653,9 @@ async function cmdLaunchd(sub: string): Promise<number> {
   }
   const creds = readCredentials();
   if (!creds) {
-    console.error("当前 shell 里没有 LARK_APP_ID / LARK_APP_SECRET，无法写 env.sh。\n它们在 ~/.zshrc 里（只对交互式 zsh 生效）：在终端 tab 里先 `source ~/.zshrc` 或新开一个 tab，再运行。");
+    console.error(
+      "当前 shell 里没有 LARK_APP_ID / LARK_APP_SECRET，无法写 env.sh。\n它们在 ~/.zshrc 里（只对交互式 zsh 生效）：在终端 tab 里先 `source ~/.zshrc` 或新开一个 tab，再运行。",
+    );
     return 1;
   }
   const bin = Bun.which("rex-lark");
@@ -631,7 +669,11 @@ async function cmdLaunchd(sub: string): Promise<number> {
     return 1;
   }
   mkdirSync(configDir(), { recursive: true });
-  writeFileSync(envShPath(), `# sourced by ~/.config/rex-lark/launchd.sh (launchd) and optionally by ~/.zshrc\nexport LARK_APP_ID=${creds.appId}\nexport LARK_APP_SECRET=${creds.appSecret}\n`, { mode: 0o600 });
+  writeFileSync(
+    envShPath(),
+    `# sourced by ~/.config/rex-lark/launchd.sh (launchd) and optionally by ~/.zshrc\nexport LARK_APP_ID=${creds.appId}\nexport LARK_APP_SECRET=${creds.appSecret}\n`,
+    { mode: 0o600 },
+  );
   chmodSync(envShPath(), 0o600);
   // Bun reads tsconfig.json (jsxImportSource) from the cwd, so run from the package directory.
   const packageDir = dirname(dirname(realpathSync(bin)));
@@ -698,7 +740,9 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
   const db = openDb(dbPath());
   try {
     if (arg === undefined) {
-      console.log(`monitor ${Monitor.get(db) ? "on" : "off"}：本机所有终端本地发起的轮次结束${Monitor.get(db) ? "会" : "不会"}发 ✅ Done（飞书发起的轮次总会发）`);
+      console.log(
+        `monitor ${Monitor.get(db) ? "on" : "off"}：本机所有终端本地发起的轮次结束${Monitor.get(db) ? "会" : "不会"}发 ✅ Done（飞书发起的轮次总会发）`,
+      );
       return 0;
     }
     if (arg !== "on" && arg !== "off") {
@@ -710,7 +754,9 @@ async function cmdMonitor(arg: string | undefined): Promise<number> {
     const r = await createBridgeClient(sockPath()).monitor(on);
     if (r.reached) {
       const b = r.broadcast;
-      console.log(`monitor ${arg}（本机全局）${b ? `：已通知 ${b.delivered.length} 个终端${b.skipped.length ? `，跳过 ${b.skipped.length} 个：${b.skipped.join("；")}` : ""}` : "：只有从飞书发起的轮次结束才发 ✅ Done"}`);
+      console.log(
+        `monitor ${arg}（本机全局）${b ? `：已通知 ${b.delivered.length} 个终端${b.skipped.length ? `，跳过 ${b.skipped.length} 个：${b.skipped.join("；")}` : ""}` : "：只有从飞书发起的轮次结束才发 ✅ Done"}`,
+      );
       return 0;
     }
     Monitor.set(db, on);

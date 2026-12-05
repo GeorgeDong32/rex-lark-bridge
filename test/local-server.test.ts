@@ -91,9 +91,19 @@ describe("local server", () => {
     expect(seen.at(-1)).toEqual({ blockId: "block:1", text: "", kind: "reply", files: ["/tmp/a.png"] });
     const big = await post({ blockId: "block:1", text: "x".repeat(70 * 1024) });
     expect(big.status).toBe(413);
-    const mon = await fetch("http://rex-lark/v1/monitor", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true }) });
+    const mon = await fetch("http://rex-lark/v1/monitor", {
+      unix: sockPath,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on: true }),
+    });
     expect(await mon.json()).toEqual({ delivered: ["a", "b", "c"], skipped: [] });
-    const bigMon = await fetch("http://rex-lark/v1/monitor", { unix: sockPath, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true, pad: "x".repeat(70 * 1024) }) });
+    const bigMon = await fetch("http://rex-lark/v1/monitor", {
+      unix: sockPath,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on: true, pad: "x".repeat(70 * 1024) }),
+    });
     expect(bigMon.status).toBe(413); // the same 64 KiB cap as /v1/send
     expect((await fetch("http://rex-lark/other", { unix: sockPath })).status).toBe(404);
     const health = await fetch("http://rex-lark/v1/status", { unix: sockPath });
@@ -103,23 +113,30 @@ describe("local server", () => {
 });
 
 describe("stream routes", () => {
-  test.skipIf(!process.env.REX_LARK_SLOW)("a listener left idle for 13 s still gets the next frame", async () => {
-    const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
-    let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
-    const server = await startLocalServer({
-      ...opts(sockPath),
-      inbound: () => ({ status: 200, stream: new ReadableStream<Uint8Array>({ start: (c) => (ctrl = c, void c.enqueue(new TextEncoder().encode('{"type":"hello"}\n'))) }) }),
-    });
-    const ac = new AbortController();
-    const res = await createBridgeClient(sockPath).inbound("rex", ["oc_a"], ac.signal);
-    const reader = res.body!.getReader();
-    await reader.read();
-    await Bun.sleep(13_000);
-    ctrl!.enqueue(new TextEncoder().encode('{"type":"late"}\n'));
-    expect(JSON.parse(new TextDecoder().decode((await reader.read()).value)).type).toBe("late");
-    ac.abort();
-    await server.stop();
-  }, 30_000);
+  test.skipIf(!process.env.REX_LARK_SLOW)(
+    "a listener left idle for 13 s still gets the next frame",
+    async () => {
+      const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
+      let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const server = await startLocalServer({
+        ...opts(sockPath),
+        inbound: () => ({
+          status: 200,
+          stream: new ReadableStream<Uint8Array>({ start: (c) => ((ctrl = c), void c.enqueue(new TextEncoder().encode('{"type":"hello"}\n'))) }),
+        }),
+      });
+      const ac = new AbortController();
+      const res = await createBridgeClient(sockPath).inbound("rex", ["oc_a"], ac.signal);
+      const reader = res.body!.getReader();
+      await reader.read();
+      await Bun.sleep(13_000);
+      ctrl!.enqueue(new TextEncoder().encode('{"type":"late"}\n'));
+      expect(JSON.parse(new TextDecoder().decode((await reader.read()).value)).type).toBe("late");
+      ac.abort();
+      await server.stop();
+    },
+    30_000,
+  );
 
   test("send takes exactly one of blockId or chatId; listen answers 200 / 404 / 409 and streams ndjson; unbind reaches the bridge", async () => {
     const sockPath = join(mkdtempSync(join(tmpdir(), "rlb-sock-")), "bridge.sock");
@@ -135,7 +152,9 @@ describe("stream routes", () => {
         if (chats.includes("oc_missing")) return { status: 404, message: `profile ${profile} 下没有 chat oc_missing 的绑定` };
         if (chats.includes("oc_busy")) return { status: 409, message: "chat oc_busy 已有监听者" };
         // like the bridge: the first frame goes out at once, which is also what flushes the headers
-        const stream = new ReadableStream<Uint8Array>({ start: (c) => (listener = c, void c.enqueue(enc.encode('{"type":"hello","chatId":"oc_a","profile":"alt","buffered":0}\n'))) });
+        const stream = new ReadableStream<Uint8Array>({
+          start: (c) => ((listener = c), void c.enqueue(enc.encode('{"type":"hello","chatId":"oc_a","profile":"alt","buffered":0}\n'))),
+        });
         return { status: 200, stream };
       },
       unbind: async (profile, chatId) => {
@@ -171,8 +190,14 @@ describe("stream routes", () => {
 
 describe("parseSendRequest", () => {
   test("accepts a tab (with or without a channel) or a chat (with its profile), and refuses every other shape with the reason", () => {
-    expect(parseSendRequest({ blockId: "b", text: "hi", kind: "reply" })).toEqual({ ok: true, req: { blockId: "b", to: undefined, text: "hi", kind: "reply", files: [] } });
-    expect(parseSendRequest({ blockId: "b", text: "hi", kind: "notify", to: "home", files: ["a.png"] })).toMatchObject({ ok: true, req: { blockId: "b", to: "home", kind: "notify", files: ["a.png"] } });
+    expect(parseSendRequest({ blockId: "b", text: "hi", kind: "reply" })).toEqual({
+      ok: true,
+      req: { blockId: "b", to: undefined, text: "hi", kind: "reply", files: [] },
+    });
+    expect(parseSendRequest({ blockId: "b", text: "hi", kind: "notify", to: "home", files: ["a.png"] })).toMatchObject({
+      ok: true,
+      req: { blockId: "b", to: "home", kind: "notify", files: ["a.png"] },
+    });
     expect(parseSendRequest({ chatId: "oc", profile: "alt", text: "hi", kind: "reply" })).toMatchObject({ ok: true, req: { chatId: "oc", profile: "alt" } });
     expect(parseSendRequest({ blockId: "b", chatId: "oc", text: "hi" })).toMatchObject({ ok: false, reason: "exactly one of blockId or chatId required" });
     expect(parseSendRequest({ text: "hi" })).toMatchObject({ ok: false });

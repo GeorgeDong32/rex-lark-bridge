@@ -19,8 +19,12 @@ describe("parseEventLine on real rex events --all --json samples", () => {
       null, // process_changed
       null, // block_created
       "closed",
-      null, null, null, null, // window/client/view/owner events
-      null, null, // client_joined / client_left
+      null,
+      null,
+      null,
+      null, // window/client/view/owner events
+      null,
+      null, // client_joined / client_left
       null, // not json
     ]);
   });

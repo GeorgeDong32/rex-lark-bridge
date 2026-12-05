@@ -101,7 +101,9 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
     inject(blockId, sessionId, text) {
       // One line of printable characters only: a stray Ctrl-C, ESC or newline would be a keypress.
       // Tabs are C0 too and would be a completion keypress in a TUI: whitespace, but one line.
-      const safe = stripControlChars(text).replace(/[\t\r\n]+/g, " ").trim();
+      const safe = stripControlChars(text)
+        .replace(/[\t\r\n]+/g, " ")
+        .trim();
       if (!safe) return Promise.resolve({ ok: false, reason: "没有可注入的文字" });
       return serialize(blockId, async () => {
         const info = await cli.inspectBlock(blockId, sessionId);

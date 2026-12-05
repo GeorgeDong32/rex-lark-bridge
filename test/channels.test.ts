@@ -14,7 +14,9 @@ describe("pickChannel", () => {
   test("--to: a chat id or home; a label, a substring or anything else is refused with the id list", () => {
     expect(pickChannel(channels, "oc_c", "oc_b")).toEqual({ channel: channels[2]! });
     expect(pickChannel(channels, "home", "oc_b")).toEqual({ channel: channels[1]! });
-    expect(pickChannel(channels, "PR tracker", "oc_b")).toMatchObject({ error: expect.stringContaining("PR tracker（oc_a）、私聊（主渠道）（oc_b）、Weekly PR（oc_c）") });
+    expect(pickChannel(channels, "PR tracker", "oc_b")).toMatchObject({
+      error: expect.stringContaining("PR tracker（oc_a）、私聊（主渠道）（oc_b）、Weekly PR（oc_c）"),
+    });
     expect(pickChannel(channels, "pr", "oc_b")).toMatchObject({ error: expect.stringContaining("不是这个终端的渠道 chat_id") });
     expect(pickChannel(channels, "home", null)).toMatchObject({ error: expect.stringContaining("还没设主渠道") });
   });

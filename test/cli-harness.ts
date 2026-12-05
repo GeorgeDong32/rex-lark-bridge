@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Bindings, openDb } from "../src/db.ts";
+import { openDb } from "../src/db.ts";
 import type { InjectBindingInput, StreamBindingInput } from "../src/db.ts";
 import { DEFAULT_CONFIG, sockPath, type Config } from "../src/config.ts";
 import { serveBridge } from "../src/cli.ts";

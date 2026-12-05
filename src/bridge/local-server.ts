@@ -119,7 +119,8 @@ function streamRoutes(opts: LocalServerOptions, req: Request, url: URL): Respons
     if (!opts.inbound) return new Response("not supported\n", { status: 404 });
     const profile = url.searchParams.get("profile") ?? "rex";
     const chats = url.searchParams.getAll("chat").filter((c) => c.length > 0);
-    if (!chats.length || chats.length > 32 || chats.some((c) => c.length > 128)) return new Response("chat: one to 32 chat ids, at most 128 characters each\n", { status: 400 });
+    if (!chats.length || chats.length > 32 || chats.some((c) => c.length > 128))
+      return new Response("chat: one to 32 chat ids, at most 128 characters each\n", { status: 400 });
     const r = opts.inbound(profile, chats);
     if (!("stream" in r)) return new Response(`${r.message}\n`, { status: r.status });
     return new Response(r.stream, { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } });

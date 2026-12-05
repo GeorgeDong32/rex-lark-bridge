@@ -50,7 +50,8 @@ export const DEFAULT_CONFIG: Config = {
   remoteTurnWindowMs: 60_000,
   inboxMaxBytes: 200 * 1024 * 1024,
   monitorBroadcast: true,
-  monitorAwayText: "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要。",
+  monitorAwayText:
+    "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要。",
   rexBin: null,
   debounceMs: 800,
   blockedHoldMs: 30_000,

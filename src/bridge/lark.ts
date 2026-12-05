@@ -49,8 +49,7 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
     appId: opts.appId,
     appSecret: opts.appSecret,
     domain: opts.domain,
-    channelFactory: (channelOpts) =>
-      createLarkChannel({ ...channelOpts, policy: { ...channelOpts.policy, requireMention: false, dmMode: "open" } }),
+    channelFactory: (channelOpts) => createLarkChannel({ ...channelOpts, policy: { ...channelOpts.policy, requireMention: false, dmMode: "open" } }),
   });
   const chat = new Chat({
     userName: opts.userName,
@@ -94,7 +93,10 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       authorIsMe: message.author?.isMe === true,
       authorName: authorNameOf(message),
       resources: resourceRefs(message),
-      mentions: ((message.raw as { mentions?: { openId?: string; name?: string }[] } | undefined)?.mentions ?? []).map((m) => ({ openId: m.openId, name: m.name })),
+      mentions: ((message.raw as { mentions?: { openId?: string; name?: string }[] } | undefined)?.mentions ?? []).map((m) => ({
+        openId: m.openId,
+        name: m.name,
+      })),
     };
   };
 
@@ -133,9 +135,10 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       onMessage = handler;
     },
     fetchResources: (messageId, refs) => resources.fetch(messageId, refs),
-    postFile: (chatId, path) => uploader.send(chatId, path).catch((err) => {
-      throw new Error(err instanceof Error ? err.message : String(err));
-    }),
+    postFile: (chatId, path) =>
+      uploader.send(chatId, path).catch((err) => {
+        throw new Error(err instanceof Error ? err.message : String(err));
+      }),
     botName: () => rest.botName(),
     async botOpenId() {
       const body = (await (await rest.get("/open-apis/bot/v3/info")).json()) as { bot?: { open_id?: string } };

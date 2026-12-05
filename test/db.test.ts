@@ -66,7 +66,8 @@ function v1Db(path: string, { monitoredColumn = false } = {}) {
 }
 
 const userVersion = (path: string) => (new Database(path).query("PRAGMA user_version").get() as { user_version: number }).user_version;
-const tables = (path: string) => (new Database(path).query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
+const tables = (path: string) =>
+  (new Database(path).query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
 
 describe("schema migration (v1 → v3: profiles, then the delivery mode)", () => {
   test("a v1 database migrates in place: every binding and pending bind becomes profile rex, nothing else changes", () => {
@@ -91,7 +92,7 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
     const pk = (db.query("SELECT sql FROM sqlite_master WHERE name = 'bindings'").get() as { sql: string }).sql;
     expect(pk).toContain("PRIMARY KEY (profile, chat_id)");
     expect(bindings.every((b) => b.mode === "inject")).toBe(true);
-    expect((db.query("SELECT 1 FROM sqlite_master WHERE name = 'idx_bindings_block'").get() as { n: number } | null)).not.toBeNull();
+    expect(db.query("SELECT 1 FROM sqlite_master WHERE name = 'idx_bindings_block'").get() as { n: number } | null).not.toBeNull();
     db.close();
   });
 
@@ -203,7 +204,14 @@ describe("schema migration (v2 → v3: the delivery mode)", () => {
 
 describe("Bindings.bind: the rules every write path shares", () => {
   const s = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
-  const tab = (profile: string, chat_id: string, block_id: string) => ({ profile, chat_id, block_id, session_id: s, path: `/repo/${block_id}`, label: block_id });
+  const tab = (profile: string, chat_id: string, block_id: string) => ({
+    profile,
+    chat_id,
+    block_id,
+    session_id: s,
+    path: `/repo/${block_id}`,
+    label: block_id,
+  });
 
   test("a chat changes delivery mode only through unbind; a tab has one identity; nothing is written on a refusal", () => {
     const db = openDb(":memory:");

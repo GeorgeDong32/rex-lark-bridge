@@ -22,7 +22,12 @@ export interface NotifyQueue {
   dispose(): Promise<void>;
 }
 
-export function createNotifyQueue(debounceMs: number, blockedHoldMs: number, onFlush: (ev: StatusEvent) => Promise<void>, log: (msg: string) => void): NotifyQueue {
+export function createNotifyQueue(
+  debounceMs: number,
+  blockedHoldMs: number,
+  onFlush: (ev: StatusEvent) => Promise<void>,
+  log: (msg: string) => void,
+): NotifyQueue {
   const pending = new Map<string, { ev: StatusEvent; timer: Timer }>();
   const flush = async (key: string, ev: StatusEvent) => {
     if (pending.get(key)?.ev === ev) pending.delete(key);

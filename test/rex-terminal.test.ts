@@ -15,7 +15,11 @@ function fakeCli(over: { screen?: () => string; ownerPid?: number | null; alive?
   const keys: string[] = [];
   const cli = {
     inspectBlock: async () => (over.alive === false ? null : { session_id: SESSION, block: { block_id: BLOCK, label: "shell", flavor: "t", window_id: "w" } }),
-    programStatus: async () => ({ records: [{ state: "idle", updated_at: "2026-11-25T10:00:00.000000+08:00", owner: { pid: over.ownerPid === null ? undefined : (over.ownerPid ?? 4242) } }] }),
+    programStatus: async () => ({
+      records: [
+        { state: "idle", updated_at: "2026-11-25T10:00:00.000000+08:00", owner: { pid: over.ownerPid === null ? undefined : (over.ownerPid ?? 4242) } },
+      ],
+    }),
     blockProcess: async () => ({ foreground: { pid: 4242, name: "node", argv0: "pi", cwd: CWD }, child: null, ancestors: [] }),
     capture: async () => over.screen?.() ?? "",
     send: async (_b: string, _s: string, text: string) => void sent.push(text),
@@ -42,10 +46,13 @@ describe("RexTerminal.inject", () => {
     let screen = "❯ hello stuck";
     let enters = 0;
     const f = fakeCli({ screen: () => screen });
-    const cli = { ...f.cli, sendKey: async (_b: string, _s: string, key: string) => {
-      f.keys.push(key);
-      if (++enters === 2) screen = "done";
-    } } as unknown as RexCli;
+    const cli = {
+      ...f.cli,
+      sendKey: async (_b: string, _s: string, key: string) => {
+        f.keys.push(key);
+        if (++enters === 2) screen = "done";
+      },
+    } as unknown as RexCli;
     expect(await terminal(cli).inject(BLOCK, SESSION, "hello stuck")).toEqual({ ok: true });
     expect(f.keys).toEqual(["enter", "enter"]);
   });

@@ -68,7 +68,13 @@ export function createUploader(opts: { rest: LarkRest }): Uploader {
       const meta = classifyUpload(path);
       const key = await upload(path, meta);
       const content = meta.kind === "image" ? { image_key: key } : { file_key: key };
-      const body = (await (await opts.rest.postJson("/open-apis/im/v1/messages?receive_id_type=chat_id", { receive_id: chatId, msg_type: meta.kind, content: JSON.stringify(content) })).json()) as {
+      const body = (await (
+        await opts.rest.postJson("/open-apis/im/v1/messages?receive_id_type=chat_id", {
+          receive_id: chatId,
+          msg_type: meta.kind,
+          content: JSON.stringify(content),
+        })
+      ).json()) as {
         code?: number;
         msg?: string;
       };

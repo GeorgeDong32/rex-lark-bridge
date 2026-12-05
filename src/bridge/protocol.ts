@@ -40,9 +40,7 @@ export interface StatusResponse extends BridgeStatus {
 
 /** `rex-lark reply | notify [--file]` as the CLI hands it over. */
 /** Where a send goes: the sender's tab (with an optional channel), or the chat a stream binding serves — never both. */
-export type SendTarget =
-  | { blockId: string; to?: string; chatId?: never; profile?: never }
-  | { chatId: string; profile?: string; blockId?: never; to?: never };
+export type SendTarget = { blockId: string; to?: string; chatId?: never; profile?: never } | { chatId: string; profile?: string; blockId?: never; to?: never };
 
 export type SendRequest = SendTarget & {
   text: string;
@@ -64,7 +62,9 @@ export function parseSendRequest(body: unknown): { ok: true; req: SendRequest } 
   if (!b.text && files.length === 0) return no("text or files required");
   if (files.length > MAX_AGENT_FILES || files.some((f) => typeof f !== "string")) return no(`files: at most ${MAX_AGENT_FILES} paths`);
   if (b.to !== undefined && (typeof b.to !== "string" || b.to.length > 128)) return no("to: a chat id or home, at most 128 characters");
-  const target: SendTarget = byChat ? { chatId: b.chatId as string, profile: b.profile as string | undefined } : { blockId: b.blockId as string, to: b.to as string | undefined };
+  const target: SendTarget = byChat
+    ? { chatId: b.chatId as string, profile: b.profile as string | undefined }
+    : { blockId: b.blockId as string, to: b.to as string | undefined };
   return { ok: true, req: { ...target, text: b.text, kind: b.kind === "notify" ? "notify" : "reply", files: files as string[] } };
 }
 

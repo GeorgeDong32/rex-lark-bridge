@@ -18,7 +18,7 @@ describe("workspaceRoot", () => {
 
 describe("resource placeholders", () => {
   test("image and file placeholders are removed from the text", () => {
-    expect(stripResourcePlaceholders("看看 ![image](img_k) 这个 <file key=\"f1\" name=\"a.pdf\"/>")).toBe("看看 这个");
+    expect(stripResourcePlaceholders('看看 ![image](img_k) 这个 <file key="f1" name="a.pdf"/>')).toBe("看看 这个");
   });
 });
 

@@ -30,12 +30,23 @@ export async function requestBind(
 
 export const STREAM_LABEL_MAX = 64;
 export function cleanStreamLabel(raw: string): string {
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, STREAM_LABEL_MAX);
+  // oxlint-disable no-control-regex
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, STREAM_LABEL_MAX);
+  // oxlint-enable no-control-regex
   if (!cleaned) throw new Error("stream 绑定需要 --label <名字>（显示在 rex-lark status 里）");
   return cleaned;
 }
 
-export function requestStreamBind(db: Database, profile: string, label: string, ttlMs = BIND_TTL_MS): { code: string; profile: string; label: string; expiresAt: number } {
+export function requestStreamBind(
+  db: Database,
+  profile: string,
+  label: string,
+  ttlMs = BIND_TTL_MS,
+): { code: string; profile: string; label: string; expiresAt: number } {
   const clean = cleanStreamLabel(label);
   PendingBinds.purgeExpired(db);
   const code = newBindCode();

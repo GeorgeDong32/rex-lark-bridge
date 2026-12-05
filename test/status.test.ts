@@ -15,10 +15,35 @@ describe("chatStatus", () => {
     bind(db, "oc_a", "aaa", "alpha");
     bind(db, "oc_b", "bbb", "beta");
     Monitor.set(db, true);
-    PendingBinds.add(db, { code: "K7Q2XF", profile: DEFAULT_PROFILE, mode: "inject", block_id: "block:aaa", session_id: S, path: "/repo/alpha", label: "alpha", expires_at: Date.now() + 60_000 });
-    PendingBinds.add(db, { code: "MMM222", profile: DEFAULT_PROFILE, mode: "inject", block_id: "block:bbb", session_id: S, path: "/repo/beta", label: "beta", expires_at: Date.now() + 60_000 });
+    PendingBinds.add(db, {
+      code: "K7Q2XF",
+      profile: DEFAULT_PROFILE,
+      mode: "inject",
+      block_id: "block:aaa",
+      session_id: S,
+      path: "/repo/alpha",
+      label: "alpha",
+      expires_at: Date.now() + 60_000,
+    });
+    PendingBinds.add(db, {
+      code: "MMM222",
+      profile: DEFAULT_PROFILE,
+      mode: "inject",
+      block_id: "block:bbb",
+      session_id: S,
+      path: "/repo/beta",
+      label: "beta",
+      expires_at: Date.now() + 60_000,
+    });
     const text = chatStatus(db, DEFAULT_PROFILE, "oc_a");
-    expect(text).toBe(["本群绑定（rex）：", "  oc_a → alpha（终端 aaa）", "monitor：on（本机全局，本地轮次结束也发 ✅ Done）", "待确认的 bind id：2 个（码只在本机 rex-lark status 显示）"].join("\n"));
+    expect(text).toBe(
+      [
+        "本群绑定（rex）：",
+        "  oc_a → alpha（终端 aaa）",
+        "monitor：on（本机全局，本地轮次结束也发 ✅ Done）",
+        "待确认的 bind id：2 个（码只在本机 rex-lark status 显示）",
+      ].join("\n"),
+    );
     expect(text).not.toContain("K7Q2XF");
     expect(text).not.toContain("MMM222");
     expect(text).not.toContain("beta");
@@ -38,7 +63,16 @@ describe("localStatus", () => {
     const db = openDb(":memory:");
     bind(db, "oc_a", "aaa", "alpha");
     bind(db, "oc_b", "bbb", "beta");
-    PendingBinds.add(db, { code: "K7Q2XF", profile: DEFAULT_PROFILE, mode: "inject", block_id: "block:aaa", session_id: S, path: "/repo/alpha", label: "alpha", expires_at: Date.now() + 5 * 60_000 });
+    PendingBinds.add(db, {
+      code: "K7Q2XF",
+      profile: DEFAULT_PROFILE,
+      mode: "inject",
+      block_id: "block:aaa",
+      session_id: S,
+      path: "/repo/alpha",
+      label: "alpha",
+      expires_at: Date.now() + 5 * 60_000,
+    });
     const text = localStatus(db, { rexBin: "/x/rex", credentials: "missing", profiles: ["alt", "rex"] });
     expect(text).toContain("绑定（profile · 群 → 终端）：");
     expect(text).toContain("  rex · oc_a → alpha（终端 aaa）");
@@ -74,7 +108,10 @@ describe("liveBindings", () => {
       programStatus: async (b: string) => ({ records: b.endsWith("222") ? [{ state: "working", updated_at: "now", app: "pi" }] : [] }),
       blockProcess: async () => ({ foreground: { pid: 1, name: "zsh", cwd: "/repo" } }),
     } as unknown as RexCli;
-    const live = await liveBindings(cli, Bindings.list(db).filter((b) => b.mode === "inject"));
+    const live = await liveBindings(
+      cli,
+      Bindings.list(db).filter((b) => b.mode === "inject"),
+    );
     expect(live.map((l) => l.kind)).toEqual(["live", "live", "gone", "failed"]);
     expect(live.map(liveStateText)).toEqual(["zsh · 无状态", "pi · working · pi", "终端已关闭", "查询失败 rex 挂了"]);
     expect(formatLiveBinding(live[1]!)).toBe("  rex · titled · 终端 222：pi · working · pi");
