@@ -27,6 +27,8 @@ export interface Config {
   monitorAwayText: string;
   rexBin: string | null;
   debounceMs: number;
+  /** A `blocked` notifies only if it lasts this long: menus and pickers the user opens and closes are reported as blocked too. */
+  blockedHoldMs: number;
   tailLines: number;
   maxLines: number;
   maxChars: number;
@@ -51,6 +53,7 @@ export const DEFAULT_CONFIG: Config = {
   monitorAwayText: "【rex-lark 系统提示】用户已离开（monitor on），无需回复这条。之后每轮结束用 rex-lark reply 把结果摘要发到本群；需要用户决定的事也发飞书。用户直接在终端跟你说话就说明已回来，之后不用再自动发摘要。",
   rexBin: null,
   debounceMs: 800,
+  blockedHoldMs: 30_000,
   tailLines: 30,
   maxLines: 40,
   maxChars: 1200,
@@ -96,6 +99,7 @@ export function loadConfig(): Config {
     monitorAwayText: typeof raw.monitorAwayText === "string" ? raw.monitorAwayText : DEFAULT_CONFIG.monitorAwayText,
     rexBin: typeof raw.rexBin === "string" && raw.rexBin ? raw.rexBin : null,
     debounceMs: num(raw.debounceMs, DEFAULT_CONFIG.debounceMs),
+    blockedHoldMs: num(raw.blockedHoldMs, DEFAULT_CONFIG.blockedHoldMs),
     tailLines: num(raw.tailLines, DEFAULT_CONFIG.tailLines),
     maxLines: num(raw.maxLines, DEFAULT_CONFIG.maxLines),
     maxChars: num(raw.maxChars, DEFAULT_CONFIG.maxChars),

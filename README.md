@@ -111,6 +111,7 @@ rex-lark bind --profile assistant                                     # 在要�
 | `inboundTemplate` | `{prefix}（默认用 rex-lark reply 回复）{text}` | 注入终端的单行模板；提示在前、写明"默认"，用户原文在最后 |
 | `monitorBroadcast` | `true` | `monitor on` 时向所有绑定终端注入离开提示 |
 | `doneSuppressAfterReplyMs` | `60000` | agent 刚 reply/notify 过就跳过 Done |
+| `blockedHoldMs` | `30000` | blocked 持续这么久才发卡片；pi 把扩展的选择菜单也报成 blocked，随手开合的菜单等不到就不发 |
 | `remoteTurnWindowMs` | `60000` | 注入后多久内进入 working 算飞书发起的轮次 |
 | `inboxMaxBytes` | `209715200` | 附件目录总量上限，超了从最旧的删（保留 7 天，每天 03:00 清） |
 | `submitDelayMs` / `submitVerifyMs` | `1200` / `2500` | 打字后到回车的间隔、回车后的提交验证窗口 |

@@ -8,7 +8,7 @@
 
 ### 目标（按优先级）
 1. **绑定即准入、一个身份档里一群一终端**：在目标终端里 `rex-lark bind [--profile <名字>]` 拿到一次性 bind id，群里对该 profile 的机器人发 `bind <id>` 完成；之后只有这个终端的状态会发到这个群，其余终端完全静默。同一个群可以在两个身份档各绑一个终端（一群两声部）。
-2. **状态通知**：被绑定终端进入 `blocked` 时群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）——飞书发起的轮次必发，本地发起的轮次仅本机 `monitor on` 时发；`error` 可配。
+2. **状态通知**：被绑定终端进入 `blocked` 并持续 `blockedHoldMs`（30s）后群里收到一张卡片（标题、`record.msg`、截屏尾部）——pi 把扩展弹出的选择菜单也报成 `blocked`，用户随手开合的菜单等不到 30s 就解除，不出卡；一轮**正常结束**（`done`）发一行 `✅ Done`（只有末尾元信息，不抓屏）——飞书发起的轮次必发，本地发起的轮次仅本机 `monitor on` 时发；`error` 可配。
 3. **手机 → 终端**：群里任意一条消息（不需要 @ 机器人）→ 注入被绑定终端（`rex send` + Enter），文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 OK 反应（agent 回复后撤掉）。
 4. **终端 → 手机**：agent 用 `rex-lark reply "<文字>"` 把回答发回该群（经本机 Unix socket 交给 bridge）。
 5. **一机一 bot 为默认，多身份可选、走适配器**：默认身份 `rex` 用 `rex-lark init` 扫码创建的飞书应用；其他 profile（如 `assistant`）各有自己的飞书应用，bridge 为每个 profile 开一条 websocket；所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
@@ -69,7 +69,7 @@ rex-lark reply/notify ──(unix sock)──► bridge ──► transport
 | `bridge/rex-terminal.ts` | 对一个终端 tab 做事：workspace 解析、读屏幕、注入一行（剥控制字符、owner 校验、type→Enter→校验、按 tab 串行） |
 | `bridge/rex-watcher.ts` | 解析 NDJSON、拆 `session_event → block_event` 包裹、产出 `status` / `removed` / `closed`；断线退避重连；`resyncBound` 对账 |
 | `bridge/turn.ts` | 一个轮次谁发起的（飞书注入 / 本地）、agent 刚发过言、广播确认——「这轮结束发不发 Done」的规则只在这里 |
-| `bridge/notify-queue.ts` | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked |
+| `bridge/notify-queue.ts` | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked；blocked 要持续 `blockedHoldMs` 才发 |
 | `bridge/commands.ts` | 纯函数：命令解析、入站文本规范化、bind 码生成（Lark 的 thread id 文法只在 `lark.ts` 里） |
 | `profiles.ts` | profile 清单：`rex` 来自环境变量，其余来自 `profiles.json`（600）；`parseEnvFile`、`isKnownProfile` |
 | `bridge/channels.ts` | 主渠道的存取（settings）与 `pickChannel`：`--to <chat_id \| home>` 的解析与缺省规则 |
@@ -193,6 +193,7 @@ schema 版本记在 `PRAGMA user_version`（现为 3），每步迁移一个事�
   "inboundTemplate": "{prefix}（默认用 rex-lark reply 回复）{text}",
   "rexBin": null,
   "debounceMs": 800,
+  "blockedHoldMs": 30000,
   "tailLines": 30,
   "maxLines": 40,
   "maxChars": 1200

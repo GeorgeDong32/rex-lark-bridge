@@ -56,7 +56,7 @@ async function setup(
   const transports = new Map(profiles.map((p) => [p, recordingTransport(h, p)]));
   h.posted = h.byProfile[DEFAULT_PROFILE]!;
   h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
-  const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
+  const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, blockedHoldMs: 40, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
   const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m), now: () => clock.now });
   await bridge.bindInbound();
   return { h, bridge, db, terminal: createRexTerminal(cli, { ...config, log: () => {} }) };
@@ -225,15 +225,32 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await bridge.stop();
   });
 
-  test("working inside the debounce window cancels the blocked card; a later blocked is fresh", async () => {
+  test("working inside the hold cancels the blocked card; a later blocked that lasts is announced", async () => {
     const { h, bridge } = await setup();
     await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
     await bridge.handle(status("working", "2026-11-25T10:00:00.300000+08:00"));
     await sleep(90);
     expect(h.posted.cards).toHaveLength(0);
+    expect(h.logs.at(-1)).toBe("[dd86d2] blocked 已解除（未满 0s），不通知");
     await bridge.handle(status("blocked", "2026-11-25T10:00:02.000000+08:00"));
     await sleep(90);
     expect(h.posted.cards).toHaveLength(1);
+    await bridge.stop();
+  });
+
+  test("a picker the user opens and closes (pi reports it as blocked · question) is not announced; a real wait is", async () => {
+    const { h, bridge } = await setup({}, { blockedHoldMs: 400 });
+    await bridge.handle({ type: "status", sessionId: SESSION, blockId: BLOCK, record: { state: "blocked", kind: "question", app: "pi", msg: "Select model profile:", updated_at: "2026-11-25T10:00:00.000000+08:00" }, reason: "report" });
+    await sleep(150);
+    await bridge.handle(status("working", "2026-11-25T10:00:00.150000+08:00"));
+    await sleep(400);
+    expect(h.posted.cards).toHaveLength(0);
+    await bridge.handle({ type: "status", sessionId: SESSION, blockId: BLOCK, record: { state: "blocked", kind: "question", app: "pi", msg: "Fix the failing test?", updated_at: "2026-11-25T10:00:01.000000+08:00" }, reason: "report" });
+    await sleep(150);
+    expect(h.posted.cards).toHaveLength(0);
+    await sleep(400);
+    expect(h.posted.cards).toHaveLength(1);
+    expect(h.posted.cards[0]!.spec.paragraphs.join(" ")).toContain("Fix the failing test?");
     await bridge.stop();
   });
 
