@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG } from "../src/config.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TEXT = /\.(ts|tsx|md|json|sh|plist)$/;
+const SKIP = /^(node_modules|\.git|\.jj|coverage|bun.lockb)$/;
 
 /** Exactly what a push publishes: the files jj tracks, or every text file outside the ignored directories in a snapshot without jj. */
 function trackedFiles(): string[] {
