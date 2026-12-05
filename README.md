@@ -115,6 +115,10 @@ rex-lark bind --profile assistant                                     # 在要�
 | `remoteTurnWindowMs` | `60000` | 注入后多久内进入 working 算飞书发起的轮次 |
 | `inboxMaxBytes` | `209715200` | 附件目录总量上限，超了从最旧的删（保留 7 天，每天 03:00 清） |
 | `submitDelayMs` / `submitVerifyMs` | `1200` / `2500` | 打字后到回车的间隔、回车后的提交验证窗口 |
+| `notifyBlockClosed` | `true` | 终端关闭时发「👋 终端已退出，绑定已解除」 |
+| `debounceMs` | `800` | 同一终端新状态替换待发旧状态的窗口 |
+| `tailLines` / `maxLines` / `maxChars` | `30` / `40` / `1200` | blocked 卡片截屏尾部的行数与字数上限 |
+| `domain` | `feishu` | adapter 品牌；Lark 品牌改 `lark` |
 
 ## 权限说明
 

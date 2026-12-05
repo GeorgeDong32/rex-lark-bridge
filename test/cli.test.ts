@@ -74,6 +74,9 @@ describe("rex-lark through its command line, against a real bridge", () => {
     expect(r.code).toBe(0);
     expect(r.out[0]).toContain("bridge：运行中");
     expect(r.out.join("\n")).toContain(`${CHAT} → tab（终端`);
+    const help = await cli(["--help"]);
+    expect(help.out.join("\n")).toContain("launchd.log");
+    expect(help.out.join("\n")).not.toContain("Library/Logs");
   });
 
   test("reply from a tab with two channels: --to reaches the bridge, a bad --to is the bridge's refusal, not 'bridge down'", async () => {

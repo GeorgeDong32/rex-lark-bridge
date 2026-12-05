@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_CONFIG } from "../src/config.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TEXT = /\.(ts|tsx|md|json|sh|plist)$/;
@@ -61,5 +62,34 @@ describe("comments", () => {
   test("the guard sees a planted marker", () => {
     expect(SHOUT.test("// IMPORTANT: keep this in sync with db.ts")).toBe(true);
     expect(SHOUT.test("// launchd creates the log before our umask applies")).toBe(false);
+  });
+});
+
+describe("docs defer to the code", () => {
+  const text = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  const render = (v: unknown) => (Array.isArray(v) ? `[${v.map((x) => `"${x}"`).join(", ")}]` : v === null ? "null" : String(v));
+  const UNDOCUMENTED = new Set(["hostLabel", "rexBin", "inboundPrefix", "monitorAwayText"]);
+
+  test("README's config table carries every default, and no other value", () => {
+    const rows = text("README.md").split("\n").filter((l) => l.startsWith("| `"));
+    for (const [key, value] of Object.entries(DEFAULT_CONFIG)) {
+      if (UNDOCUMENTED.has(key)) continue;
+      const row = rows.find((l) => l.includes("`" + key + "`"));
+      expect(row, key).toBeDefined();
+      expect(row!.split("|")[2]!.includes("`" + render(value) + "`"), key).toBe(true);
+    }
+  });
+
+  test("DESIGN.md points at db.ts, config.ts and --help instead of repeating them", () => {
+    const design = text("DESIGN.md");
+    expect(design).not.toMatch(/CREATE TABLE|```json|```sql|\| `rex-lark [a-z]+ /);
+    expect(design).toContain("`src/db.ts`、`src/config.ts`、`rex-lark --help`");
+  });
+
+  test("the skill leaves the run-time messages to the run time", () => {
+    const skill = text("skill/SKILL.md");
+    expect(skill).not.toContain("用户已离开");
+    expect(skill).not.toContain("默认用 rex-lark reply 回复）");
+    expect(skill).toContain("`rex-lark --help`");
   });
 });
