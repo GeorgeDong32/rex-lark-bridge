@@ -67,7 +67,7 @@ describe("draftPending", () => {
     ">",
     "──────────────────────────────",
     "  ● [00:12:40] rex-flow wait asgn_0000c58ff53f running",
-    "SFC_AMASGO | devin/workbench | Gemini 4 Neon",
+    "acme-app | devin/workbench | Gemini 4 Neon",
   ].join("\n");
   // Same screen with the message typed into the input box instead of submitted.
   const agyStuck = agySubmitted.replace("\n>\n────", "\n> 【rex-lark 飞书投递】 我准备休息了，你审计完之后推进优化吧。\n────");

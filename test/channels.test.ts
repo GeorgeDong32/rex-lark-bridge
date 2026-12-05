@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { pickChannel, type Channel } from "../src/bridge/channels.ts";
 
 const c = (chatId: string, label: string, home = false): Channel => ({ chatId, label, home });
-const channels = [c("oc_a", "PR 追踪"), c("oc_b", "私聊", true), c("oc_c", "Weekly PR")];
+const channels = [c("oc_a", "PR tracker"), c("oc_b", "私聊", true), c("oc_c", "Weekly PR")];
 
 describe("pickChannel", () => {
   test("no --to: one channel goes there, several go home, several without home is refused", () => {
@@ -14,7 +14,7 @@ describe("pickChannel", () => {
   test("--to: a chat id or home; a label, a substring or anything else is refused with the id list", () => {
     expect(pickChannel(channels, "oc_c", "oc_b")).toEqual({ channel: channels[2]! });
     expect(pickChannel(channels, "home", "oc_b")).toEqual({ channel: channels[1]! });
-    expect(pickChannel(channels, "PR 追踪", "oc_b")).toMatchObject({ error: expect.stringContaining("PR 追踪（oc_a）、私聊（主渠道）（oc_b）、Weekly PR（oc_c）") });
+    expect(pickChannel(channels, "PR tracker", "oc_b")).toMatchObject({ error: expect.stringContaining("PR tracker（oc_a）、私聊（主渠道）（oc_b）、Weekly PR（oc_c）") });
     expect(pickChannel(channels, "pr", "oc_b")).toMatchObject({ error: expect.stringContaining("不是这个终端的渠道 chat_id") });
     expect(pickChannel(channels, "home", null)).toMatchObject({ error: expect.stringContaining("还没设主渠道") });
   });
