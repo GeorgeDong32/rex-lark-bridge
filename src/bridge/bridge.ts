@@ -98,11 +98,9 @@ export class Bridge {
     const prev = BlockState.get(db, blockId);
     if (state === "working" && prev?.last_state !== "working") this.turns.started(blockId);
     BlockState.upsert(db, { blockId, sessionId, lastState: state, lastStatusAt: record.updated_at });
+    if (state !== "blocked") this.queue.cancelBlocked(blockId);
     if (reason === "resync" && state === "done") return;
-    if (!config.notifyStates.includes(state as ProgramState)) {
-      this.queue.cancelBlocked(blockId);
-      return;
-    }
+    if (!config.notifyStates.includes(state as ProgramState)) return;
     if (prev?.last_notified_at && Date.parse(prev.last_notified_at) >= Date.parse(record.updated_at)) {
       log(`[${shortId(blockId)}] ${state} 已通知过（${reason}），跳过`);
       return;
