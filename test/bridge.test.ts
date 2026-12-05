@@ -238,6 +238,19 @@ describe("Bridge outbound (bound tabs only, blocked by default)", () => {
     await bridge.stop();
   });
 
+  test("a pending blocked survives only while the latest report is still blocked: a resync that says done cancels it", async () => {
+    const { h, bridge } = await setup({}, { blockedHoldMs: 300 }, true, true);
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(100);
+    await bridge.handle(status("done", "2026-11-25T10:00:00.100000+08:00", "resync"));
+    await sleep(600);
+    expect(h.posted.cards).toHaveLength(0);
+    await bridge.handle(status("done", "2026-11-25T10:00:01.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards.map((c) => c.spec.title)).toEqual(["✅ Done"]);
+    await bridge.stop();
+  });
+
   test("a picker the user opens and closes (pi reports it as blocked · question) is not announced; a real wait is", async () => {
     const { h, bridge } = await setup({}, { blockedHoldMs: 400 });
     await bridge.handle({ type: "status", sessionId: SESSION, blockId: BLOCK, record: { state: "blocked", kind: "question", app: "pi", msg: "Select model profile:", updated_at: "2026-11-25T10:00:00.000000+08:00" }, reason: "report" });
