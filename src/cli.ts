@@ -52,8 +52,8 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
                                       不带 --to 发主渠道，--to 填 chat_id（rex-lark status 列出「渠道名（chat_id）」）或 home；
                                       --file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
                                       stream 绑定的进程：把 --block 换成 --chat <chat_id> [--profile <名字>]（身份按绑定，没有 --to）
-  rex-lark launchd install | uninstall
-                                      装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/Library/Logs/rex-lark-bridge.log
+  rex-lark launchd install | uninstall | restart | status
+                                      装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/.config/rex-lark/launchd.log
                                       install 把当前 shell 里的 LARK_APP_ID / LARK_APP_SECRET 写进 ~/.config/rex-lark/env.sh（600）
 
 配置：${configPath()}（非敏感）  密钥：rex 走环境变量 LARK_APP_ID / LARK_APP_SECRET，其他 profile 在 ${profilesPath()}  状态库：${dbPath()}  socket：${sockPath()}
