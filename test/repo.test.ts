@@ -6,15 +6,13 @@ import { DEFAULT_CONFIG } from "../src/config.ts";
 const ROOT = join(import.meta.dir, "..");
 const TEXT = /\.(ts|tsx|md|json|sh|plist)$/;
 
-/** Exactly what a push publishes: the files jj tracks. */
+/** Exactly what a push publishes: the files jj tracks, or every text file outside the ignored directories in a snapshot without jj. */
 function trackedFiles(): string[] {
   const out = Bun.spawnSync(["jj", "file", "list"], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
-  if (out.exitCode !== 0) throw new Error(`jj file list failed: ${out.stderr.toString()}`);
-  return out.stdout
-    .toString()
-    .split("\n")
-    .filter((f) => f && TEXT.test(f) && f !== "test/repo.test.ts")
-    .map((f) => join(ROOT, f));
+  const names = out.exitCode === 0
+    ? out.stdout.toString().split("\n")
+    : [...new Bun.Glob("**/*").scanSync({ cwd: ROOT, onlyFiles: true, dot: true })].filter((f) => !SKIP.test(f.split("/")[0]!) && !f.includes("fixtures/"));
+  return names.filter((f) => f && TEXT.test(f) && f !== "test/repo.test.ts").map((f) => join(ROOT, f));
 }
 
 function hits(root: string, re: RegExp, only?: RegExp): string[] {
