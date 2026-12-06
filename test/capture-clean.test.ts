@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { cleanCapture, draftPending, escapeLarkMarkdown, fenceSafe, formatTime, isBorderLine, stripAnsi, truncateTail } from "../src/bridge/capture-clean.ts";
+import {
+  cleanCapture,
+  draftPending,
+  escapeLarkMarkdown,
+  fenceSafe,
+  formatTime,
+  isBorderLine,
+  redactCodes,
+  stripAnsi,
+  truncateTail,
+} from "../src/bridge/capture-clean.ts";
 
 describe("capture cleaning", () => {
   test("strips ANSI escape sequences", () => {
@@ -41,6 +51,46 @@ describe("truncateTail", () => {
     expect(r).toEqual({ lines: ["y".repeat(600), "z"], omitted: 1 });
     const huge = truncateTail(["a".repeat(5000)], limits);
     expect(huge.lines[0]!.length).toBeLessThanOrEqual(5001 - 4000);
+  });
+});
+
+describe("truncateTail cuts at a code-point boundary", () => {
+  const limits = { tailLines: 30, maxLines: 40, maxChars: 1200 };
+  test("a cut that lands inside a surrogate pair drops the whole character: every kept line is well-formed UTF-16", () => {
+    const lines = ["😀".repeat(100) + "b".repeat(1001), "👍🏽".repeat(80) + "z".repeat(1045), "x".repeat(1197) + "😀😀" + "b".repeat(50)];
+    for (const line of lines) {
+      const kept = truncateTail([line], limits).lines;
+      expect(kept.length).toBe(1);
+      expect(kept[0]!.startsWith("…")).toBe(true);
+      expect(kept[0]!.isWellFormed()).toBe(true);
+    }
+    for (let cut = 0; cut < 8; cut++) {
+      const line = "a".repeat(1196 - cut) + "😀😀😀" + "b".repeat(20 + cut);
+      expect(truncateTail([line], limits).lines[0]!.isWellFormed()).toBe(true);
+    }
+  });
+});
+
+describe("redactCodes covers every spelling that redeems", () => {
+  test("a live code is masked in the exact form and in the case and separator variants normalizeCode accepts", () => {
+    const out = redactCodes("bind K7Q2XF / k7q2xf / K7Q2-XF / k7---q2xf / k7_q2 xf / ok 7 q 2 x f", ["K7Q2XF"]);
+    expect(out).toBe("bind ▪▪▪▪▪▪ / ▪▪▪▪▪▪ / ▪▪▪▪▪▪▪ / ▪▪▪▪▪▪▪▪▪ / ▪▪▪▪▪▪▪▪ / o▪▪▪▪▪▪▪▪▪▪▪"); // "ok 7 q 2 x f" contains a redeemable spelling too
+    expect(out).not.toMatch(/[kK][^A-Za-z0-9]{0,3}7[^A-Za-z0-9]{0,3}[qQ]/);
+  });
+  test("a code-like word that does not redeem stays", () => {
+    expect(redactCodes("K7Q2XG stays", ["K7Q2XF"])).toBe("K7Q2XG stays");
+    expect(redactCodes("k    7q2xf", ["K7Q2XF"])).toBe("k    7q2xf"); // beyond three separator characters: the documented limit
+    expect(redactCodes("no codes", [])).toBe("no codes");
+  });
+});
+
+describe("cleanCapture keeps only printable text", () => {
+  test("DCS, APC and two-byte escape sequences go, and so does any control character left in a line", () => {
+    expect(cleanCapture("a\x1b7b")).toEqual(["ab"]);
+    expect(cleanCapture("\x1bP$qm\x1b\\text")).toEqual(["text"]);
+    expect(cleanCapture("\x1b_GaGVsbG8=\x1b\\x\x1b]8;;https://x\x1b\\y")).toEqual(["xy"]);
+    expect(cleanCapture("a\u0000b\rc")).toEqual(["abc"]);
+    expect(cleanCapture("tab\tstays")).toEqual(["tab\tstays"]);
   });
 });
 

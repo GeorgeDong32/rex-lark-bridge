@@ -1,7 +1,9 @@
 import type { ProgramState, StatusRecord } from "../types.ts";
 
 // eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]/g;
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
 export function stripAnsi(s: string): string {
   return s.replace(ANSI, "");
@@ -16,12 +18,12 @@ export function isBorderLine(line: string): boolean {
   return t.length > 0 && BORDER_LINE.test(t) && HAS_BOX_CHAR.test(t);
 }
 
-/** Lines of a capture with ANSI removed, borders dropped, blank runs collapsed to one, ends trimmed. */
+/** Lines of a capture with escape sequences and control characters removed, borders dropped, blank runs collapsed to one, ends trimmed. */
 export function cleanCapture(text: string): string[] {
   const out: string[] = [];
   let blank = false;
   for (const raw of stripAnsi(text).split(/\r?\n/)) {
-    const line = raw.replace(/\s+$/, "");
+    const line = raw.replace(CONTROL, "").replace(/\s+$/, "");
     if (isBorderLine(line)) continue;
     if (line.trim() === "") {
       if (out.length > 0 && !blank) out.push("");
@@ -55,7 +57,10 @@ export function truncateTail(lines: string[], limits: TailLimits): Tail {
   while (kept.length > 1 && chars(kept) > limits.maxChars) kept.shift();
   if (kept.length && chars(kept) > limits.maxChars) {
     const over = chars(kept) - limits.maxChars;
-    kept[0] = `…${kept[0]!.slice(over + 1)}`;
+    const lead = kept[0]!;
+    const from = over + 1;
+    const tail = lead.charCodeAt(from) >= 0xdc00 && lead.charCodeAt(from) <= 0xdfff ? from + 1 : from;
+    kept[0] = `…${lead.slice(tail)}`;
   }
   return { lines: kept, omitted: omitted + (lines.length - kept.length - omitted) };
 }
@@ -65,10 +70,21 @@ export function fenceSafe(code: string): string {
   return code.replace(/`{3,}/g, (m) => "ˋ".repeat(m.length));
 }
 
-/** Live bind codes never leave the machine inside a card: each occurrence becomes a same-length placeholder. */
+/**
+ * Live bind codes never leave the machine inside a card. `bind` redeems a code in any case with any
+ * separators between its characters (`normalizeCode`), so every such spelling, with up to three
+ * separator characters between letters, becomes a same-length placeholder.
+ */
 export function redactCodes(s: string, codes: string[]): string {
   let out = s;
-  for (const c of codes) if (c) out = out.split(c).join("▪".repeat(c.length));
+  for (const c of codes) {
+    if (!c) continue;
+    const spelled = c
+      .split("")
+      .map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("[^A-Za-z0-9]{0,3}");
+    out = out.replace(new RegExp(spelled, "gi"), (m) => "▪".repeat(m.length));
+  }
   return out;
 }
 
