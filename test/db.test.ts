@@ -238,3 +238,31 @@ describe("Bindings.bind: the rules every write path shares", () => {
     expect(Home.get(db, "rex", "block:bbb")).toBeNull();
   });
 });
+
+describe("openDb", () => {
+  test("a writer from another process waits for the lock instead of failing at once", () => {
+    const db = openDb(join(mkdtempSync(join(tmpdir(), "rlb-db-")), "state.db"));
+    expect(db.query("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
+    db.close();
+  });
+});
+
+describe("BlockState.markNotified", () => {
+  test("records the notification alone: the state and its time stay as the latest event left them", () => {
+    const db = openDb(":memory:");
+    BlockState.upsert(db, { blockId: "b1", sessionId: "s", lastState: "working", lastStatusAt: "t2" });
+    BlockState.markNotified(db, "b1", "t1");
+    expect(BlockState.get(db, "b1")).toMatchObject({ last_state: "working", last_status_at: "t2", last_notified_at: "t1" });
+  });
+});
+
+describe("PendingBinds.remove", () => {
+  test("takes the code's home wish with it; nothing is left for the next purge", () => {
+    const db = openDb(":memory:");
+    PendingBinds.add(db, { code: "AB2345", profile: "rex", mode: "inject", block_id: "b", session_id: "s", path: "/p", label: null, expires_at: 1 });
+    PendingBinds.setWantsHome(db, "AB2345");
+    expect(PendingBinds.remove(db, "AB2345")).toBe(true);
+    expect(PendingBinds.get(db, "AB2345")).toBeNull();
+    expect(Settings.get(db, "bind-home:AB2345")).toBeNull();
+  });
+});

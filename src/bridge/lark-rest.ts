@@ -15,8 +15,16 @@ export interface LarkRest {
   botName(): Promise<string | undefined>;
 }
 
-export function createLarkRest(opts: { appId: string; appSecret: string; domain: LarkDomain }): LarkRest {
+/** Feishu answers well inside these; without a bound, one stalled call would hold a card, a reply or an upload for ever. */
+export const REST_TIMEOUT_MS = { request: 15_000, upload: 60_000 };
+
+export function createLarkRest(
+  opts: { appId: string; appSecret: string; domain: LarkDomain },
+  timeouts: { requestMs?: number; uploadMs?: number } = {},
+): LarkRest {
   const base = opts.domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
+  const requestMs = timeouts.requestMs ?? REST_TIMEOUT_MS.request;
+  const uploadMs = timeouts.uploadMs ?? REST_TIMEOUT_MS.upload;
   let token: { value: string; expiresAt: number } | null = null;
   /** Tenant token with a one-minute safety margin. */
   async function tenantToken(): Promise<string> {
@@ -25,19 +33,20 @@ export function createLarkRest(opts: { appId: string; appSecret: string; domain:
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ app_id: opts.appId, app_secret: opts.appSecret }),
+      signal: AbortSignal.timeout(requestMs),
     });
     const body = (await res.json()) as { code?: number; tenant_access_token?: string; expire?: number };
     if (!body.tenant_access_token) throw new Error(`取 tenant_access_token 失败：${body.code ?? res.status}`);
     token = { value: body.tenant_access_token, expiresAt: Date.now() + (body.expire ?? 3600) * 1000 };
     return token.value;
   }
-  const send = async (path: string, init: RequestInit): Promise<Response> =>
-    fetch(`${base}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await tenantToken()}` } });
+  const send = async (path: string, init: RequestInit, timeoutMs: number): Promise<Response> =>
+    fetch(`${base}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs), headers: { ...init.headers, Authorization: `Bearer ${await tenantToken()}` } });
 
   const rest: LarkRest = {
-    get: (path) => send(path, {}),
-    postForm: (path, form) => send(path, { method: "POST", body: form }),
-    postJson: (path, body) => send(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    get: (path) => send(path, {}, requestMs),
+    postForm: (path, form) => send(path, { method: "POST", body: form }, uploadMs),
+    postJson: (path, body) => send(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, requestMs),
     async botName() {
       const body = (await (await rest.get("/open-apis/bot/v3/info")).json()) as { bot?: { app_name?: string } };
       return body.bot?.app_name || undefined;

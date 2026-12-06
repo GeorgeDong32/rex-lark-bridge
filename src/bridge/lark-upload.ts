@@ -44,7 +44,7 @@ export interface Uploader {
 export function createUploader(opts: { rest: LarkRest }): Uploader {
   async function upload(path: string, meta: UploadMeta): Promise<string> {
     const form = new FormData();
-    const blob = new Blob([await Bun.file(path).bytes()]);
+    const blob = Bun.file(path); // read from disk as the request goes out, not into memory first
     if (meta.kind === "image") {
       form.set("image_type", "message");
       form.set("image", blob, meta.name);

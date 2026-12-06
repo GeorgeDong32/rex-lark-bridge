@@ -70,7 +70,7 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 | `bridge/rex-terminal.ts` / `rex-cli.ts`                                                    | Rex CLI 的唯一 spawn 点：注入配方、存活与归属校验、工作区判定                                                                                                              |
 | `bridge/lark.ts` / `lark-rest.ts` / `lark-upload.ts` / `lark-resources.ts`                 | 飞书 transport：adapter 装配、REST（唯一出口，按 profile 缓存 tenant token）、上传、附件下载                                                                               |
 | `bridge/cards.ts` / `capture-clean.ts`                                                     | 卡片渲染与截屏尾部清洗                                                                                                                                                     |
-| `bridge/commands.ts` / `bind.ts` / `channels.ts` / `inbox.ts` / `status.ts` / `console.ts` | 聊天命令、bind 码、渠道寻址、附件目录、status 输出、dry-run transport                                                                                                      |
+| `bridge/commands.ts` / `bind.ts` / `channels.ts` / `inbox.ts` / `status.ts` / `console.ts` | 聊天命令、bind 码、渠道寻址与群名、附件目录、status 输出、dry-run transport                                                                                                |
 | `skill/SKILL.md`                                                                           | 给 agent 的约定：前缀的含义、状态卡自动、绑定/离开/汇报怎么做；flag 以 `--help` 为准                                                                                       |
 
 ## 4. 为什么这样设计
@@ -78,14 +78,14 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 **出站**
 
 - 只看被绑定终端：事件里的 `block_id` 查不到绑定就直接忽略。
-- 对账：`rex events` 不回放历史，所以启动时和每次重连后对每个绑定查一次 `program_status`，合成 `reason: "resync"` 事件；对账来的 `done` 永不通知（重启不该刷 Done），`blocked` 照常。`updated_at` 不晚于该终端最近一次已通知的记录就跳过，对账与实时流重叠时靠它。
+- 对账：`rex events` 不回放历史，所以启动时和每次重连后对每个绑定终端查一次 `program_status`，合成 `reason: "resync"` 事件；对账来的 `done` 永不通知（重启不该刷 Done），`blocked` 照常。`updated_at` 不晚于该终端最近一次已通知的记录就跳过，对账与实时流重叠时靠它。
 - blocked 要持续 `blockedHoldMs` 才发：pi 把扩展弹出的选择菜单（`ctx.ui.select` 等）也报成 `blocked`，用户随手开合的菜单不该出卡。`working` 取消待发的 blocked——问题已被回答；`program_status_removed` 只取消 blocked，`done` / `error` 按协议在进程退出后存活，照发。
 - Done 按轮次来源门控（`turn.ts`）：进入 `working` 时若紧跟在一次飞书注入之后记为 remote，一定发——人在手机上；否则 local，只有本机 `monitor on` 才发——在机器前面干活时不刷 Done，离开时一键全开、回来一键全关。agent 刚 `reply` / `notify` 过的轮次不再叠 Done。`monitor on` 还向本机每个绑定终端注入一行系统提示：空闲的 agent 会跑一轮短确认（它的 Done 被静默），正在干活的终端把那行排队、保留自己的 Done。
 - `block_closed`：群里顶层发"👋 终端已退出，绑定已解除"，删状态行和绑定。
 
 **绑定**
 
-- 本群已有另一模式的绑定则拒绝（先 unbind）；发起 bind 的终端已经退出则作废码并提示重来；终端已绑在别的 profile 则拒绝（一个终端一个身份）。
+- 本群已有另一模式的绑定则拒绝（先 unbind）；发起 bind 的终端已经退出则作废码并提示重来，群里原有的绑定不动；终端已绑在别的 profile 则拒绝（一个终端一个身份）。
 - `rex-lark bindings add` 与聊天里的 `bind` 走同一个 `Bindings.bind`，所以不经飞书的路径也绕不过这些规则。
 
 **入站**

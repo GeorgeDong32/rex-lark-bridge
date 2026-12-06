@@ -14,7 +14,7 @@ import { createBridgeClient } from "./bridge/bridge-client.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
 import { createLarkRest } from "./bridge/lark-rest.ts";
-import { Home } from "./bridge/channels.ts";
+import { Home, chatLabelFrom, withinMs } from "./bridge/channels.ts";
 import { createLineSplitter } from "./bridge/rex-cli.ts";
 import type { InboundFrame } from "./bridge/stream.ts";
 import type { Binding, InjectBinding } from "./types.ts";
@@ -278,10 +278,10 @@ async function channelNames(bindings: Binding[], timeoutMs = 2000): Promise<Reco
       if (!rest) return null;
       const lookup = rest
         .get(`/open-apis/im/v1/chats/${b.chat_id}`)
-        .then((r) => r.json() as Promise<{ data?: { chat_mode?: string; name?: string } }>)
-        .then((body) => (body.data?.name && body.data.chat_mode !== "p2p" ? body.data.name : body.data?.chat_mode === "p2p" ? "私聊" : b.chat_id))
+        .then((r) => r.json() as Promise<{ code?: number; data?: { chat_mode?: string; name?: string } }>)
+        .then((body) => chatLabelFrom(body, b.chat_id) ?? b.chat_id)
         .catch(() => b.chat_id);
-      return [b.chat_id, await Promise.race([lookup, Bun.sleep(timeoutMs).then(() => b.chat_id)])];
+      return [b.chat_id, await withinMs(lookup, timeoutMs, b.chat_id)];
     }),
   );
   return Object.fromEntries(entries.filter((e): e is [string, string] => e !== null));
@@ -382,8 +382,8 @@ export async function serveBridge(
       stopped ??= (async () => {
         controller.abort();
         await done.catch(() => undefined);
+        await bridge.stop(); // the listeners get their end frames while the socket still serves them
         await server.stop();
-        await bridge.stop();
         for (const t of transports.values()) await t.stop();
         db.close();
         log("bridge 已停止");
@@ -500,7 +500,6 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
     const body = await createBridgeClient(sockPath()).send(
       chatId ? { chatId, profile: profile || DEFAULT_PROFILE, text, kind, files } : { blockId: blockId!, text, kind, files, to },
     );
-    if (!body.ok) console.error(`未发送：${body.reason}`); // the bridge answered and refused: not "bridge down" below
     if (body.ok) {
       console.log(
         `已发到飞书${body.channel && body.channel !== body.chatId ? `「${body.channel}」（${body.chatId}）` : `群 ${body.chatId}`}${body.files?.sent.length ? `，文件 ${body.files.sent.join("、")}` : ""}`,
@@ -508,7 +507,7 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
       for (const f of body.files?.failed ?? []) console.error(`文件未发：${f}`);
       return 0;
     }
-    console.error(`未发送：${body.reason}`);
+    console.error(`未发送：${body.reason}`); // the bridge answered and refused: not "bridge down" below
     return 1;
   } catch (err) {
     console.error(`bridge 未运行或不可达（先 rex-lark start）：${err instanceof Error ? err.message : String(err)}`);

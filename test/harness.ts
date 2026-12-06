@@ -4,6 +4,7 @@ import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
 import type { Database } from "bun:sqlite";
 import type { BindInput } from "../src/db.ts";
+import type { FetchedResource, ResourceRef } from "../src/bridge/lark-resources.ts";
 
 /** Puts a binding in place without the rules `Bindings.bind` enforces: a fixture, for arranging a state the rules would refuse. */
 export function seed(db: Database, b: BindInput): void {
@@ -63,6 +64,8 @@ export interface Harness {
   logs: string[];
   chatLabels: Record<string, string>;
   labelLookups: string[];
+  /** Replaces the recording fetch: the files a message's resources turn into, in the caller's order. */
+  fetchResources?: (messageId: string, refs: ResourceRef[]) => Promise<FetchedResource[]>;
   botIds: Record<string, string>;
   byProfile: Record<string, Harness["posted"]>;
   emit: (msg: InboundMessage) => Promise<void>;
@@ -93,7 +96,8 @@ export function recordingTransport(h: Harness, profile: string): Transport {
     onMessage: (fn) => void (mention = fn),
     fetchResources: async (messageId, refs) => {
       h.fetched.push({ messageId, keys: refs.map((r) => r.fileKey) });
-      return refs.map((r, i) => ({ path: `/tmp/inbox/${messageId}-${i + 1}.png`, kind: r.type }));
+      if (h.fetchResources) return h.fetchResources(messageId, refs);
+      return refs.map((r, i) => ({ path: `/tmp/inbox/${messageId}-${i + 1}.png`, kind: r.type, fileKey: r.fileKey, fileName: r.fileName }));
     },
   };
 }

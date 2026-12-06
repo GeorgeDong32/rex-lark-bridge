@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyUpload, MAX_FILE_BYTES, MAX_IMAGE_BYTES } from "../src/bridge/lark-upload.ts";
+import { classifyUpload, createUploader, MAX_FILE_BYTES, MAX_IMAGE_BYTES } from "../src/bridge/lark-upload.ts";
 
 describe("classifyUpload", () => {
   const dir = mkdtempSync(join(tmpdir(), "rlb-upload-"));
@@ -26,5 +26,39 @@ describe("classifyUpload", () => {
     expect(() => classifyUpload("relative.png")).toThrow("绝对路径");
     expect(() => classifyUpload(join(dir, "missing.png"))).toThrow("文件不存在");
     expect(() => classifyUpload(dir)).toThrow("文件不存在");
+  });
+});
+
+describe("createUploader", () => {
+  test("the upload carries the file itself under its name: what Feishu receives is the bytes on disk, sent as one stream", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rlb-upload-send-"));
+    const path = join(dir, "note.txt");
+    writeFileSync(path, "hello from disk");
+    let received: { name: string; type: string; fileName: string; text: string } | null = null;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const form = await req.formData();
+        const file = form.get("file") as File;
+        received = { name: form.get("file_name") as string, type: req.headers.get("content-type") ?? "", fileName: file.name, text: await file.text() };
+        return Response.json({ code: 0, data: { file_key: "file_k" } });
+      },
+    });
+    const rest = {
+      postForm: (p: string, form: FormData) => fetch(`http://127.0.0.1:${server.port}${p}`, { method: "POST", body: form }),
+      postJson: async () => Response.json({ code: 0 }),
+      get: async () => {
+        throw new Error("unused");
+      },
+      botName: async () => undefined,
+    };
+    try {
+      const meta = await createUploader({ rest }).send("oc_x", path);
+      expect(meta).toEqual({ kind: "file", fileType: "stream", name: "note.txt" });
+      expect(received).toMatchObject({ name: "note.txt", fileName: "note.txt", text: "hello from disk" });
+      expect(received!.type).toMatch(/^multipart\/form-data; boundary=/);
+    } finally {
+      await server.stop(true);
+    }
   });
 });

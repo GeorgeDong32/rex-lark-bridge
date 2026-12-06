@@ -19,7 +19,7 @@ import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
 import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
 import { chatStatus } from "./status.ts";
-import { Home, LABEL_TIMEOUT_MS, pickChannel, type Channel } from "./channels.ts";
+import { Home, LABEL_TIMEOUT_MS, pickChannel, withinMs, type Channel } from "./channels.ts";
 import type { InboundMessage, Transport } from "./transport.ts";
 import { DEFAULT_PROFILE } from "../profiles.ts";
 import type { StreamStatus } from "./protocol.ts";
@@ -155,7 +155,11 @@ export class Bridge {
     const rows = Bindings.listByBlock(this.deps.db, binding.block_id);
     const label = async (chatId: string): Promise<string> => {
       if (rows.length === 1 || !transport?.chatLabel) return chatId;
-      return Promise.race([transport.chatLabel(chatId).catch(() => chatId), Bun.sleep(LABEL_TIMEOUT_MS).then(() => chatId)]);
+      return withinMs(
+        transport.chatLabel(chatId).catch(() => chatId),
+        LABEL_TIMEOUT_MS,
+        chatId,
+      );
     };
     const channels = await Promise.all(
       rows.map(async (b): Promise<Channel> => ({ chatId: b.chat_id, label: await label(b.chat_id), home: b.chat_id === home })),
@@ -163,12 +167,21 @@ export class Bridge {
     return { channels, home };
   }
 
+  /** Every bound tab once, however many chats are bound to it. */
+  private boundTabs(): InjectBinding[] {
+    return [
+      ...new Map(
+        Bindings.list(this.deps.db)
+          .filter((b): b is InjectBinding => b.mode === "inject")
+          .map((b) => [b.block_id, b]),
+      ).values(),
+    ];
+  }
+
   async resync(): Promise<void> {
     const events = await resyncBound(
       this.deps.cli,
-      Bindings.list(this.deps.db)
-        .filter((b): b is InjectBinding => b.mode === "inject")
-        .map((b) => ({ blockId: b.block_id, sessionId: b.session_id })),
+      this.boundTabs().map((b) => ({ blockId: b.block_id, sessionId: b.session_id })),
       this.deps.log,
     );
     for (const e of events) {
@@ -194,7 +207,7 @@ export class Bridge {
     const card = async (): Promise<{ spec: CardSpec; log: string } | { verdict: DoneSkip }> => {
       if (ev.state !== "done") {
         const raw = await this.terminal.screen(ev.blockId, ev.sessionId);
-        const codes = PendingBinds.list(db).flatMap((p) => [p.code, p.code.toLowerCase()]);
+        const codes = PendingBinds.list(db).map((p) => p.code);
         const tail = truncateTail(cleanCapture(redactCodes(raw, codes)), config);
         return {
           spec: statusCard({
@@ -210,7 +223,7 @@ export class Bridge {
             hostLabel: config.hostLabel,
             time: formatTime(ev.updatedAt),
           }),
-          log: `已发送 ${ev.state} → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`,
+          log: `已发送 ${ev.state} → ${target.chatId}（${shortId(ev.blockId)}，${ev.reason}）`,
         };
       }
       const verdict = this.turns.finished(ev.blockId, Monitor.get(db));
@@ -225,23 +238,14 @@ export class Bridge {
           hostLabel: config.hostLabel,
           time: formatTime(ev.updatedAt),
         }),
-        log: `已发送 done → ${binding.chat_id}（${shortId(ev.blockId)}，${ev.reason}）`,
+        log: `已发送 done → ${target.chatId}（${shortId(ev.blockId)}，${ev.reason}）`,
       };
     };
     const outcome = await card();
-    if ("verdict" in outcome) {
-      log(`[${shortId(ev.blockId)}] ${outcome.verdict.reason}`);
-    } else {
-      await transport.postCard(target.chatId, outcome.spec);
-      log(outcome.log);
-    }
-    BlockState.upsert(db, {
-      blockId: ev.blockId,
-      sessionId: ev.sessionId,
-      lastState: ev.state,
-      lastStatusAt: ev.updatedAt,
-      lastNotifiedAt: "verdict" in outcome ? null : ev.updatedAt,
-    });
+    if ("verdict" in outcome) return log(`[${shortId(ev.blockId)}] ${outcome.verdict.reason}`);
+    await transport.postCard(target.chatId, outcome.spec);
+    log(outcome.log);
+    BlockState.markNotified(db, ev.blockId, ev.updatedAt);
   }
 
   /**
@@ -327,7 +331,7 @@ export class Bridge {
           }
         }
         if (binding.mode === "inject") this.turns.agentPosted(blockId);
-        this.deps.log(`agent files → ${binding.chat_id}：成功 ${result.sent.length}，失败 ${result.failed.length}（${shortId(blockId)}）`);
+        this.deps.log(`agent files → ${chatId}：成功 ${result.sent.length}，失败 ${result.failed.length}（${shortId(blockId)}）`);
       }
     }
     if (!trimmed && result.sent.length === 0) return { ok: false, reason: result.failed.join("；") || "没有可发的内容" };
@@ -368,7 +372,7 @@ export class Bridge {
       const withFiles = files.length ? `${body}（附件 ${files.length} 个：${files.map((f) => f.path).join(" ")}，用 read 查看）` : body;
       const several = Bindings.listByBlock(db, binding.block_id).length > 1;
       const channel = several
-        ? await Promise.race([transport.chatLabel?.(msg.chatId).catch(() => msg.chatId) ?? msg.chatId, Bun.sleep(LABEL_TIMEOUT_MS).then(() => msg.chatId)])
+        ? await withinMs(transport.chatLabel?.(msg.chatId).catch(() => msg.chatId) ?? Promise.resolve(msg.chatId), LABEL_TIMEOUT_MS, msg.chatId)
         : undefined;
       const result = await this.injectText(binding.block_id, binding.session_id, this.renderInbound(msg.authorName, withFiles, channel));
       if (result.ok) {
@@ -388,8 +392,12 @@ export class Bridge {
     if (!text && !refs.length) return;
     this.lastInbound.set(`${profile}:${msg.chatId}`, { messageId: msg.messageId, replyTo: msg.replyTo, at: this.now() });
     const files = await this.fetchFiles(profile, msg, refs);
-    const resources: StreamResource[] = files.map((f) => ({ type: f.kind, fileKey: "", path: f.path }));
-    for (let i = files.length; i < refs.length; i++) resources.push({ type: refs[i]!.type, fileKey: refs[i]!.fileKey, error: "下载失败" });
+    const resources: StreamResource[] = refs.map((ref) => {
+      const i = files.findIndex((f) => f.fileKey === ref.fileKey);
+      if (i === -1) return { type: ref.type, fileKey: ref.fileKey, fileName: ref.fileName, error: "下载失败" };
+      const f = files.splice(i, 1)[0]!;
+      return { type: f.kind, fileKey: f.fileKey, fileName: f.fileName, path: f.path };
+    });
     const live = this.streams.push(profile, msg.chatId, {
       messageId: msg.messageId,
       replyTo: msg.replyTo,
@@ -442,6 +450,10 @@ export class Bridge {
           pending.mode === "stream"
             ? { profile, chat_id: msg.chatId, mode: "stream" as const, label: pending.label }
             : { profile, chat_id: msg.chatId, block_id: pending.block_id!, session_id: pending.session_id!, path: pending.path, label: pending.label };
+        if (pending.mode === "inject" && !(await cli.inspectBlock(pending.block_id!, pending.session_id!).catch(() => null))) {
+          PendingBinds.remove(db, code); // before anything is rebound: a chat keeps the binding it had
+          return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。");
+        }
         const bound = Bindings.bind(db, input);
         if (!bound.ok) return reply(escapeLarkMarkdown(bound.reason));
         if (pending.mode === "stream") {
@@ -453,15 +465,10 @@ export class Bridge {
               `接收：rex-lark listen --chat ${msg.chatId}${profileArg}；回复：rex-lark reply "…" --chat ${msg.chatId}${profileArg}。`,
           );
         }
-        if (!(await cli.inspectBlock(pending.block_id!, pending.session_id!).catch(() => null))) {
-          Bindings.remove(db, profile, msg.chatId);
-          PendingBinds.remove(db, code);
-          return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。");
-        }
         if (wantsHome) Home.set(db, profile, pending.block_id!, msg.chatId);
         PendingBinds.remove(db, code);
         return reply(
-          `✅ 已绑定 ${pending.label}（终端 ${shortId(pending.block_id!)}）→ 本群${wantsHome ? "，并设为该终端的主渠道" : ""}。\n` +
+          `✅ 已绑定 ${escapeLarkMarkdown(pending.label ?? "")}（终端 ${shortId(pending.block_id!)}）→ 本群${wantsHome ? "，并设为该终端的主渠道" : ""}。\n` +
             "这个终端的 blocked 会发在这里，从飞书发起的轮次结束也会发 ✅ Done；在这里直接说话即可注入到它（不用 @）。离开前在任意终端里 rex-lark monitor on，本机所有终端本地轮次的 Done 也会发。",
         );
       }
@@ -533,7 +540,8 @@ export class Bridge {
    * `rex-lark listen`: every chat must be a stream binding of this profile with its listener slot free;
    * then one stream carries all their frames, hello and backlog first. The slots are taken before the
    * response leaves, so two listeners cannot both win. A write that fails means the connection is
-   * gone: the sink rethrows so the registry drops the slot and buffers instead.
+   * gone: the sink rethrows so the registry drops the slot and buffers instead. Once every chat on the
+   * connection has ended, the response closes.
    */
   attachListener(profile: string, chats: string[]): { status: 200; stream: ReadableStream<Uint8Array> } | { status: 400 | 404 | 409; message: string } {
     const { db } = this.deps;
@@ -549,8 +557,15 @@ export class Bridge {
     const stream = new ReadableStream<Uint8Array>({
       start: (ctrl) => {
         const line = (f: InboundFrame) => enc.encode(`${JSON.stringify(f)}\n`);
+        const ended = new Set<string>();
         for (const { chatId } of bindings) {
-          const sink = (f: InboundFrame) => ctrl.enqueue(line(f));
+          const sink = (f: InboundFrame) => {
+            ctrl.enqueue(line(f));
+            if (f.type === "end") {
+              ended.add(chatId);
+              if (ended.size === bindings.length) ctrl.close();
+            }
+          };
           sinks.push({ chatId, sink });
           const r = this.streams.attach(profile, chatId, sink);
           if (!r.ok) continue;
@@ -589,11 +604,11 @@ export class Bridge {
    * line queued and keeps its own Done. Coming back is silent: the user simply talks to the agents.
    */
   async broadcastMonitor(): Promise<{ delivered: string[]; skipped: string[] }> {
-    const { cli, config, db } = this.deps;
+    const { cli, config } = this.deps;
     const text = config.monitorAwayText;
     const delivered: string[] = [];
     const skipped: string[] = [];
-    for (const b of Bindings.list(db).filter((b): b is InjectBinding => b.mode === "inject")) {
+    for (const b of this.boundTabs()) {
       const name = `${b.label ?? b.path}（${shortId(b.block_id)}）`;
       if (!(await cli.inspectBlock(b.block_id, b.session_id).catch(() => null))) {
         skipped.push(`${name}：已关闭`);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { openDb, Bindings, Monitor, PendingBinds } from "../src/db.ts";
+import { openDb, Bindings, BlockState, Monitor, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge } from "../src/bridge/bridge.ts";
 import { requestBind } from "../src/bridge/bind.ts";
@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { InboundMessage } from "../src/bridge/transport.ts";
+import type { InboundMessage, Transport } from "../src/bridge/transport.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
 import { localStatus } from "../src/bridge/status.ts";
@@ -25,6 +25,7 @@ async function setup(
   monitored = false,
   profiles: string[] = [DEFAULT_PROFILE],
   clock: { now: number } = { now: CLOCK0 },
+  wrap?: (t: Transport) => Transport,
 ) {
   const h: Harness = {
     posted: { cards: [], texts: [], reactions: [], unreacts: [], files: [] },
@@ -51,7 +52,7 @@ async function setup(
   const db = openDb(":memory:");
   if (bound) seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   if (monitored) Monitor.set(db, true);
-  const transports = new Map(profiles.map((p) => [p, recordingTransport(h, p)]));
+  const transports = new Map(profiles.map((p) => [p, wrap ? wrap(recordingTransport(h, p)) : recordingTransport(h, p)]));
   h.posted = h.byProfile[DEFAULT_PROFILE]!;
   h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
   const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, blockedHoldMs: 40, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
@@ -835,6 +836,33 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     await bridge.stop();
   });
 
+  test("an attachment that fails to download is the one marked failed; the others keep their key, name and path", async () => {
+    const { h, bridge, db } = await setup({}, {}, false);
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, mode: "stream", label: "daemon" });
+    h.fetchResources = async (_messageId, refs) => [{ path: "/tmp/inbox/om_s3-2-b.pdf", kind: "file", fileKey: refs[1]!.fileKey, fileName: refs[1]!.fileName }];
+    await h.emit(
+      inbound("两个附件", {
+        messageId: "om_s3",
+        resources: [
+          { type: "image", fileKey: "img_a", fileName: "a.png" },
+          { type: "file", fileKey: "file_b", fileName: "b.pdf" },
+        ],
+      }),
+    );
+    const res = bridge.attachListener(DEFAULT_PROFILE, [CHAT]);
+    const frames: InboundFrame[] = [];
+    await pump((res as { stream: ReadableStream<Uint8Array> }).stream, frames, () => frames.length >= 2);
+    expect(frames[1]).toMatchObject({
+      type: "message",
+      messageId: "om_s3",
+      resources: [
+        { type: "image", fileKey: "img_a", fileName: "a.png", error: "下载失败" },
+        { type: "file", fileKey: "file_b", fileName: "b.pdf", path: "/tmp/inbox/om_s3-2-b.pdf" },
+      ],
+    });
+    await bridge.stop();
+  });
+
   test("reply --chat sends as the binding's profile, nested under the latest frame, with a stream footer; unbind ends the listener", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, ["alt"]);
     seed(db, { profile: "alt", chat_id: CHAT, mode: "stream", label: "daemon" });
@@ -900,6 +928,80 @@ describe("Bridge stream bindings: a process outside any tab serves a chat", () =
     expect(idle).toContain(`${CHAT} → daemon：stream · 无监听者`);
     bridge.attachListener(DEFAULT_PROFILE, [CHAT]);
     expect(localStatus(db, { credentials: "missing", streams: bridge.streamStatuses() })).toContain(`${CHAT} → daemon：stream · 监听中`);
+    await bridge.stop();
+  });
+});
+
+describe("one tab, several chats", () => {
+  test("the monitor line goes in once and the tab is resynced once, however many chats are bound to it", async () => {
+    const probed: string[] = [];
+    const status = fakeCli().programStatus;
+    const { h, bridge, db } = await setup({ programStatus: async (b: string, s: string) => (probed.push(b), status(b, s)) });
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: "oc_two", block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+    await bridge.handle({ type: "connected" });
+    expect(probed).toEqual([BLOCK]);
+    await h.emit(inbound("monitor on"));
+    expect(h.sent).toHaveLength(1);
+    expect(h.posted.texts.at(-1)).toContain("已通知 1 个终端");
+    await bridge.stop();
+  });
+
+  test("a status that lands while a card is in flight is not overwritten by the card's own state; the log names the channel it went to", async () => {
+    let hooked: Bridge | undefined;
+    const { h, db, bridge } = await setup({}, {}, true, false, [DEFAULT_PROFILE], { now: CLOCK0 }, (t) => {
+      const post = t.postCard;
+      t.postCard = async (chatId, spec, replyTo) => {
+        await hooked!.handle(status("working", "2026-11-25T10:00:03.000000+08:00")); // the user answers the dialog while the blocked card is being posted
+        return post(chatId, spec, replyTo);
+      };
+      return t;
+    });
+    hooked = bridge;
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: "oc_two", block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
+    db.query("UPDATE bindings SET bound_at = bound_at + 1000 WHERE chat_id = 'oc_two'").run(); // the newest binding: what byBlock returns
+    Home.set(db, DEFAULT_PROFILE, BLOCK, CHAT);
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(120);
+    expect(h.posted.cards).toHaveLength(1);
+    expect(h.posted.cards[0]!.chatId).toBe(CHAT);
+    expect(BlockState.get(db, BLOCK)).toMatchObject({
+      last_state: "working",
+      last_status_at: "2026-11-25T10:00:03.000000+08:00",
+      last_notified_at: "2026-11-25T10:00:00.000000+08:00",
+    });
+    expect(h.logs.join("\n")).toContain(`已发送 blocked → ${CHAT}`);
+    await bridge.stop();
+  });
+
+  test("a code whose tab has already exited leaves the chat's binding and home on the other tab alone", async () => {
+    let gone = false;
+    const alive = fakeCli().inspectBlock;
+    const { h, bridge, db, terminal } = await setup({ inspectBlock: async (b: string, s: string) => (gone && b === BLOCK2 ? null : alive(b, s)) });
+    Home.set(db, DEFAULT_PROFILE, BLOCK, CHAT);
+    const req = await requestBind(db, terminal, BLOCK2, SESSION);
+    gone = true; // the tab exits between minting the code and the chat redeeming it
+    await h.emit(inbound(`@rex-mini bind ${req.code}`));
+    expect(h.posted.texts.at(-1)).toContain("发起 bind 的终端已经退出");
+    expect(Bindings.byChat(db, DEFAULT_PROFILE, CHAT)?.block_id).toBe(BLOCK);
+    expect(Home.get(db, DEFAULT_PROFILE, BLOCK)).toBe(CHAT);
+    expect(PendingBinds.get(db, req.code)).toBeNull();
+    await bridge.stop();
+  });
+
+  test("a label with markdown characters is escaped in the bind reply, as it is everywhere else", async () => {
+    const { h, bridge, db } = await setup({}, {}, false);
+    PendingBinds.add(db, {
+      code: "AB2345",
+      profile: DEFAULT_PROFILE,
+      mode: "inject",
+      block_id: BLOCK,
+      session_id: SESSION,
+      path: CWD,
+      label: "a*b_c",
+      expires_at: Date.now() + 60_000,
+    });
+    await h.emit(inbound("@rex-mini bind AB2345"));
+    expect(h.posted.texts[0]).toContain("已绑定 a&#42;b&#95;c（终端 dd86d2）→ 本群");
     await bridge.stop();
   });
 });

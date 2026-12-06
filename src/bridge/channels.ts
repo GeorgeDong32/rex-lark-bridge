@@ -35,6 +35,45 @@ export const Home = {
 /** A label lookup never holds up a message: past the cap the chat id stands in. */
 export const LABEL_TIMEOUT_MS = 3000;
 
+/** The first of the two to answer. The timer is cleared afterwards, so a fast answer does not keep a process open for `ms`. */
+export async function withinMs<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  try {
+    return await Promise.race([p, slow]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What the chats API says a chat is called; null when it did not answer, so that a refusal or a limit is never remembered as a name. */
+export function chatLabelFrom(
+  body: { code?: number; msg?: string; data?: { chat_mode?: string; name?: string } } | null | undefined,
+  chatId: string,
+): string | null {
+  if (!body?.data || (body.code !== undefined && body.code !== 0)) return null;
+  return body.data.chat_mode === "p2p" ? "私聊" : body.data.name || chatId;
+}
+
+/** A lookup with a ten-minute memory. A lookup that fails is not remembered: the next call asks again. */
+export function createChatLabels(
+  lookup: (chatId: string) => Promise<string | null>,
+  ttlMs = 10 * 60_000,
+  now: () => number = () => Date.now(),
+): (chatId: string) => Promise<string> {
+  const cache = new Map<string, { label: string; at: number }>();
+  return async (chatId) => {
+    const hit = cache.get(chatId);
+    if (hit && now() - hit.at < ttlMs) return hit.label;
+    const label = await lookup(chatId);
+    if (label === null) return chatId;
+    cache.set(chatId, { label, at: now() });
+    return label;
+  };
+}
+
 export const describeChannels = (channels: Channel[]): string => channels.map((c) => `${c.label}${c.home ? "（主渠道）" : ""}（${c.chatId}）`).join("、");
 
 /**

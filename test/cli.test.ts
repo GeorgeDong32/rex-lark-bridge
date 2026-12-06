@@ -89,6 +89,7 @@ describe("rex-lark through its command line, against a real bridge", () => {
     expect(bad.err.join("\n")).toContain("未发送：");
     expect(bad.err.join("\n")).toContain("不是这个终端的渠道 chat_id");
     expect(bad.err.join("\n")).not.toContain("bridge 未运行");
+    expect(bad.err.filter((e) => e.includes("未发送："))).toHaveLength(1);
     const other = await cli(["reply", "去另一个渠道", "--to", OTHER_CHAT], env);
     expect(other.code).toBe(0);
     expect(running.h.byProfile.rex!.cards.at(-1)!.chatId).toBe(OTHER_CHAT);
@@ -142,6 +143,7 @@ describe("rex-lark through its command line, against a real bridge", () => {
 
     await running.restart();
     await until(() => l.err.some((e) => e.includes("重连")) || l.err.filter((e) => e.includes("listen：profile")).length >= 2);
+    expect(l.err.join("\n")).toContain("流结束（bridge 停止）"); // the end frame reaches the listener before the socket goes
     await running.h.emit(inbound("重启之后", { chatId: STREAM_CHAT }));
     await until(() => l.out.length >= 4);
     expect(JSON.parse(l.out.at(-1)!)).toMatchObject({ type: "message", text: "重启之后" });

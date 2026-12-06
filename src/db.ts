@@ -152,6 +152,8 @@ export function openDb(path: string): Database {
   }
   const db = new Database(path, { create: true, strict: true });
   db.exec("PRAGMA journal_mode = WAL;");
+  // The bridge and the short-lived CLI commands write the same file: a writer that meets the lock waits instead of failing.
+  db.exec("PRAGMA busy_timeout = 5000;");
   migrate(db);
   return db;
 }
@@ -282,7 +284,7 @@ export const PendingBinds = {
     ).run(p.code, p.profile, p.mode, p.block_id, p.session_id, p.path, p.label, Date.now(), p.expires_at);
   },
   remove(db: Database, code: string): boolean {
-    Settings.set(db, `bind-home:${code}`, "0");
+    db.query("DELETE FROM settings WHERE key = ?").run(`bind-home:${code}`);
     return db.query("DELETE FROM pending_binds WHERE code = ?").run(code).changes > 0;
   },
   list(db: Database): PendingBind[] {
@@ -305,11 +307,7 @@ export const BlockState = {
   get(db: Database, blockId: string): BlockStateRow | null {
     return (db.query("SELECT * FROM block_state WHERE block_id = ?").get(blockId) as BlockStateRow | null) ?? null;
   },
-  upsert(
-    db: Database,
-    row: { blockId: string; sessionId: string; lastState: string | null; lastStatusAt: string | null; lastNotifiedAt?: string | null },
-  ): void {
-    const prev = BlockState.get(db, row.blockId);
+  upsert(db: Database, row: { blockId: string; sessionId: string; lastState: string | null; lastStatusAt: string | null }): void {
     db.query(
       `INSERT INTO block_state (block_id, session_id, last_state, last_status_at, last_notified_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -317,7 +315,14 @@ export const BlockState = {
          last_status_at = excluded.last_status_at,
          last_notified_at = COALESCE(excluded.last_notified_at, block_state.last_notified_at),
          updated_at = excluded.updated_at`,
-    ).run(row.blockId, row.sessionId, row.lastState, row.lastStatusAt, row.lastNotifiedAt ?? prev?.last_notified_at ?? null, Date.now());
+    ).run(row.blockId, row.sessionId, row.lastState, row.lastStatusAt, null, Date.now());
+  },
+  /**
+   * A card went out for the state that was current when it was queued. The row's state and status time are left
+   * alone: a newer event may have written them while the card was in flight.
+   */
+  markNotified(db: Database, blockId: string, notifiedAt: string): void {
+    db.query("UPDATE block_state SET last_notified_at = ?, updated_at = ? WHERE block_id = ?").run(notifiedAt, Date.now(), blockId);
   },
   delete(db: Database, blockId: string): void {
     db.query("DELETE FROM block_state WHERE block_id = ?").run(blockId);

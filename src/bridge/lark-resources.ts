@@ -13,6 +13,9 @@ export interface ResourceRef {
 export interface FetchedResource {
   path: string;
   kind: "image" | "file";
+  /** The ref this file came from, so the caller can tell which refs did not make it. */
+  fileKey: string;
+  fileName?: string;
 }
 
 export interface ResourceFetcher {
@@ -75,7 +78,7 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
     mkdirSync(opts.dir, { recursive: true });
     const path = join(opts.dir, inboxFileName(messageId, index, ref, contentType));
     writeFileSync(path, bytes, { mode: 0o600 });
-    return { path, kind: ref.type };
+    return { path, kind: ref.type, fileKey: ref.fileKey, fileName: ref.fileName };
   }
 
   const sweep = (): void => {

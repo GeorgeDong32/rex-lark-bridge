@@ -6,6 +6,7 @@ import { renderCard } from "./cards.tsx";
 import { createResourceFetcher, type ResourceRef } from "./lark-resources.ts";
 import { createUploader } from "./lark-upload.ts";
 import { createLarkRest } from "./lark-rest.ts";
+import { chatLabelFrom, createChatLabels } from "./channels.ts";
 import type { InboundHandler, InboundMessage, Transport } from "./transport.ts";
 
 /** The SDK's thread grammar: `lark:{chatId}:{rootIdOrMessageId}`, an empty root meaning a top-level post. */
@@ -61,7 +62,6 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
 
   let onMessage: InboundHandler = async () => {};
   const rest = createLarkRest(opts);
-  const chatLabels = new Map<string, { label: string; at: number }>();
   const uploader = createUploader({ rest });
   const resources = createResourceFetcher({
     rest,
@@ -144,13 +144,9 @@ export function createLarkTransport(opts: LarkTransportOptions): Transport {
       const body = (await (await rest.get("/open-apis/bot/v3/info")).json()) as { bot?: { open_id?: string } };
       return body.bot?.open_id || undefined;
     },
-    async chatLabel(chatId) {
-      const hit = chatLabels.get(chatId);
-      if (hit && Date.now() - hit.at < 10 * 60_000) return hit.label;
-      const body = (await (await rest.get(`/open-apis/im/v1/chats/${chatId}`)).json()) as { data?: { chat_mode?: string; name?: string } };
-      const label = body.data?.name && body.data.chat_mode !== "p2p" ? body.data.name : "私聊";
-      chatLabels.set(chatId, { label, at: Date.now() });
-      return label;
-    },
+    chatLabel: createChatLabels(async (chatId) => {
+      const body = (await (await rest.get(`/open-apis/im/v1/chats/${chatId}`)).json()) as { code?: number; data?: { chat_mode?: string; name?: string } };
+      return chatLabelFrom(body, chatId);
+    }),
   };
 }
