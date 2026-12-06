@@ -14,10 +14,14 @@ export function parseCommand(text: string): { name: CommandName; arg: string } |
   return { name: first as CommandName, arg: sp === -1 ? "" : body.slice(sp + 1).trim() };
 }
 
-/** C0/C1 control characters and line separators never belong in text typed into a terminal. */
+/**
+ * C0/C1 control characters, line separators, bidi controls and zero-width spaces never belong in text
+ * typed into a terminal: the agent reads them raw, a person reading the screen sees reordered or hidden text.
+ * ZWNJ and ZWJ stay: they join Persian words and emoji sequences.
+ */
 export function stripControlChars(s: string): string {
   // eslint-disable-next-line no-control-regex
-  return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2028\u2029]/g, "");
+  return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u061C\u007F-\u009F\u200B\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, "");
 }
 
 /** Terminal input is one line: newlines would be submitted as several commands. */

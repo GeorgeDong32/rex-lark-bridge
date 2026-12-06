@@ -47,4 +47,13 @@ describe("inbound text", () => {
     expect(normalizeInboundText("@rex-mini")).toBe("");
     expect(normalizeInboundText("stop\u0003 now\u001b[31m ok \u2028 end")).toBe("stop now[31m ok end");
   });
+
+  test("bidi controls and zero-width spaces go: they reorder or hide text for whoever reads the terminal", () => {
+    expect(normalizeInboundText("ok \u202Egpj.exe")).toBe("ok gpj.exe");
+    expect(normalizeInboundText("\u2066hide\u2069 \u061Cx\u202C \u200Bz")).toBe("hide x z");
+  });
+
+  test("marks that carry meaning stay: ZWNJ and ZWJ join Persian words and emoji sequences", () => {
+    expect(normalizeInboundText("می\u200Cشود 👨\u200D👩")).toBe("می\u200Cشود 👨\u200D👩");
+  });
 });
