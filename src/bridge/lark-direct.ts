@@ -1,4 +1,4 @@
-import { EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
+import { Domain, EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 import { chatLabelFrom, createChatLabels } from "./channels.ts";
 import { toInboundMessage, cardMessage, postMessageContent } from "./lark-events.ts";
 import { toLarkEmojiType } from "./lark-emoji.ts";
@@ -15,6 +15,14 @@ export interface LarkTransportOptions {
   inboxDir: string;
   inboxMaxBytes?: number;
   log: (msg: string) => void;
+}
+
+/**
+ * What the official client takes for `domain`: its own enum for the two brands, which is not the same as the brand's
+ * name (a bare "feishu" would be used as a URL and every request would fail), or a base URL as the tests pass.
+ */
+export function sdkDomain(domain: string): Domain | string {
+  return domain === "lark" ? Domain.Lark : domain === "feishu" ? Domain.Feishu : domain;
 }
 
 /** Events Feishu redelivers are recognised by message id; the newest are kept so a long-lived bridge stays bounded. */
@@ -88,9 +96,12 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
         const client = new WSClient({
           appId: opts.appId,
           appSecret: opts.appSecret,
-          domain: opts.domain,
+          domain: sdkDomain(opts.domain),
           loggerLevel: LoggerLevel.error,
-          onReady: () => resolve(),
+          onReady: () => {
+            opts.log(`飞书长连接已建立（${opts.domain}）`);
+            resolve();
+          },
           onError: (err) => reject(err),
           onReconnecting: () => opts.log("飞书长连接断开，重连中"),
           onReconnected: () => opts.log("飞书长连接已恢复"),
