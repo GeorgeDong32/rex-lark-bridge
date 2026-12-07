@@ -8,6 +8,7 @@ import { PendingBinds } from "../src/db.ts";
 import { Home } from "../src/bridge/channels.ts";
 import type { InboundMessage } from "../src/bridge/transport.ts";
 import { startLocalServer } from "../src/bridge/local-server.ts";
+import { listenPause } from "../src/cli.ts";
 import { sockPath } from "../src/config.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 
@@ -226,6 +227,54 @@ describe("listen's end semantics", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("a stream that lasted is tried again at once and the wait starts over; one that ended quickly is tried again after a wait that doubles up to half a minute", () => {
+    expect(listenPause(1000, 10_001)).toEqual({ pauseMs: 0, backoffMs: 1000 });
+    expect(listenPause(30_000, 60_000)).toEqual({ pauseMs: 0, backoffMs: 1000 });
+    expect(listenPause(1000, 10_000)).toEqual({ pauseMs: 1000, backoffMs: 2000 });
+    expect(listenPause(8000, 5)).toEqual({ pauseMs: 8000, backoffMs: 16_000 });
+    expect(listenPause(30_000, 5)).toEqual({ pauseMs: 30_000, backoffMs: 30_000 });
+  });
+
+  test("listen: a stream that ends as soon as it opens is tried again after a growing wait, and Ctrl-C during a wait ends it at once", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rlb-cli-flap-"));
+    const prevHome = process.env.REX_LARK_HOME;
+    const prevBin = process.env.REX_BIN_DIR;
+    process.env.REX_LARK_HOME = home;
+    delete process.env.REX_BIN_DIR;
+    let calls = 0;
+    const enc = new TextEncoder();
+    const server = await startLocalServer({
+      sockPath: sockPath(),
+      status: () => ({ startedAt: "2026-11-26T00:00:00.000Z", bindings: 0 }),
+      send: async () => ({ ok: false, reason: "unused" }),
+      inbound: () => {
+        calls++; // a hello, then the socket goes: as when the bridge is killed under the listener
+        return {
+          status: 200,
+          stream: new ReadableStream<Uint8Array>({
+            start: (c) => (c.enqueue(enc.encode('{"type":"hello","chatId":"oc_x","profile":"rex","buffered":0}\n')), void c.close()),
+          }),
+        };
+      },
+    });
+    try {
+      const l = spawnListen(home, ["--chat", "oc_x"]);
+      await until(() => calls >= 3, 8000); // two short-lived streams, each followed by a wait of 1 s and 2 s
+      const signalled = Date.now();
+      l.proc.kill("SIGINT"); // the third wait (4 s) has just begun
+      expect(await l.exited).toBe(0);
+      expect(Date.now() - signalled).toBeLessThan(2000); // not the 4 s the wait had left
+      expect(l.err.join("\n")).toContain("1 s 后重连");
+      expect(l.err.join("\n")).toContain("2 s 后重连");
+    } finally {
+      await server.stop();
+      if (prevHome === undefined) delete process.env.REX_LARK_HOME;
+      else process.env.REX_LARK_HOME = prevHome;
+      if (prevBin !== undefined) process.env.REX_BIN_DIR = prevBin;
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test("status says what the bridge knows of itself: each Feishu connection, the Rex event stream, its memory", async () => {
     running = await startHarness({ bindings: [], health: { rex: { connected: true, reconnects: 0 } } });

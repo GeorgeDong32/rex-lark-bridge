@@ -5,7 +5,7 @@ import { Bridge, type BridgeDeps } from "../src/bridge/bridge.ts";
 import { requestBind } from "../src/bridge/bind.ts";
 import { createRexTerminal } from "../src/bridge/rex-terminal.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
+import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, handTimers, type Harness, seed } from "./harness.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InboundMessage, Transport, TransportHealth } from "../src/bridge/transport.ts";
@@ -753,30 +753,6 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
 });
 
 /** Timers a test fires by hand; each is cleared by its own handle, as a real one is. Firing moves the clock to the timer's time. */
-function handTimers(clock: { now: number }) {
-  const queue: { id: number; fn: () => void; at: number }[] = [];
-  let next = 1;
-  const timers = {
-    set: (fn: () => void, ms: number) => {
-      const id = next++;
-      queue.push({ id, fn, at: clock.now + ms });
-      return id;
-    },
-    clear: (handle: unknown) =>
-      void queue.splice(
-        queue.findIndex((t) => t.id === handle),
-        1,
-      ),
-  };
-  /** Fire the timer at index `i`, optionally `lateBy` milliseconds: as when the machine slept through it. */
-  const fire = async (i = 0, lateBy = 0) => {
-    const timer = queue.splice(i, 1)[0]!;
-    clock.now = timer.at + lateBy;
-    timer.fn();
-    for (let k = 0; k < 5; k++) await Promise.resolve();
-  };
-  return { timers, queue, fire };
-}
 
 describe("Bridge channels: a tab with one channel behaves exactly as before", () => {
   test("inbound, reply, notify and status cards make no label lookup and keep the plain prefix", async () => {

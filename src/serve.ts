@@ -5,7 +5,7 @@ import { DEFAULT_PROFILE, loadProfiles, storedProfiles } from "./profiles.ts";
 import type { Database } from "bun:sqlite";
 import { resolveRexBin } from "./rex-bin.ts";
 import { Bridge } from "./bridge/bridge.ts";
-import { createInboxSweeper } from "./bridge/inbox.ts";
+import { createInboxSweeper, type Timers } from "./bridge/inbox.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
 import { createLarkDirectTransport } from "./bridge/lark-direct.ts";
 import { bridgeIsRunning } from "./bridge/bridge-client.ts";
@@ -25,6 +25,8 @@ export interface ServeBridgeDeps {
   sockPath: string;
   /** Called when the watchdog gives up on a Feishu connection. */
   onFatal?: (reason: string) => void;
+  /** Timers the bridge runs on; the host's when left out. */
+  timers?: Timers;
 }
 
 /**
@@ -37,7 +39,7 @@ export async function serveBridge(
 ): Promise<{ bridge: Bridge; done: Promise<void>; stop(): Promise<void> }> {
   const { db, config, cli, transports, log } = deps;
   const inbox = createInboxSweeper({ dir: inboxDir(), maxBytes: config.inboxMaxBytes, onLog: log });
-  const bridge = new Bridge({ db, config, cli, transports, log, inbox, onFatal: deps.onFatal });
+  const bridge = new Bridge({ db, config, cli, transports, log, inbox, onFatal: deps.onFatal, timers: deps.timers });
   await bridge.bindInbound();
   const startedAt = new Date().toISOString();
   const botName = deps.identity.find((c) => c.name === DEFAULT_PROFILE)?.botName;
@@ -68,6 +70,7 @@ export async function serveBridge(
       unbind: (profile, chatId) => bridge.releaseChat(profile, chatId),
     });
   } catch (err) {
+    await bridge.stop();
     for (const t of transports.values()) await t.stop();
     db.close();
     throw err;

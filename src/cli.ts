@@ -388,6 +388,25 @@ async function cmdAgentSend(kind: "reply" | "notify", args: string[]): Promise<n
  * ends, 2 when the binding is not a stream's, 3 when another listener holds it; when the bridge goes
  * away it reconnects with backoff, so the process survives a restart.
  */
+/** A stream that ended within this long was never really up: the next try waits, and waits longer each time. */
+const LISTEN_STABLE_MS = 10_000;
+const LISTEN_BACKOFF = { first: 1000, max: 30_000 };
+
+/** How long to wait before asking for the stream again, and the wait after that one. */
+export function listenPause(backoffMs: number, lastedMs: number): { pauseMs: number; backoffMs: number } {
+  if (lastedMs > LISTEN_STABLE_MS) return { pauseMs: 0, backoffMs: LISTEN_BACKOFF.first };
+  return { pauseMs: backoffMs, backoffMs: Math.min(backoffMs * 2, LISTEN_BACKOFF.max) };
+}
+
+/** `Bun.sleep` has no signal; this one ends when the signal does. */
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => void (clearTimeout(timer), resolve()), { once: true });
+  });
+}
+
 async function cmdListen(args: string[]): Promise<number> {
   const chats = args.flatMap((a, i) => (args[i - 1] === "--chat" ? [a] : []));
   if (!chats.length) {
@@ -398,64 +417,81 @@ async function cmdListen(args: string[]): Promise<number> {
   const client = createBridgeClient(sockPath());
   const ac = new AbortController();
   const decoder = new TextDecoder();
-  process.on("SIGINT", () => ac.abort());
-  process.on("SIGTERM", () => ac.abort());
-  let backoff = 1000;
-  while (!ac.signal.aborted) {
-    let res: Awaited<ReturnType<typeof client.inbound>>;
-    try {
-      res = await client.inbound(profile, chats, ac.signal);
-    } catch (err) {
-      if (ac.signal.aborted) return 0;
-      console.error(`bridge 不可达（${err instanceof Error ? err.message : String(err)}），${backoff / 1000} s 后重试`);
-      await Bun.sleep(backoff);
-      backoff = Math.min(backoff * 2, 30_000);
-      continue;
-    }
-    if (res.status !== 200 || !res.body) {
-      console.error(
-        res.status === 409 ? `已有监听者：${res.message}` : res.status === 404 ? `没有 stream 绑定：${res.message}` : `不是 stream 绑定：${res.message}`,
-      );
-      return res.status === 409 ? 3 : 2;
-    }
-    backoff = 1000;
-    console.error(`listen：profile ${profile}，${chats.length} 个会话`);
-    const reader = res.body.getReader();
-    const lines = createLineSplitter(64 * 1024);
-    let ended = false;
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        for (const line of lines.push(decoder.decode(value, { stream: true }))) {
-          let frame: InboundFrame;
-          try {
-            frame = JSON.parse(line) as InboundFrame;
-          } catch {
-            continue;
-          }
-          if (frame.type === "end") {
-            if (frame.reason !== "unbind") {
-              console.error(`listen：${frame.chatId} 的流结束（${frame.reason}），重连`);
-              break; // out of the line loop: the connection is closing, the outer loop reconnects
-            }
-            console.error(`listen：${frame.chatId} 的绑定已解除`);
-            ended = true;
-            ac.abort();
-            break;
-          }
-          console.log(JSON.stringify(frame));
-        }
-        if (ended) break;
-      }
-    } catch (err) {
-      if (ac.signal.aborted && !ended) return 0;
-      if (ended) break;
-      console.error(`listen：连接断开（${err instanceof Error ? err.message : String(err)}），重连`);
-    }
-    if (ended) return 0;
+  const stop = () => ac.abort();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  try {
+    return await listenLoop();
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
   }
-  return 0;
+  async function listenLoop(): Promise<number> {
+    let backoff = LISTEN_BACKOFF.first;
+    while (!ac.signal.aborted) {
+      let res: Awaited<ReturnType<typeof client.inbound>>;
+      try {
+        res = await client.inbound(profile, chats, ac.signal);
+      } catch (err) {
+        if (ac.signal.aborted) return 0;
+        console.error(`bridge 不可达（${err instanceof Error ? err.message : String(err)}），${backoff / 1000} s 后重试`);
+        await sleepUnlessAborted(backoff, ac.signal);
+        backoff = Math.min(backoff * 2, LISTEN_BACKOFF.max);
+        continue;
+      }
+      if (res.status !== 200 || !res.body) {
+        console.error(
+          res.status === 409 ? `已有监听者：${res.message}` : res.status === 404 ? `没有 stream 绑定：${res.message}` : `不是 stream 绑定：${res.message}`,
+        );
+        return res.status === 409 ? 3 : 2;
+      }
+      const upAt = Date.now();
+      console.error(`listen：profile ${profile}，${chats.length} 个会话`);
+      const reader = res.body.getReader();
+      const lines = createLineSplitter(64 * 1024);
+      let ended = false;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          for (const line of lines.push(decoder.decode(value, { stream: true }))) {
+            let frame: InboundFrame;
+            try {
+              frame = JSON.parse(line) as InboundFrame;
+            } catch {
+              continue;
+            }
+            if (frame.type === "end") {
+              if (frame.reason !== "unbind") {
+                console.error(`listen：${frame.chatId} 的流结束（${frame.reason}），重连`);
+                break; // out of the line loop: the connection is closing, the outer loop reconnects
+              }
+              console.error(`listen：${frame.chatId} 的绑定已解除`);
+              ended = true;
+              ac.abort();
+              break;
+            }
+            console.log(JSON.stringify(frame));
+          }
+          if (ended) break;
+        }
+      } catch (err) {
+        if (ac.signal.aborted && !ended) return 0;
+        if (ended) break;
+        console.error(`listen：连接断开（${err instanceof Error ? err.message : String(err)}），重连`);
+      } finally {
+        reader.releaseLock();
+      }
+      if (ended) return 0;
+      const pause = listenPause(backoff, Date.now() - upAt);
+      backoff = pause.backoffMs;
+      if (pause.pauseMs > 0) {
+        console.error(`listen：${pause.pauseMs / 1000} s 后重连`);
+        await sleepUnlessAborted(pause.pauseMs, ac.signal);
+      }
+    }
+    return 0;
+  }
 }
 
 /** Bot name as the running bridge reports it; undefined when no bridge is up. */
@@ -551,7 +587,7 @@ async function cmdLaunchd(sub: string): Promise<number> {
     { mode: 0o600 },
   );
   chmodSync(envShPath(), 0o600);
-  // Bun reads tsconfig.json (jsxImportSource) from the cwd, so run from the package directory.
+  // launchd's own working directory is "/": the package directory is the saner place to run from.
   const packageDir = dirname(dirname(realpathSync(bin)));
   writeFileSync(
     wrapperPath(),

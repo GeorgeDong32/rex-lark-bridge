@@ -107,3 +107,29 @@ export function recordingTransport(h: Harness, profile: string): Transport {
 }
 
 export const CLOCK0 = 1_800_000_000_000;
+
+/** Timers the test fires by hand, on a clock it sets; `queue` is what is still armed. */
+export function handTimers(clock: { now: number }) {
+  const queue: { id: number; fn: () => void; at: number }[] = [];
+  let next = 1;
+  const timers = {
+    set: (fn: () => void, ms: number) => {
+      const id = next++;
+      queue.push({ id, fn, at: clock.now + ms });
+      return id;
+    },
+    clear: (handle: unknown) =>
+      void queue.splice(
+        queue.findIndex((t) => t.id === handle),
+        1,
+      ),
+  };
+  /** Fire the timer at index `i`, optionally `lateBy` milliseconds: as when the machine slept through it. */
+  const fire = async (i = 0, lateBy = 0) => {
+    const timer = queue.splice(i, 1)[0]!;
+    clock.now = timer.at + lateBy;
+    timer.fn();
+    for (let k = 0; k < 5; k++) await Promise.resolve();
+  };
+  return { timers, queue, fire };
+}
