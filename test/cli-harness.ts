@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import type { InjectBindingInput, StreamBindingInput } from "../src/db.ts";
 import { DEFAULT_CONFIG, sockPath, type Config } from "../src/config.ts";
-import { serveBridge } from "../src/cli.ts";
+import { serveBridge } from "../src/serve.ts";
 import type { Bridge } from "../src/bridge/bridge.ts";
 import { BLOCK, BLOCK2, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
 

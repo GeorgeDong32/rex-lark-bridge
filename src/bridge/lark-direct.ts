@@ -93,21 +93,26 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
     async start() {
       await botInfo(); // own messages are recognised by this id
       await new Promise<void>((resolve, reject) => {
+        let ready = false;
         const client = new WSClient({
           appId: opts.appId,
           appSecret: opts.appSecret,
           domain: sdkDomain(opts.domain),
           loggerLevel: LoggerLevel.error,
           onReady: () => {
+            ready = true;
             opts.log(`飞书长连接已建立（${opts.domain}）`);
             resolve();
           },
-          onError: (err) => reject(err),
+          onError: (err) => {
+            if (!ready) return reject(err instanceof Error ? err : new Error(String(err)));
+            opts.log(`飞书长连接出错且未能重连，重启 bridge 前收不到消息：${err instanceof Error ? err.message : String(err)}`);
+          },
           onReconnecting: () => opts.log("飞书长连接断开，重连中"),
           onReconnected: () => opts.log("飞书长连接已恢复"),
         });
         ws = client;
-        void client.start({ eventDispatcher: dispatcher });
+        client.start({ eventDispatcher: dispatcher }).catch((err: unknown) => reject(err instanceof Error ? err : new Error(String(err))));
       });
     },
     async stop() {

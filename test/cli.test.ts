@@ -226,4 +226,16 @@ describe("listen's end semantics", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("status shows a chat's name as soon as the bridge has learned it; a chat Feishu does not name stays an id", async () => {
+    running = await startHarness({ bindings: [tab("oc_named", BLOCK, "research"), tab("oc_unnamed", BLOCK2, "other")] });
+    running.h.chatLabels.oc_named = "Research";
+    const first = await cli(["status"]);
+    expect(first.out.join("\n")).toContain("oc_named → research");
+    expect(first.out.join("\n")).not.toContain("Research");
+    await Bun.sleep(30);
+    const second = await cli(["status"]);
+    expect(second.out.join("\n")).toContain("Research（oc_named） → research");
+    expect(second.out.join("\n")).toContain("oc_unnamed → other");
+  });
 });

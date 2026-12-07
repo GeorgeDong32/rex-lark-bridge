@@ -586,6 +586,33 @@ export class Bridge {
     return { status: 200, stream };
   }
 
+  private chatNames = new Map<string, string>();
+
+  /** The names of the bound chats the bridge has learned, by `profile:chatId`; `warmChatLabels()` keeps them coming. */
+  chatLabels(): Record<string, string> {
+    return Object.fromEntries(this.chatNames);
+  }
+
+  /**
+   * Ask for the name of every bound chat in the background, so that the next `status` prints names instead of ids
+   * without each CLI process fetching a token and asking Feishu itself. A chat whose name Feishu does not give stays
+   * out, and the CLI asks for it itself.
+   */
+  warmChatLabels(): void {
+    const bound = Bindings.list(this.deps.db);
+    const live = new Set(bound.map((b) => `${b.profile}:${b.chat_id}`));
+    for (const key of this.chatNames.keys()) if (!live.has(key)) this.chatNames.delete(key);
+    for (const b of bound) {
+      const key = `${b.profile}:${b.chat_id}`;
+      const transport = this.deps.transports.get(b.profile);
+      if (!transport?.chatLabel) continue;
+      void transport.chatLabel(b.chat_id).then(
+        (label) => void (label === b.chat_id ? this.chatNames.delete(key) : this.chatNames.set(key, label)),
+        () => undefined,
+      );
+    }
+  }
+
   streamStatuses(): StreamStatus[] {
     return Bindings.list(this.deps.db)
       .filter((b): b is StreamBinding => b.mode === "stream")

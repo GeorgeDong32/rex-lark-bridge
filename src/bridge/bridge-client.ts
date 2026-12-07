@@ -73,3 +73,8 @@ export function createBridgeClient(sockPath: string, timeoutMs = 1500): BridgeCl
     },
   };
 }
+
+/** Fail here, before a second Feishu connection is opened; `startLocalServer` is the authority on the socket itself. */
+export async function bridgeIsRunning(sockPath: string): Promise<boolean> {
+  return (await createBridgeClient(sockPath).status()) !== null;
+}

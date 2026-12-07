@@ -2,27 +2,19 @@
 import { existsSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { configDir, dbPath, inboxDir, loadConfig, configPath, readCredentials, saveConfig, sockPath, type Config } from "./config.ts";
+import { configDir, dbPath, loadConfig, configPath, readCredentials, saveConfig, sockPath } from "./config.ts";
 import { openDb, Bindings, BlockState, Monitor } from "./db.ts";
-import type { Database } from "bun:sqlite";
 import { resolveRexBin, shortId } from "./rex-bin.ts";
-import { Bridge } from "./bridge/bridge.ts";
 import { BIND_TTL_MS, cleanStreamLabel, requestBind, requestStreamBind } from "./bridge/bind.ts";
 import { createRexTerminal } from "./bridge/rex-terminal.ts";
-import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
-import { createBridgeClient } from "./bridge/bridge-client.ts";
-import { createConsoleTransport } from "./bridge/console.ts";
-import { createLarkDirectTransport } from "./bridge/lark-direct.ts";
-import { createLarkTransport } from "./bridge/lark.ts";
+import { bridgeIsRunning, createBridgeClient } from "./bridge/bridge-client.ts";
 import { createLarkRest } from "./bridge/lark-rest.ts";
 import { Home, chatLabelFrom, withinMs } from "./bridge/channels.ts";
 import { createLineSplitter } from "./bridge/rex-cli.ts";
 import type { InboundFrame } from "./bridge/stream.ts";
 import type { Binding, InjectBinding } from "./types.ts";
-import type { Transport } from "./bridge/transport.ts";
 import { DEFAULT_PROFILE, isKnownProfile, loadProfiles, parseEnvFile, profilesPath, removeProfile, saveProfile, storedProfiles } from "./profiles.ts";
 import { RexCli } from "./bridge/rex-cli.ts";
-import { watchRexEvents } from "./bridge/rex-watcher.ts";
 import { formatLiveBinding, liveBindings, liveStateText, localStatus } from "./bridge/status.ts";
 
 const log = (msg: string) => console.error(`[${new Date().toLocaleTimeString("zh-CN", { hour12: false })}] ${msg}`);
@@ -168,8 +160,9 @@ async function cmdBindings(args: string[]): Promise<number> {
       }
       const config = loadConfig();
       const cli = new RexCli(resolveRexBin(config.rexBin));
-      const names = await channelNames(list);
-      const streams = new Map(((await createBridgeClient(sockPath()).status())?.streams ?? []).map((x) => [`${x.profile}:${x.chatId}`, x]));
+      const current = await createBridgeClient(sockPath()).status();
+      const names = await channelNames(list, current?.chatLabels);
+      const streams = new Map((current?.streams ?? []).map((x) => [`${x.profile}:${x.chatId}`, x]));
       const inject = list.filter((b): b is InjectBinding => b.mode === "inject");
       const live = await liveBindings(cli, inject);
       let i = 0;
@@ -199,7 +192,7 @@ async function cmdBindings(args: string[]): Promise<number> {
             .map((b) => b.profile),
         ),
       ];
-      if (await anotherBridgeIsRunning()) {
+      if (await bridgeIsRunning(sockPath())) {
         const client = createBridgeClient(sockPath());
         for (const profile of profiles) await client.unbind(profile, target);
       } else {
@@ -224,7 +217,7 @@ async function cmdBindings(args: string[]): Promise<number> {
           console.error(err instanceof Error ? err.message : String(err));
           return 1;
         }
-        if (Bindings.byChat(db, profile, chatId)?.mode === "stream" && (await anotherBridgeIsRunning()))
+        if (Bindings.byChat(db, profile, chatId)?.mode === "stream" && (await bridgeIsRunning(sockPath())))
           await createBridgeClient(sockPath()).unbind(profile, chatId);
         const bound = Bindings.bind(db, { profile, chat_id: chatId, mode: "stream", label });
         if (!bound.ok) {
@@ -265,7 +258,8 @@ async function cmdBindings(args: string[]): Promise<number> {
   }
 }
 
-async function channelNames(bindings: Binding[], timeoutMs = 2000): Promise<Record<string, string>> {
+/** A chat's name as the bridge learned it; the others are asked of Feishu here, each within its own bound. */
+async function channelNames(bindings: Binding[], known: Record<string, string> = {}, timeoutMs = 2000): Promise<Record<string, string>> {
   const profiles = loadProfiles();
   const rests = new Map<string, ReturnType<typeof createLarkRest>>();
   const restFor = (profile: string) => {
@@ -275,6 +269,8 @@ async function channelNames(bindings: Binding[], timeoutMs = 2000): Promise<Reco
   };
   const entries = await Promise.all(
     [...new Map(bindings.map((b) => [b.chat_id, b])).values()].map(async (b): Promise<[string, string] | null> => {
+      const learned = known[`${b.profile}:${b.chat_id}`];
+      if (learned) return [b.chat_id, learned];
       const rest = restFor(b.profile);
       if (!rest) return null;
       const lookup = rest
@@ -320,139 +316,10 @@ async function cmdProfile(args: string[]): Promise<number> {
   return 0;
 }
 
-export interface ServeBridgeDeps {
-  db: Database;
-  config: Config;
-  cli: RexCli;
-  transports: Map<string, Transport>;
-  log: (msg: string) => void;
-  /** What `rex-lark status` reports: every connected identity, and the default one's bot name. */
-  identity: { name: string; botName?: string }[];
-  sockPath: string;
-}
-
-/**
- * The one adapter between the Unix socket and the bridge: every route the CLI can reach goes through
- * here. With `watch` it also runs the Rex event loop until `stop()`.
- */
-export async function serveBridge(
-  deps: ServeBridgeDeps,
-  opts: { watch: boolean; dryRun?: boolean },
-): Promise<{ bridge: Bridge; done: Promise<void>; stop(): Promise<void> }> {
-  const { db, config, cli, transports, log } = deps;
-  const bridge = new Bridge({ db, config, cli, transports, log });
-  await bridge.bindInbound();
-  const startedAt = new Date().toISOString();
-  const botName = deps.identity.find((c) => c.name === DEFAULT_PROFILE)?.botName;
-  let server: Awaited<ReturnType<typeof startLocalServer>>;
-  try {
-    server = await startLocalServer({
-      sockPath: deps.sockPath,
-      status: () => ({ startedAt, bindings: Bindings.list(db).length, botName, profiles: deps.identity, streams: bridge.streamStatuses() }),
-      send: (b) =>
-        b.chatId !== undefined
-          ? bridge.sendFromAgent({ profile: b.profile ?? DEFAULT_PROFILE, chatId: b.chatId }, b.text, b.kind, b.files ?? [])
-          : bridge.sendFromAgent(b.blockId, b.text, b.kind, b.files ?? [], b.to),
-      monitor: (on) => bridge.setMonitor(on),
-      inbound: (profile, chats) => bridge.attachListener(profile, chats),
-      unbind: (profile, chatId) => bridge.releaseChat(profile, chatId),
-    });
-  } catch (err) {
-    for (const t of transports.values()) await t.stop();
-    db.close();
-    throw err;
-  }
-  log(`${opts.dryRun ? "dry-run " : ""}bridge 已启动，rex=${cli.bin}，socket=${deps.sockPath}`);
-  const controller = new AbortController();
-  const done = opts.watch
-    ? (async () => {
-        for await (const ev of watchRexEvents(cli, { log, signal: controller.signal })) {
-          try {
-            await bridge.handle(ev);
-          } catch (err) {
-            log(`处理事件失败: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-      })()
-    : Promise.resolve();
-  let stopped: Promise<void> | null = null;
-  return {
-    bridge,
-    done,
-    stop() {
-      stopped ??= (async () => {
-        controller.abort();
-        await done.catch(() => undefined);
-        await bridge.stop(); // the listeners get their end frames while the socket still serves them
-        await server.stop();
-        for (const t of transports.values()) await t.stop();
-        db.close();
-        log("bridge 已停止");
-      })();
-      return stopped;
-    },
-  };
-}
-
+/** `rex-lark start`: the bridge and the Feishu connections live in `serve.ts`, loaded only for this command. */
 async function cmdStart(dryRun: boolean): Promise<number> {
-  const config = loadConfig();
-  const db = openDb(dbPath());
-  const cli = new RexCli(resolveRexBin(config.rexBin));
-  const profiles = loadProfiles();
-  if (!dryRun && !profiles.has(DEFAULT_PROFILE)) {
-    log("缺少 LARK_APP_ID / LARK_APP_SECRET（rex-lark init 后加入 ~/.zshrc）；只看出站可用 --dry-run");
-    return 1;
-  }
-  if (await anotherBridgeIsRunning()) {
-    log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它");
-    return 1;
-  }
-  const transports = new Map<string, Transport>();
-  const connected: { name: string; botName?: string }[] = [];
-  for (const profile of dryRun ? new Set([DEFAULT_PROFILE, ...storedProfiles()]) : profiles.keys()) {
-    if (dryRun) {
-      const t = createConsoleTransport(profile);
-      await t.start();
-      transports.set(profile, t);
-      connected.push({ name: profile });
-      continue;
-    }
-    const transport = (config.larkTransport === "direct" ? createLarkDirectTransport : createLarkTransport)({
-      ...profiles.get(profile)!,
-      domain: config.domain,
-      userName: profile === DEFAULT_PROFILE ? (process.env.LARK_BOT_USERNAME ?? "rex-lark") : profile,
-      inboxDir: inboxDir(),
-      inboxMaxBytes: config.inboxMaxBytes,
-      log,
-    });
-    try {
-      await transport.start();
-    } catch (err) {
-      if (profile === DEFAULT_PROFILE) throw err;
-      log(`profile ${profile} 连接失败，该身份本次不服务：${err instanceof Error ? err.message : String(err)}`);
-      continue;
-    }
-    transports.set(profile, transport);
-    const botName = await transport.botName?.().catch(() => undefined);
-    if (botName) log(`bot（${profile}）：${botName}`);
-    connected.push({ name: profile, botName });
-  }
-  const served = await serveBridge({ db, config, cli, transports, log, identity: connected, sockPath: sockPath() }, { watch: true, dryRun }).catch(
-    (err: unknown) => {
-      if (err instanceof SocketInUseError) {
-        log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
-        return null;
-      }
-      throw err;
-    },
-  );
-  if (!served) return 1;
-  const stop = () => void served.stop();
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
-  await served.done;
-  await served.stop();
-  return 0;
+  const { startBridge } = await import("./serve.ts");
+  return startBridge(dryRun, log);
 }
 
 /** `rex-lark reply` / `notify`: hand the text to the running bridge over its Unix socket. */
@@ -591,11 +458,6 @@ async function cmdListen(args: string[]): Promise<number> {
   return 0;
 }
 
-/** Fail here, before a second Feishu connection is opened; `startLocalServer` is the authority on the socket itself. */
-async function anotherBridgeIsRunning(): Promise<boolean> {
-  return (await createBridgeClient(sockPath()).status()) !== null;
-}
-
 /** Bot name as the running bridge reports it; undefined when no bridge is up. */
 async function botNameFromBridge(profile = DEFAULT_PROFILE): Promise<string | undefined> {
   const s = await createBridgeClient(sockPath()).status();
@@ -664,7 +526,7 @@ async function cmdLaunchd(sub: string): Promise<number> {
     return 1;
   }
   // Two bridges would split the Feishu event stream between them and double-inject.
-  if ((await anotherBridgeIsRunning()) && !process.argv.includes("--force")) {
+  if ((await bridgeIsRunning(sockPath())) && !process.argv.includes("--force")) {
     console.error("已有 bridge 在运行（比如 Rex 窗格里的 rex-lark start）。先停掉它再 install，或加 --force。");
     return 1;
   }
@@ -721,8 +583,8 @@ exec "${bin}" start >> "${logPath()}" 2>&1
     console.error(`launchctl bootstrap 失败：${r.out}`);
     return 1;
   }
-  for (let i = 0; i < 100 && !(await anotherBridgeIsRunning()); i++) await Bun.sleep(100);
-  if (!(await anotherBridgeIsRunning())) {
+  for (let i = 0; i < 100 && !(await bridgeIsRunning(sockPath())); i++) await Bun.sleep(100);
+  if (!(await bridgeIsRunning(sockPath()))) {
     console.error(`launchd 代理已装上但 bridge 没有应答；看日志 ${logPath()}`);
     return 1;
   }
@@ -808,7 +670,7 @@ async function cmdStatus(): Promise<number> {
       rexBin: rexBin ?? `不可用：${rexBinError}`,
       credentials: readCredentials() ? "ok" : "missing",
       profiles: [...new Set([DEFAULT_PROFILE, ...loadProfiles().keys(), ...storedProfiles()])].sort(),
-      chatNames: await channelNames(bindings),
+      chatNames: await channelNames(bindings, live?.chatLabels),
       homes: Home.chatIds(db),
       streams: live?.streams,
     }),

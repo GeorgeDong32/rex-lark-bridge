@@ -767,6 +767,22 @@ describe("Bridge channels: a tab with one channel behaves exactly as before", ()
     await bridge.stop();
   });
 
+  test("the names the bridge learns for status are the bound chats' and nobody else's: an id is not a name, an unbound chat is forgotten", async () => {
+    const { h, bridge } = await setup();
+    bridge.warmChatLabels();
+    await sleep(5);
+    expect(bridge.chatLabels()).toEqual({}); // this harness's chat has no name: the id is not remembered as one
+    h.chatLabels[CHAT] = "Group";
+    bridge.warmChatLabels();
+    expect(bridge.chatLabels()).toEqual({}); // asked for in the background
+    await sleep(5);
+    expect(bridge.chatLabels()).toEqual({ [`${DEFAULT_PROFILE}:${CHAT}`]: "Group" });
+    await bridge.releaseChat(DEFAULT_PROFILE, CHAT);
+    bridge.warmChatLabels();
+    expect(bridge.chatLabels()).toEqual({});
+    await bridge.stop();
+  });
+
   test("with several channels, a label lookup that fails falls back to the chat id and addressing still works", async () => {
     const { h, bridge, db } = await setup({}, {}, false, false, ["alt"]);
     delete h.chatLabels.oc_group;
