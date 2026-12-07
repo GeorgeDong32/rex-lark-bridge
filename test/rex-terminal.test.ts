@@ -7,6 +7,7 @@ import { createRexTerminal, workspaceRoot } from "../src/bridge/rex-terminal.ts"
 
 const SESSION = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d";
 const BLOCK = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2";
+const BLOCK2 = "block:01a1976e-0ddc-0ddc-8396-019bd8dd86d2";
 const CWD = "/tmp/rlb-rex-terminal/repo";
 
 /** Three behaviours matter to injection: is the tab there, who owns the prompt, what is on screen. */
@@ -155,5 +156,31 @@ describe("RexTerminal.workspace", () => {
     t = createRexTerminal(cli, { submitDelayMs: 1, submitVerifyMs: 5000, log: () => {} });
     expect(await t.inject(BLOCK, SESSION, "hello")).toEqual({ ok: true }); // the poll found the draft gone
     expect(statuses).toBe(2);
+  }, 10_000);
+
+  test("two tabs injected at once each wait for their own state: neither polls, whichever is answered first", async () => {
+    const f = fakeCli({ screen: () => "❯ hello" });
+    const statuses: Record<string, number> = {};
+    let t: ReturnType<typeof createRexTerminal>;
+    const cli = {
+      ...f.cli,
+      programStatus: (blockId: string, sessionId: string) => ((statuses[blockId] = (statuses[blockId] ?? 0) + 1), f.cli.programStatus(blockId, sessionId)),
+      capture: () => {
+        throw new Error("the screen must not be read when the stream answers");
+      },
+      sendKey: async (...args: Parameters<RexCli["sendKey"]>) => {
+        await f.cli.sendKey(...args);
+        await Bun.sleep(5); // both tabs are waiting by now
+        if (args[0] === BLOCK2) t.notifyState(BLOCK2, "working");
+        else setTimeout(() => t.notifyState(BLOCK, "working"), 20);
+      },
+    } as unknown as RexCli;
+    t = createRexTerminal(cli, { submitDelayMs: 1, submitVerifyMs: 5000, log: () => {} });
+    expect(t.queued()).toBe(0);
+    const both = Promise.all([t.inject(BLOCK, SESSION, "to the first"), t.inject(BLOCK2, SESSION, "to the second")]);
+    expect(t.queued()).toBe(2);
+    expect(await both).toEqual([{ ok: true }, { ok: true }]);
+    expect(statuses).toEqual({ [BLOCK]: 1, [BLOCK2]: 1 }); // each asked once, before typing: the stream did the rest
+    expect(t.queued()).toBe(0);
   }, 10_000);
 });

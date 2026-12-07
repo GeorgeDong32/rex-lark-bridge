@@ -51,29 +51,27 @@ export interface RexTerminal {
   inject(blockId: string, sessionId: string, text: string): Promise<InjectResult>;
   /** The Rex event stream reported the tab's root state; an injection waiting for it to move is answered. */
   notifyState(blockId: string, state: string): void;
+  /** Tabs with an injection running or waiting its turn; nothing is kept for a tab once its work is done. */
+  queued(): number;
 }
 
 export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTerminal {
-  const chains = new Map<string, Promise<void>>();
+  const chains = new Map<string, Promise<unknown>>();
 
-  /** Run `fn` after everything already queued for this tab. */
+  /** Run `fn` after everything already queued for this tab; the tab's entry goes once nothing is queued on it. */
   const serialize = <T>(blockId: string, fn: () => Promise<T>): Promise<T> => {
     const prev = chains.get(blockId) ?? Promise.resolve();
     const run = prev.then(fn, fn);
-    chains.set(
-      blockId,
-      run.then(
-        () => undefined,
-        () => undefined,
-      ),
-    );
-    return run;
+    const last: Promise<T> = run.finally(() => void (chains.get(blockId) === last && chains.delete(blockId)));
+    chains.set(blockId, last);
+    return last;
   };
 
-  /** The one injection waiting for the event stream's word; injections into a tab are serialized, so one is enough. */
-  let waiter: { blockId: string; stateBefore: string | undefined; resolve: () => void } | null = null;
+  /** Each tab's injection waiting for the event stream's word: one per tab, injections into a tab being serialized. */
+  const waiters = new Map<string, { stateBefore: string | undefined; resolve: () => void }>();
   const notifyState = (blockId: string, state: string) => {
-    if (waiter?.blockId === blockId && state !== waiter.stateBefore) waiter.resolve();
+    const waiter = waiters.get(blockId);
+    if (waiter && state !== waiter.stateBefore) waiter.resolve();
   };
 
   /**
@@ -127,6 +125,7 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
         return "";
       }),
     notifyState,
+    queued: () => chains.size,
     inject(blockId, sessionId, text) {
       // One line of printable characters only: a stray Ctrl-C, ESC or newline would be a keypress.
       // Tabs are C0 too and would be a completion keypress in a TUI: whitespace, but one line.
@@ -149,10 +148,14 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
         await Bun.sleep(opts.submitDelayMs);
         const stateBefore = root.state;
         for (let attempt = 1; ; attempt++) {
-          const moved = new Promise<void>((resolve) => (waiter = { blockId, stateBefore, resolve }));
+          const moved = new Promise<void>((resolve) => waiters.set(blockId, { stateBefore, resolve }));
           await cli.sendKey(blockId, sessionId, "enter");
-          const verdict = await submitted(blockId, sessionId, stateBefore, safe, moved);
-          waiter = null;
+          let verdict: "yes" | "no" | "gone";
+          try {
+            verdict = await submitted(blockId, sessionId, stateBefore, safe, moved);
+          } finally {
+            waiters.delete(blockId);
+          }
           if (verdict === "yes") return { ok: true };
           if (verdict === "gone") return { ok: false, reason: "终端已退出", gone: true };
           if (attempt >= 2) return { ok: false, reason: "按了两次回车，输入框里仍有文字（可能未提交），请到终端看一眼" };
