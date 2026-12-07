@@ -1,7 +1,7 @@
 /**
  * A Feishu the tests own: the long-connection handshake, a WebSocket speaking the gateway's frame format,
- * and the REST endpoints the bridge uses. Every request is recorded, events are pushed by hand, so two
- * transports can be run against the same script and compared.
+ * and the REST endpoints the bridge uses. Every request is recorded and events are pushed by hand, so the
+ * transport can be run against a script and compared with what it did before.
  */
 interface WsClient {
   sendBinary(data: Uint8Array): void;
@@ -180,7 +180,7 @@ export async function startFakeFeishu(opts: FakeFeishuOptions = {}): Promise<Fak
     } else if (req.method !== "GET" && req.method !== "DELETE") body = await req.text();
     const rec = { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), authorization: req.headers.get("authorization"), body };
     requests.push(rec);
-    if (process.env.RL_DIFF_TRACE) console.error(`[feishu] ${req.method} ${url.pathname}${url.search}`);
+    if (process.env.RL_LARK_TRACE) console.error(`[feishu] ${req.method} ${url.pathname}${url.search}`);
     return rec;
   };
   const json = (body: unknown) => Response.json(body);

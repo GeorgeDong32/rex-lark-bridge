@@ -3,8 +3,7 @@ import { basename, extname, isAbsolute } from "node:path";
 import type { LarkRest } from "./lark-rest.ts";
 
 /**
- * `rex-lark reply --file`: upload a local file through the REST adapter (the Chat SDK can neither upload
- * nor send binary messages) and post it as an image / file message.
+ * `rex-lark reply --file`: upload a local file through the REST adapter and post it as an image / file message.
  */
 
 export type UploadKind = "image" | "file";

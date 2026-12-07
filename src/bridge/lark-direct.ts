@@ -29,9 +29,9 @@ export function sdkDomain(domain: string): Domain | string {
 const SEEN_MAX = 5000;
 
 /**
- * Feishu without the Chat SDK: the official long connection for inbound events, this bridge's own REST adapter for
- * everything outbound. A chat (group or direct message) is bound 1:1 to one terminal, so every message in it must
- * arrive, which a long connection gives without any mention setting.
+ * Feishu on the official long connection for inbound events and on this bridge's own REST adapter for everything
+ * outbound. A chat (group or direct message) is bound 1:1 to one terminal, so every message in it must arrive,
+ * which a long connection gives without any mention setting.
  */
 export function createLarkDirectTransport(opts: LarkTransportOptions): Transport {
   const rest = createLarkRest(opts);

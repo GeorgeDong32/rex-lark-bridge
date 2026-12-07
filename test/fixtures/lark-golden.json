@@ -1,0 +1,4665 @@
+{
+  "text messages: whitespace, markdown, mentions, threads, senders": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "plain": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t1",
+        "replyTo": "om_t1",
+        "text": "hello",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "whitespace runs collapse, a lone tab or newline stays": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t2",
+        "replyTo": "om_t2",
+        "text": "line one line\ttwo three four",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "markdown is passed through": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t3",
+        "replyTo": "om_t3",
+        "text": "*star* _u_ `code` <at id=all> &amp; [x](y) # H1 ~~s~~ <b>bold</b> \\ back",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "crlf": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t4",
+        "replyTo": "om_t4",
+        "text": "windows lines",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "indented line": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t5",
+        "replyTo": "om_t5",
+        "text": "a indented",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "image markdown in a text message": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t6",
+        "replyTo": "om_t6",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "file tag in a text message": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t7",
+        "replyTo": "om_t7",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "bot mention first": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t8",
+        "replyTo": "om_t8",
+        "text": "bind ABC234",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "bot mention mid": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t9",
+        "replyTo": "om_t9",
+        "text": "hey do it",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "bot mention twice": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t10",
+        "replyTo": "om_t10",
+        "text": "twice",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "user mention with markdown in the name": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t11",
+        "replyTo": "om_t11",
+        "text": "hi @Z*ed_[x] ok",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_u2",
+            "name": "Z*ed_[x]"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "mention of everyone and of the bot": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t12",
+        "replyTo": "om_t12",
+        "text": "@\u6240\u6709\u4eba everyone",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "all",
+            "name": "\u6240\u6709\u4eba"
+          },
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "bot mention glued to the words around it": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t13",
+        "replyTo": "om_t13",
+        "text": "a b and c",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "everyone mentioned by the all key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t14",
+        "replyTo": "om_t14",
+        "text": "@\u6240\u6709\u4eba look",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "`@_all` typed without a mention entry": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t15",
+        "replyTo": "om_t15",
+        "text": "@_all look",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "mention key nobody declares": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t16",
+        "replyTo": "om_t16",
+        "text": "hi @_user_7 ok",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "mention without a name keeps its key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t17",
+        "replyTo": "om_t17",
+        "text": "hi @_user_2 ok",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_u2"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "mention with a name only": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t18",
+        "replyTo": "om_t18",
+        "text": "hi @JustName ok",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "name": "JustName"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "mention whose key is not in the text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_t19",
+        "replyTo": "om_t19",
+        "text": "no placeholder here",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_u5",
+            "name": "Ghost"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "reply deep in a thread": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_deep",
+        "replyTo": "om_root",
+        "text": "deep",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "reply at the root": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_tr",
+        "replyTo": "om_root",
+        "text": "tr",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "deleted flag is not filtered": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_del",
+        "replyTo": "om_del",
+        "text": "gone",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "direct message": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p2p",
+        "replyTo": "om_p2p",
+        "text": "dm",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "the bot's own message is dropped": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "another app's message arrives": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_oa",
+        "replyTo": "om_oa",
+        "text": "other app",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "another event type is ignored": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "content that is not json": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_tbj",
+        "replyTo": "om_tbj",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "content that is an array": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m20",
+        "replyTo": "om_m20",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "empty text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_et",
+        "replyTo": "om_et",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "no message id is dropped": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "no sender is dropped": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "no event body": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a chat id missing altogether": {
+      "inbound": {
+        "chatId": "undefined",
+        "messageId": "om_nx",
+        "replyTo": "om_nx",
+        "text": "x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "rich text: title, rows, styles, links, ats, media, fallbacks": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "title and rows": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p21",
+        "replyTo": "om_p21",
+        "text": "**Report** row one",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "two rows join with a newline": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p22",
+        "replyTo": "om_p22",
+        "text": "see [link](https://x.example)\nsecond line",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_p1"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at element": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p23",
+        "replyTo": "om_p23",
+        "text": "ping @Zed now",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at without a name": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p24",
+        "replyTo": "om_p24",
+        "text": "@ou_u9 hi",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at everyone": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p25",
+        "replyTo": "om_p25",
+        "text": "@all go",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at the bot by element stays": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p26",
+        "replyTo": "om_p26",
+        "text": "@FakeBot go",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at with a style": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p27",
+        "replyTo": "om_p27",
+        "text": "@N",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "mention keys inside a post": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p28",
+        "replyTo": "om_p28",
+        "text": "hi there @Zed ok",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "emoji element is dropped": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p29",
+        "replyTo": "om_p29",
+        "text": "hi",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "media in a post": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p30",
+        "replyTo": "om_p30",
+        "text": "attached",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_p2"
+          },
+          {
+            "type": "file",
+            "fileKey": "file_v3_p3"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "empty rows are skipped": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p31",
+        "replyTo": "om_p31",
+        "text": "b",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "title with padded spaces": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p32",
+        "replyTo": "om_p32",
+        "text": "** T ** x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "title without rows": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p33",
+        "replyTo": "om_p33",
+        "text": "**T**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "styles": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p34",
+        "replyTo": "om_p34",
+        "text": "**a***b*<u>c</u>~~d~~~~e~~***f***~~<u>**g**</u>~~h",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "links": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p35",
+        "replyTo": "om_p35",
+        "text": "[T](https://h.example/p?a=1&b=2)U[https://h.example](https://h.example)[V](https://h.example/x(1))",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "hr and code block": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p36",
+        "replyTo": "om_p36",
+        "text": "a\n--- ```js\nx=1\n```\nafter",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "hr alone": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p37",
+        "replyTo": "om_p37",
+        "text": "---",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "md element": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p38",
+        "replyTo": "om_p38",
+        "text": "**raw** md",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text with a newline inside": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p39",
+        "replyTo": "om_p39",
+        "text": "a\nb c",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "locale other than zh": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p40",
+        "replyTo": "om_p40",
+        "text": "**JP** nihongo",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "zh unusable, en used": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p41",
+        "replyTo": "om_p41",
+        "text": "en",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "zh preferred over en": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p42",
+        "replyTo": "om_p42",
+        "text": "zh",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "content that is not json": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_pbj",
+        "replyTo": "om_pbj",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "no locale": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p43",
+        "replyTo": "om_p43",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "content is not rows": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p44",
+        "replyTo": "om_p44",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a row is not a list": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p45",
+        "replyTo": "om_p45",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "img without a key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p46",
+        "replyTo": "om_p46",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "media without a key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p47",
+        "replyTo": "om_p47",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "unknown element with text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p48",
+        "replyTo": "om_p48",
+        "text": "x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "unknown element alone": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p49",
+        "replyTo": "om_p49",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text element without text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p50",
+        "replyTo": "om_p50",
+        "text": "y",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "other message types and malformed events": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "image": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m51",
+        "replyTo": "om_m51",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_abc"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "file": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m52",
+        "replyTo": "om_m52",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_x",
+            "fileName": "report.pdf"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "file without a name": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m53",
+        "replyTo": "om_m53",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "k"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "file with an empty name": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m54",
+        "replyTo": "om_m54",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "k",
+            "fileName": ""
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "file without a key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m55",
+        "replyTo": "om_m55",
+        "text": "[file]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "image without a key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m56",
+        "replyTo": "om_m56",
+        "text": "[image]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "sticker": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m57",
+        "replyTo": "om_m57",
+        "text": "<sticker key=\"img_v3_sticker\"/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "audio": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m58",
+        "replyTo": "om_m58",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "video": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m59",
+        "replyTo": "om_m59",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "media": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m60",
+        "replyTo": "om_m60",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "merge_forward": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m61",
+        "replyTo": "om_m61",
+        "text": "<forwarded_messages/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_m61",
+          "query": {},
+          "body": null
+        }
+      ]
+    },
+    "share_chat": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m62",
+        "replyTo": "om_m62",
+        "text": "<group_card id=\"oc_other\"/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "share_user": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m63",
+        "replyTo": "om_m63",
+        "text": "<contact_card id=\"ou_x\"/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "location": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m64",
+        "replyTo": "om_m64",
+        "text": "<location name=\"here\" coords=\"lat:1,lng:2\"/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "interactive": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m65",
+        "replyTo": "om_m65",
+        "text": "[interactive card]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "system": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m66",
+        "replyTo": "om_m66",
+        "text": "x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "img": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m67",
+        "replyTo": "om_m67",
+        "text": "[unsupported message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "unknown type": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m68",
+        "replyTo": "om_m68",
+        "text": "[unsupported message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "a message the gateway delivers twice arrives once": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "first delivery": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_redeliv",
+        "replyTo": "om_redeliv",
+        "text": "once?",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "same event again": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "same message id under a new event id": {
+      "inbound": "<none>",
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a new message id": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_redeliv2",
+        "replyTo": "om_redeliv2",
+        "text": "twice?",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "rich text: empty posts, unreadable elements, attachments, at keys, md elements": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "zero rows": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p69",
+        "replyTo": "om_p69",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "zero rows with a title": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p70",
+        "replyTo": "om_p70",
+        "text": "**T**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "only an emoji": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p71",
+        "replyTo": "om_p71",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a title and only an emoji": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p72",
+        "replyTo": "om_p72",
+        "text": "**T**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "only an image": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p73",
+        "replyTo": "om_p73",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_o"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a title and only an image": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p74",
+        "replyTo": "om_p74",
+        "text": "**T**",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_o"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "only a file": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p75",
+        "replyTo": "om_p75",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "f_o"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "an empty text element": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p76",
+        "replyTo": "om_p76",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "an image without a key between text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p77",
+        "replyTo": "om_p77",
+        "text": "ab",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a file without a key before text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p78",
+        "replyTo": "om_p78",
+        "text": "b",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "an unknown element alone after text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p79",
+        "replyTo": "om_p79",
+        "text": "ab",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a row that is an object is skipped": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p80",
+        "replyTo": "om_p80",
+        "text": "a",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "attachment zone": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p81",
+        "replyTo": "om_p81",
+        "text": "**Files** see attached <folder key=\"fld_1\" name=\"dir\"/>",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_a1",
+            "fileName": "a.pdf"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "no locale but attachments": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p82",
+        "replyTo": "om_p82",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_a2"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "content_v2 preferred": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p83",
+        "replyTo": "om_p83",
+        "text": "v2",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at whose id is a declared mention of the bot": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p84",
+        "replyTo": "om_p84",
+        "text": "go",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at whose id is a declared mention of a user": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p85",
+        "replyTo": "om_p85",
+        "text": "@Zed go",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "at everyone by another spelling": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p86",
+        "replyTo": "om_p86",
+        "text": "@all x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "md with at tags and an image outside a fence": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p87",
+        "replyTo": "om_p87",
+        "text": "hi @Zed and @all ```<at user_id=\"ou_1\">In Fence</at>``` after",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_md"
+          },
+          {
+            "type": "image",
+            "fileKey": "img_v3_md2"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "md with an unclosed fence": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p88",
+        "replyTo": "om_p88",
+        "text": "```js <at user_id=ou_2>X</at>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "code_inline style": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p89",
+        "replyTo": "om_p89",
+        "text": "`**x**`",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a link with an empty text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p90",
+        "replyTo": "om_p90",
+        "text": "[](https://h.example)|",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a numeric title": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p91",
+        "replyTo": "om_p91",
+        "text": "**42** x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a title that is only spaces": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_p92",
+        "replyTo": "om_p92",
+        "text": "** ** x",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "other types with their own converters, and merged forwards with content": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "audio": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m93",
+        "replyTo": "om_m93",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "audio without a key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m94",
+        "replyTo": "om_m94",
+        "text": "[audio]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "video with a name": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m95",
+        "replyTo": "om_m95",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "sticker without a key": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m96",
+        "replyTo": "om_m96",
+        "text": "[sticker]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "system with a template": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m97",
+        "replyTo": "om_m97",
+        "text": "Zed joined a, b chats",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "system without a template": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m98",
+        "replyTo": "om_m98",
+        "text": "[system message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "vote": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m99",
+        "replyTo": "om_m99",
+        "text": "<vote>\nLunch?\n\u2022 A\n\u2022 B\n</vote>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "todo": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m100",
+        "replyTo": "om_m100",
+        "text": "<todo>\nShip\nthe thing\nDue: 2027-01-04 02:13\n</todo>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "folder": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m101",
+        "replyTo": "om_m101",
+        "text": "<folder key=\"fld_x\" name=\"docs\"/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "hongbao": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m102",
+        "replyTo": "om_m102",
+        "text": "<hongbao text=\"\u606d\u559c\u53d1\u8d22\"/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "video chat": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m103",
+        "replyTo": "om_m103",
+        "text": "<meeting>\n\ud83d\udcf9 Standup\n\ud83d\udd22 123456\n\ud83d\udd59 2027-01-04 02:13\n</meeting>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "calendar": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m104",
+        "replyTo": "om_m104",
+        "text": "<calendar_invite>\n\ud83d\udcc5 Review\n\ud83d\udd59 2027-01-04 02:13 ~ 2027-01-04 03:13\n</calendar_invite>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a card with text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m105",
+        "replyTo": "om_m105",
+        "text": "Build failed\n**main** broke\nRetry",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a card without text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m106",
+        "replyTo": "om_m106",
+        "text": "[interactive card]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "content that is not json": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m107",
+        "replyTo": "om_m107",
+        "text": "[interactive card]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "a merged forward with messages": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_mf_full",
+        "replyTo": "om_mf_full",
+        "text": "<forwarded_messages>\n[2027-01-04T02:13:20+08:00] ou_u1: first\n[2027-01-04T02:13:20+08:00] ou_u1: </forwarded_messages>",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_f"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_mf_full",
+          "query": {},
+          "body": null
+        }
+      ]
+    },
+    "a merged forward with nothing to show": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_mf_empty",
+        "replyTo": "om_mf_empty",
+        "text": "<forwarded_messages/>",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_mf_empty",
+          "query": {},
+          "body": null
+        }
+      ]
+    },
+    "an unknown type with a text": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_m110",
+        "replyTo": "om_m110",
+        "text": "holo text",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "random text and rich-text messages, seeded so a disagreement replays": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "text 0": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r0",
+        "replyTo": "om_r0",
+        "text": ")\"\u4e2d&e0\u200b%(",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 1": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r1",
+        "replyTo": "om_r1",
+        "text": "**=_\u00a0<%@ *** u_:\\1,\u6587 ar#br.1@a_ `!_]*@\u200b@b;1 >",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 2": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r2",
+        "replyTo": "om_r2",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 3": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r3",
+        "replyTo": "om_r3",
+        "text": "\ud83d\ude00",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 4": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r4",
+        "replyTo": "om_r4",
+        "text": "[{\n\u4e2d\ud83d\udc4d \u200b]@*^](https://h.example/;[A}A;,u1e.\u6587@/\t}!=_a+.@_\":_~|_)\ud83d\udc4d\u200b\u4e2dr\u3000>\ud83d\udc4d^.+|]2\"sB@-A\u4e2d-_\"s\"_] @\ra;:>1|#1u2_)\u3000u@/)\u00a0/\u30002A\u00a0>>s@_}1",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 5": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r5",
+        "replyTo": "om_r5",
+        "text": "1 Bu;\u6587\ud83d\udc4dr_|\u4e2d\t]/\\ra B\ud83d\ude00[%1@>u\\a\\@\u00a0\u4e2d\ns\"{\r@ .r1 \ud83d\udc4d.a s @Zed e\u200b_{\r_.> 0su-r a \u200b e%;\t#\u6587_\tsb]'-] b",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_919"
+          }
+        ],
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 6": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r6",
+        "replyTo": "om_r6",
+        "text": "u<.@_>_<-'=@e|:\u00a0$\\B1>\ud83c\udffd\ud83c\udffd&sr @Z*ed_[x] %\ud83c\udffd@\ud83d\ude00r\ne&e \"~Bsr[_^\u4e2d@;A\u4e2d$^@",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 7": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r7",
+        "replyTo": "om_r7",
+        "text": "**| `|&.;_**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 8": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r8",
+        "replyTo": "om_r8",
+        "text": "**~_}ue)a\u3000** [_ !e\t&{\u200b.\ud83d\udc4d_>\u00a0@b+_](https://h.example/\u65872@# \u4e2d#\u6587\u3000\ud83d\ude00@$_!a~@\u4e2d_s:/[#|\ud83c\udffd/){:re.0@1>*b.0|\\u \u200bB- @NameOnly 20};r\u4e2dr|eBses_\ud83d\udc4d`:\u3000=@r~->_-s$=@\ud83c\udffd~~<u>1\\{b1 \ud83d\ude00@-\ud83d\ude00[:@_u>\u6587_>?\\?r Bs_ru_ a\"\r) \\$]$@_[u&_@ !</u>~~",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 9": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r9",
+        "replyTo": "om_r9",
+        "text": "^}:r0\u200bs?\\\u6587 r}*e\n\ud83d\udc4d^{b_)1,10>r @Zed ><\r_",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 10": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r10",
+        "replyTo": "om_r10",
+        "text": "@_B*{#\n!< :r-_a>u[eur\u4e2d=\r:r\\.aB\ud83d\udc4d?-@@$e\\](https://h.example/>2*s\ud83d\ude00@_?2\t<<*s<-.\ud83d\udc4d\u200bBb\u3000e1<\nur?\u200bu1\\e[0Be#)",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 11": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r11",
+        "replyTo": "om_r11",
+        "text": "**_\\s_%\u4e2d;\ud83d** \ud83d\udc4d'_@.u\u00a0\u6587&/ @_user_2 @_r[b \ud83c\udffd>+_As%",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_963"
+          },
+          {
+            "type": "file",
+            "fileKey": "file_v3_224"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 12": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r12",
+        "replyTo": "om_r12",
+        "text": "@.\ud83d\udc4de^\u6587@",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 13": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r13",
+        "replyTo": "om_r13",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 14": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r14",
+        "replyTo": "om_r14",
+        "text": "~1a[B\t_?@",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 15": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r15",
+        "replyTo": "om_r15",
+        "text": "{')_{&_;@ \u6587_,1#\u200bA%\u00a0`b[a\u200b\n\ud83d\ude002",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 16": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r16",
+        "replyTo": "om_r16",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 17": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r17",
+        "replyTo": "om_r17",
+        "text": "**\u4e2d\"@@ _ **",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 18": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r18",
+        "replyTo": "om_r18",
+        "text": "\u6587\u3000])a\u200b/@\u3000/s1{*\rB",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 19": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r19",
+        "replyTo": "om_r19",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 20": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r20",
+        "replyTo": "om_r20",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 21": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r21",
+        "replyTo": "om_r21",
+        "text": ";.0\ud83c\udffd\r;]u$@,}0@;~\n, @NameOnly '@\ud83d\ude00@{(| ~\ud83d\udc4d=~);u@\u200b\ud83d\udc4d\n\"^\r\u200br\ud83c\udffd]@_}&%(aa0",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 22": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r22",
+        "replyTo": "om_r22",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 23": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r23",
+        "replyTo": "om_r23",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 24": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r24",
+        "replyTo": "om_r24",
+        "text": "@<b[-$!\r@_ \"",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 25": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r25",
+        "replyTo": "om_r25",
+        "text": "**@/&**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 26": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r26",
+        "replyTo": "om_r26",
+        "text": "**:\u3000>\n;\u3000_1** ?us &- @Z*ed_[x] -_:@\n0\ud83d\udc4d`",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_434"
+          }
+        ],
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 27": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r27",
+        "replyTo": "om_r27",
+        "text": ";_;a!\"%>\\\rr1-<",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 28": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r28",
+        "replyTo": "om_r28",
+        "text": "**e\n~\u3000+[@_**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 29": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r29",
+        "replyTo": "om_r29",
+        "text": "**\n]r\ud83d\udc4d,B+** \u4e2d_-.~@\u00a02=2<:e*\n/210_\"\u4e2d\u6587 \u4e2d*\u200b%s01[e<,sur+:\u6587..-\ud83d\udc4d^\t](https://h.example/\n@]/r>=-\u4e2d_#$2\ud83d\udc4d^er|r|[?\t)",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 30": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r30",
+        "replyTo": "om_r30",
+        "text": "].\u3000|}@Be*s=@b^\t= @_user_6 Bs#\tB0>^r@@\ud83c\udffdabA{aeA^\ud83d\ude00{;s (Bs u\u3000!].",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 31": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r31",
+        "replyTo": "om_r31",
+        "text": "'\" b\ud83d\udc4d\ud83d\udc4d\u4e2d*e",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 32": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r32",
+        "replyTo": "om_r32",
+        "text": "r\u4e2d^>#@/, \\=(\u3000\\\ud83c\udffd@A@ @<!e$u @_user_5 0_\u200b#A\u4e2drr*\n) e#\u4e2d$-!:B@u ~s]\u200bs\" r'u2 @\u3000`\ud83c\udffd';\u4e2d=\r%+_@}]#;\u6587u%a{\u3000_\n*'a):_\\_b0 @_user_1 $u1\ud83c\udffds<`u\t/& <\ud83d\ude00u ~2<u %1s\ud83d\ude00b@'B=_[",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 33": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r33",
+        "replyTo": "om_r33",
+        "text": "\ud83d\udc4d2\u4e2d1\u6587>\ud83d\udc4d$^__@%|>!\u200b@-2&@ :~+;)\n=r",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 34": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r34",
+        "replyTo": "om_r34",
+        "text": "**]eAe$~_ **",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 35": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r35",
+        "replyTo": "om_r35",
+        "text": "@all",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_125"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 36": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r36",
+        "replyTo": "om_r36",
+        "text": "",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 37": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r37",
+        "replyTo": "om_r37",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 38": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r38",
+        "replyTo": "om_r38",
+        "text": ".+|\u4e2d~[[<\ud83c\udffdr}\u6587",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 39": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r39",
+        "replyTo": "om_r39",
+        "text": "#@&\u6587r[@*1\"&_ _\u4e2d @{&a>@ .%\"&_ 1ab?<e\"-",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 40": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r40",
+        "replyTo": "om_r40",
+        "text": "/A_A@",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_950"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 41": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r41",
+        "replyTo": "om_r41",
+        "text": "**]~\\\t**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 42": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r42",
+        "replyTo": "om_r42",
+        "text": "-~_e*2^\nB'@2u]eAe (s~_-\rr{[?>",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 43": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r43",
+        "replyTo": "om_r43",
+        "text": "[\u4e2d\n!@r%> \ud83d\ude00#-?\u200b-1-?\u200b{0%;\u4e2d s~#'](https://h.example/ a1@)\n[/ ,\u200b}-$eu0'_](https://h.example/& \u4e2d_\n--_>.[\ud83c\udffd\"@\ud83d\udc4d 1\"\ud83d\udc4d->)a)e\"{>aee\ud83d\udc4d}sa_",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 44": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r44",
+        "replyTo": "om_r44",
+        "text": "**`:@** @*};@\t,AB'!/_\\uua:!_\u3000(\"u_\"`\"_@\t0a \u200b\ud83d\ude00 s&r$0s@1~u!0 @_user_2 \u200b ,b\\{}b &@/. @+\")+?1>1re@- ee=",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_457"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 45": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r45",
+        "replyTo": "om_r45",
+        "text": "' u}1~|r\n)",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 46": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r46",
+        "replyTo": "om_r46",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_446"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 47": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r47",
+        "replyTo": "om_r47",
+        "text": "**&:Ber=)=**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 48": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r48",
+        "replyTo": "om_r48",
+        "text": "_1u\u4e2d_\t<\ud83c\udffd`'`|@?\"r]; ; .^__'A -}[2\t'^__@ s<@$[\u30001\\ ~_\u4e2d\ud83d\ude00{:@\ud83d\udc4d{",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 49": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r49",
+        "replyTo": "om_r49",
+        "text": "**:`>'<1@$** @#>/e\u4e2d=~~_^A$@r>\t@@!+{;-\u200b}\u00a0$?&~~\n]\u3000>@ \ud83d\udc4d \ud83d\udc4d0=u?_&0 AuBa*\ud83d\udc4d<\\#&\\} 'u s>_\u3000!( @_user_9 e>>_]0~:2",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 50": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r50",
+        "replyTo": "om_r50",
+        "text": "u_<{_`\u200b_\t+_-u+@\"\u00a0!\ud83d\udc4ds0a\u00a0eu^1\n\\ur @_user_2 _\t\u4e2dA|@\ud83d\udc4d\"#<b(_a*%b%a_?_B<)_;(\u6587\ne\ud83d\udc4d+@B0\u6587)1r[-\u6587$e~r$b ) \u4e2d_$\ud83d\ude00_:$#*[)\"_!;0#s\u200b_]'>&](https://h.example/;>)",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 51": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r51",
+        "replyTo": "om_r51",
+        "text": "^;\ud83c\udffd%",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 52": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r52",
+        "replyTo": "om_r52",
+        "text": "**\u4e2d\u00a0\ud83d\udc4d**",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 53": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r53",
+        "replyTo": "om_r53",
+        "text": "** \u4e2d@-@1%[**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 54": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r54",
+        "replyTo": "om_r54",
+        "text": "sb',)_u;u%)<@\ud83c\udffds\u4e2db1/@u\ud83c\udffd_u& ~sb_u\u4e2d",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 55": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r55",
+        "replyTo": "om_r55",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 56": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r56",
+        "replyTo": "om_r56",
+        "text": ")_",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 57": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r57",
+        "replyTo": "om_r57",
+        "text": "u/^1u\r@\u3000_@?; ;\"~\ud83d\ude000=#u\u00a0bs2(rss\ud83d\ude00@' &$[\u4e2d$\u6587}>\u200b*[_0]\u200br\ud83d\ude00_!@|a{@:",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 58": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r58",
+        "replyTo": "om_r58",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 59": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r59",
+        "replyTo": "om_r59",
+        "text": "**e2$2>$u[**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 60": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r60",
+        "replyTo": "om_r60",
+        "text": "\\ ,\u6587+}@B)\u200b&'r~@.)__u; {eA|> B(e> r\"A: -*[\u200b ~\t0[",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 61": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r61",
+        "replyTo": "om_r61",
+        "text": "#@ ?>\u6587! )\t\ud83c\udffd\r$a*!\ud83d\ude000\u6587%#+Ab{!@r\u6587___u",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 62": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r62",
+        "replyTo": "om_r62",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_413"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 63": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r63",
+        "replyTo": "om_r63",
+        "text": "=\"@(a>@_e\n@\u6587\rs %)s`_\"\u00a0')1",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 64": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r64",
+        "replyTo": "om_r64",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_495"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 65": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r65",
+        "replyTo": "om_r65",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 66": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r66",
+        "replyTo": "om_r66",
+        "text": "1\r^>\u30001:_$u@;.a-(?[ (\u4e2dA1\\",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 67": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r67",
+        "replyTo": "om_r67",
+        "text": "**B&\ud83d\ude00\ud83c\udffd>_**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 68": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r68",
+        "replyTo": "om_r68",
+        "text": "**$&!(`}'\\**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 69": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r69",
+        "replyTo": "om_r69",
+        "text": "`#r.01r\u4e2d##\\)_}'s\ud83d\udc4d&&[@\"@ @Z*ed_[x] [@@;as@>s>\u4e2d ,",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 70": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r70",
+        "replyTo": "om_r70",
+        "text": "**\u4e2d_ us@+,** @_user_5 2'B\ud83c\udffd\ud83d\udc4ds\tr|B>=}~`\u200b|=B&er]_~?a_er\u3000%]>>>\ud83d\ude00&,;1>>s0\ud83d\ude00u'\u200brs%s>|-= #,_%_@ou_bot",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 71": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r71",
+        "replyTo": "om_r71",
+        "text": "**u!_\" ** [)\u00a0\u6587}202\u65870s`?@sBa}_@uss]0 @=](https://h.example/;e<^2 =\\\ud83d\ude00e}#\"-[\ud83c\udffdu&e, >_)**e e%B~@)\ud83d\ude00A@{\u00a0@2e\u200b[eA2 _r?**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 72": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r72",
+        "replyTo": "om_r72",
+        "text": ".;[{`\te\u00a0r'uB@,>r;s&\nb\u4e2d~`\"s\u00a0_ ._@,!@_{ ]!<#,su;;_(_\"r\r\u65871@`",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 73": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r73",
+        "replyTo": "om_r73",
+        "text": "@_\ud83d\ude00\r{-&`_[-A-\n<s.?0!e \ud83c\udffd?'.|;)r(/]@ @@~",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_154"
+          }
+        ],
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 74": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r74",
+        "replyTo": "om_r74",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 75": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r75",
+        "replyTo": "om_r75",
+        "text": "#r ^ [~`21 _\ud83d\ude00=_'\ud83d\udc4da[~s?\u00a0s",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 76": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r76",
+        "replyTo": "om_r76",
+        "text": "**/r<<}u:+** <:_ @_user_9 A/u.$@A\u4e2d'r\nur`.2;@/_\u3000='_.s@\tBe\u200b-",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 77": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r77",
+        "replyTo": "om_r77",
+        "text": "**r1\\@^:_r** r_<\u30000$$>1e?_{|\ud83d\udc4d+<~,@'@b?\\\\>r\\%\"_0=",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 78": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r78",
+        "replyTo": "om_r78",
+        "text": "-~\ud83d\udc4d\ud83d\udc4dA[\r@,\u6587\ud83d\ude00\u200b|[\u200b>+\"\"A@",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 79": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r79",
+        "replyTo": "om_r79",
+        "text": "",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "file",
+            "fileKey": "file_v3_653"
+          }
+        ],
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 80": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r80",
+        "replyTo": "om_r80",
+        "text": "**{<e;!/\u00a0\u200b**",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 81": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r81",
+        "replyTo": "om_r81",
+        "text": ".)_ &>\\u\ud83c\udffd,\\% \ud83d\udc4d0:\n$;s'\"b<B_&\ud83d\ude00>",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 82": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r82",
+        "replyTo": "om_r82",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 83": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r83",
+        "replyTo": "om_r83",
+        "text": "**}{!A\t@+s**",
+        "authorIsMe": false,
+        "resources": [
+          {
+            "type": "image",
+            "fileKey": "img_v3_817"
+          }
+        ],
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 84": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r84",
+        "replyTo": "om_r84",
+        "text": "<0\u00a0@\ud83c\udffd`@)>\rB*_>*2",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 85": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r85",
+        "replyTo": "om_r85",
+        "text": "[rich text message]",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 86": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r86",
+        "replyTo": "om_r86",
+        "text": "_ @A1a@]e u'_1s^\t^r A_!.}",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "text 87": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r87",
+        "replyTo": "om_r87",
+        "text": "+Ab0",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 88": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r88",
+        "replyTo": "om_r88",
+        "text": "**[_\u3000?\"_u_** [>2,\t< s_ _](https://h.example/]=&$_^-\t,2_}0\u6587/a|]._e%%\u4e2d\u6587A= -;'*\u65872)[1_Ar{^\u6587 *\ud83c\udffd](https://h.example//B\u200b)\n~~#.e%[~>1\"[\" !@#\nb(}{A@~\nB_#-|0 <\u200b~~",
+        "authorIsMe": false,
+        "mentions": [
+          {
+            "openId": "ou_bot",
+            "name": "FakeBot"
+          },
+          {
+            "openId": "ou_u2",
+            "name": "Zed"
+          },
+          {
+            "openId": "ou_u9",
+            "name": "Z*ed_[x]"
+          },
+          {
+            "name": "NameOnly"
+          },
+          {
+            "openId": "ou_bot"
+          }
+        ]
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    },
+    "post 89": {
+      "inbound": {
+        "chatId": "oc_chat",
+        "messageId": "om_r89",
+        "replyTo": "om_r89",
+        "text": "[{@/#@2s{#\ud83c\udffd\"\u00a0;u_.%(/._>_$}\u6587#>\u200b1\ud83d\udc4db)urBrBr](https://h.example/ B~\n/b\ud83d\ude00eB~Ar =#_` +s0\u200br_:2-_;?~$_.Bs\u200b)_A_@ _ _;\ud83d\ude00\ud83c\udffd @_user_5 \ud83d\ude00s1>}![s|e}\t),b-\u00a0e\ud83d\ude00 \\<s.%_]}(a__@all\n[\ud83d\ude00^r;\u00a0^\ud83c\udffd](https://h.example/\\__+r{b,2\ud83d\ude00\ud83c\udffd~e @#us~\u200b)) \u4e2d\t)\u4e2d)",
+        "authorIsMe": false,
+        "mentions": []
+      },
+      "result": null,
+      "outcome": null,
+      "requests": []
+    }
+  },
+  "outbound: text, cards, replies": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "postText reply": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages/om_in_1/reply",
+          "query": {},
+          "body": {
+            "content": "{\"zh_cn\":{\"title\":\"\",\"content\":[[{\"tag\":\"md\",\"text\":\"hi there\"}]]}}",
+            "msg_type": "post"
+          }
+        }
+      ]
+    },
+    "postText top-level": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "post",
+            "content": "{\"zh_cn\":{\"title\":\"\",\"content\":[[{\"tag\":\"md\",\"text\":\"top level\"}]]}}"
+          }
+        }
+      ]
+    },
+    "postText with markdown and a newline": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "post",
+            "content": "{\"zh_cn\":{\"title\":\"\",\"content\":[[{\"tag\":\"md\",\"text\":\"a\\nb <at id=all> & *md*\"}]]}}"
+          }
+        }
+      ]
+    },
+    "postText empty": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "post",
+            "content": "{\"zh_cn\":{\"title\":\"\",\"content\":[[{\"tag\":\"md\",\"text\":\"\"}]]}}"
+          }
+        }
+      ]
+    },
+    "postText without a chat": {
+      "inbound": null,
+      "result": null,
+      "outcome": "error",
+      "requests": []
+    },
+    "postCard with everything": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "interactive",
+            "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true,\"summary\":{\"content\":\"*\ud83d\udd34 Blocked*\\nline *1*\\n<x> & y\\n```\\na\\nb\\n```\\nfoot\"}},\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"line *1*\"},{\"tag\":\"markdown\",\"content\":\"<x> & y\"},{\"tag\":\"markdown\",\"content\":\"```\\na\\nb\\n```\"},{\"tag\":\"markdown\",\"content\":\"foot\"}]},\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"\ud83d\udd34 Blocked\"}}}"
+          }
+        }
+      ]
+    },
+    "postCard as a reply": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages/om_in_1/reply",
+          "query": {},
+          "body": {
+            "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true,\"summary\":{\"content\":\"*T*\\np\"}},\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"p\"}]},\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"T\"}}}",
+            "msg_type": "interactive"
+          }
+        }
+      ]
+    },
+    "postCard without a title": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "interactive",
+            "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true,\"summary\":{\"content\":\"only body\"}},\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"only body\"}]}}"
+          }
+        }
+      ]
+    },
+    "postCard with only a title": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "post",
+            "content": "{\"zh_cn\":{\"title\":\"\",\"content\":[[{\"tag\":\"md\",\"text\":\"*JustTitle*\"}]]}}"
+          }
+        }
+      ]
+    },
+    "postCard with only code": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "interactive",
+            "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true,\"summary\":{\"content\":\"```\\nx=1\\n```\"}},\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"```\\nx=1\\n```\"}]}}"
+          }
+        }
+      ]
+    },
+    "postCard with a title and code": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "interactive",
+            "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true,\"summary\":{\"content\":\"*T*\\n```\\nc\\n```\"}},\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"```\\nc\\n```\"}]},\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"T\"}}}"
+          }
+        }
+      ]
+    },
+    "postCard empty": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "post",
+            "content": "{\"zh_cn\":{\"title\":\"\",\"content\":[[{\"tag\":\"md\",\"text\":\"\"}]]}}"
+          }
+        }
+      ]
+    },
+    "postCard with only a footer": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "interactive",
+            "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true,\"summary\":{\"content\":\"> provenance\"}},\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"> provenance\"}]}}"
+          }
+        }
+      ]
+    }
+  },
+  "outbound: reactions, identity, labels, files, downloads": {
+    "handshake": {
+      "inbound": null,
+      "result": null,
+      "outcome": null,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/bot/v3/info",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/callback/ws/endpoint",
+          "query": {},
+          "body": {
+            "AppID": "<app id>",
+            "AppSecret": "sec"
+          }
+        }
+      ]
+    },
+    "react": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions",
+          "query": {},
+          "body": {
+            "reaction_type": {
+              "emoji_type": "OK"
+            }
+          }
+        }
+      ]
+    },
+    "react by short name": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions",
+          "query": {},
+          "body": {
+            "reaction_type": {
+              "emoji_type": "THUMBSUP"
+            }
+          }
+        }
+      ]
+    },
+    "react with an emoji": {
+      "inbound": null,
+      "result": null,
+      "outcome": "error",
+      "requests": []
+    },
+    "react with a lowercase word": {
+      "inbound": null,
+      "result": null,
+      "outcome": "error",
+      "requests": []
+    },
+    "unreact": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions",
+          "query": {
+            "reaction_type": "OK",
+            "page_size": "50"
+          },
+          "body": null
+        },
+        {
+          "method": "DELETE",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions/reaction_1",
+          "query": {},
+          "body": {}
+        }
+      ]
+    },
+    "unreact again": {
+      "inbound": null,
+      "result": null,
+      "outcome": "error",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions",
+          "query": {
+            "reaction_type": "OK",
+            "page_size": "50"
+          },
+          "body": null
+        }
+      ]
+    },
+    "unreact by short name": {
+      "inbound": null,
+      "result": "undefined",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions",
+          "query": {
+            "reaction_type": "THUMBSUP",
+            "page_size": "50"
+          },
+          "body": null
+        },
+        {
+          "method": "DELETE",
+          "path": "/open-apis/im/v1/messages/om_in_1/reactions/reaction_2",
+          "query": {},
+          "body": {}
+        }
+      ]
+    },
+    "botName": {
+      "inbound": null,
+      "result": "\"FakeBot\"",
+      "outcome": "ok",
+      "requests": []
+    },
+    "botOpenId": {
+      "inbound": null,
+      "result": "\"ou_bot\"",
+      "outcome": "ok",
+      "requests": []
+    },
+    "chatLabel group": {
+      "inbound": null,
+      "result": "\"Group oc_chat\"",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/chats/oc_chat",
+          "query": {},
+          "body": null
+        }
+      ]
+    },
+    "chatLabel direct message": {
+      "inbound": null,
+      "result": "\"\u79c1\u804a\"",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/chats/oc_p2p",
+          "query": {},
+          "body": null
+        }
+      ]
+    },
+    "chatLabel refused": {
+      "inbound": null,
+      "result": "\"oc_err\"",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/chats/oc_err",
+          "query": {},
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "query": {},
+          "body": {
+            "app_id": "<app id>",
+            "app_secret": "sec"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/chats/oc_err",
+          "query": {},
+          "body": null
+        }
+      ]
+    },
+    "chatLabel group again (cached or not)": {
+      "inbound": null,
+      "result": "\"Group oc_chat\"",
+      "outcome": "ok",
+      "requests": []
+    },
+    "postFile": {
+      "inbound": null,
+      "result": "{\"kind\":\"file\",\"fileType\":\"stream\",\"name\":\"note.txt\"}",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/files",
+          "query": {},
+          "body": {
+            "file_type": "stream",
+            "file_name": "note.txt",
+            "file": {
+              "name": "note.txt",
+              "type": "text/plain;charset=utf-8",
+              "size": 9,
+              "text": "file body"
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/open-apis/im/v1/messages",
+          "query": {
+            "receive_id_type": "chat_id"
+          },
+          "body": {
+            "receive_id": "oc_chat",
+            "msg_type": "file",
+            "content": "{\"file_key\":\"file_key_3\"}"
+          }
+        }
+      ]
+    },
+    "fetchResources": {
+      "inbound": null,
+      "result": "[{\"path\":\"<inbox>/om_im-1-img_v3_abc.txt\",\"kind\":\"image\",\"fileKey\":\"img_v3_abc\"}]",
+      "outcome": "ok",
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/open-apis/im/v1/messages/om_im/resources/img_v3_abc",
+          "query": {
+            "type": "image"
+          },
+          "body": null
+        }
+      ]
+    }
+  }
+}

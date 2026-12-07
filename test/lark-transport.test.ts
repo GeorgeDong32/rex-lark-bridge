@@ -1,14 +1,18 @@
 /**
- * The two Feishu transports against one script on one fake Feishu: every event pushed and every call made must
- * cross the boundary the same way, message for message and request for request. The Chat SDK transport is the
- * reference the direct transport was written from; when the SDK goes, this file goes with it.
+ * The direct Feishu transport against a fake Feishu, on a script of about 250 steps: every event the gateway pushes
+ * and every call the bridge makes, recorded message for message and request for request in
+ * `fixtures/lark-golden.json`.
+ *
+ * The golden is what the two transports agreed on while the Chat SDK stack and the direct transport still ran side
+ * by side on this script. Where they did not agree, the golden holds the direct transport's answer on purpose:
+ * the SDK stack dropped every message whose text carries `@_all`, this one delivers it. To change what is
+ * recorded, run with `RL_LARK_UPDATE_GOLDEN=1` and read the fixture's diff before committing it.
  */
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, describe, expect, test as bunTest } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeFeishu, messageEvent, type FakeFeishu, type RecordedRequest } from "./fake-feishu.ts";
-import { createLarkTransport } from "../src/bridge/lark.ts";
 import { createLarkDirectTransport } from "../src/bridge/lark-direct.ts";
 import type { InboundMessage, Transport } from "../src/bridge/transport.ts";
 
@@ -25,17 +29,25 @@ interface Observation {
   inbound: (InboundMessage | "<none>" | undefined)[];
   results: (string | undefined)[];
   outcomes: ("ok" | "error" | undefined)[];
-  errors: string[];
   /** The handshake, then the requests of every step. */
   requests: WireRequest[][];
 }
 
-type TransportOptions = Parameters<typeof createLarkTransport>[0];
+type TransportOptions = Parameters<typeof createLarkDirectTransport>[0];
 
-/** What is compared of a request. Headers differ by design, and so do the two runs' app ids. */
+/** What is recorded of a request. Headers differ by design, and the app id is the run's own. */
 type WireRequest = Pick<RecordedRequest, "method" | "path" | "query" | "body">;
 const normalize = (requests: RecordedRequest[], appId: string): WireRequest[] =>
   requests.map(({ method, path, query, body }) => ({ method, path, query, body: JSON.parse(JSON.stringify(body).split(appId).join("<app id>")) }));
+
+type Recorded = { inbound: InboundMessage | "<none>" | null; result: string | null; outcome: "ok" | "error" | null; requests: WireRequest[] };
+type Golden = Record<string, Record<string, Recorded>>;
+const GOLDEN = join(import.meta.dir, "fixtures", "lark-golden.json");
+const golden: Golden = existsSync(GOLDEN) ? (JSON.parse(readFileSync(GOLDEN, "utf8")) as Golden) : {};
+const updating = Boolean(process.env.RL_LARK_UPDATE_GOLDEN);
+afterAll(() => {
+  if (updating) writeFileSync(GOLDEN, JSON.stringify(golden, null, 1) + "\n");
+});
 
 async function observe(make: (opts: TransportOptions) => Transport, appId: string, steps: Step[], inboxDir: string): Promise<Observation> {
   const fake = await startFakeFeishu();
@@ -44,7 +56,7 @@ async function observe(make: (opts: TransportOptions) => Transport, appId: strin
   transport.onMessage(async (m) => {
     got.push(m);
   });
-  const observation: Observation = { inbound: [], results: [], outcomes: [], errors: [], requests: [] };
+  const observation: Observation = { inbound: [], results: [], outcomes: [], requests: [] };
   try {
     await transport.start();
     for (let i = 0; i < 150 && fake.wsConnections() === 0; i++) await Bun.sleep(20);
@@ -53,7 +65,7 @@ async function observe(make: (opts: TransportOptions) => Transport, appId: strin
     observation.results.push(undefined);
     observation.outcomes.push(undefined);
     for (const step of steps) {
-      if (process.env.RL_DIFF_TRACE) console.error(`[${make.name}] ${step.name}`);
+      if (process.env.RL_LARK_TRACE) console.error(`${step.name}`);
       step.before?.(fake);
       const before = fake.requests.length;
       if (step.event !== undefined) {
@@ -68,10 +80,9 @@ async function observe(make: (opts: TransportOptions) => Transport, appId: strin
         try {
           observation.results.push(JSON.stringify(await step.call(transport)) ?? "undefined");
           observation.outcomes.push("ok");
-        } catch (err) {
+        } catch {
           observation.results.push(undefined);
           observation.outcomes.push("error");
-          observation.errors.push((err as Error).message);
         }
       } else {
         observation.results.push(undefined);
@@ -87,48 +98,59 @@ async function observe(make: (opts: TransportOptions) => Transport, appId: strin
 }
 
 let runs = 0xabc000;
+let currentGroup = "";
+const test = (name: string, fn: () => Promise<void>, timeout?: number) =>
+  bunTest(
+    name,
+    async () => {
+      currentGroup = name;
+      await fn();
+    },
+    timeout,
+  );
 
-/**
- * Steps where the two are allowed to differ, each with the reason: `requests` skips the wire comparison,
- * `inbound` the message comparison. Anything not listed must match exactly.
- */
-const ALLOWED: Record<string, { requests?: string; inbound?: string }> = {
-  botName: { requests: "the SDK's own REST cache was cold here; both answers are the same" },
-  botOpenId: { requests: "the direct transport remembers the identity it resolved at start; both answers are the same" },
-  "everyone mentioned by the all key": {
-    inbound:
-      "the SDK stack drops every message whose text carries `@_all`; the direct transport delivers it, as it delivers every other message of the bound chat",
-  },
-  "`@_all` typed without a mention entry": { inbound: "the SDK stack drops every message whose text carries `@_all`; the direct transport delivers it" },
-};
-
-/** Both transports on the same script; every place they disagree is reported, the SDK's side first. */
-async function expectSame(steps: Step[]): Promise<void> {
-  const inboxDir = mkdtempSync(join(tmpdir(), "rlb-diff-"));
-  // A fresh app id per run: the SDK caches the tenant token per app across instances, which would hide a request.
-  const appId = () => `cli_${(++runs).toString(16).padStart(16, "0").toUpperCase()}`;
-  const sdk = await observe(createLarkTransport, appId(), steps, inboxDir);
-  const direct = await observe(createLarkDirectTransport, appId(), steps, inboxDir);
-  steps.unshift({ name: "handshake" });
-  const mismatches: string[] = [];
-  for (const [i, step] of steps.entries()) {
-    const where = `after "${step.name}"`;
-    if (direct.outcomes[i] !== sdk.outcomes[i]) {
-      mismatches.push(
-        `${where}: the direct transport ${direct.outcomes[i]} where the SDK ${sdk.outcomes[i]} (sdk: ${sdk.errors.join(" | ")}; direct: ${direct.errors.join(" | ")})`,
-      );
-    }
-    if (!ALLOWED[step.name]?.inbound && JSON.stringify(direct.inbound[i]) !== JSON.stringify(sdk.inbound[i])) {
-      mismatches.push(`${where}: inbound\n  sdk:     ${JSON.stringify(sdk.inbound[i])}\n  direct:  ${JSON.stringify(direct.inbound[i])}`);
-    }
-    if (JSON.stringify(direct.results[i]) !== JSON.stringify(sdk.results[i])) {
-      mismatches.push(`${where}: result\n  sdk:     ${sdk.results[i]}\n  direct:  ${direct.results[i]}`);
-    }
-    if (!ALLOWED[step.name]?.requests && JSON.stringify(direct.requests[i]) !== JSON.stringify(sdk.requests[i])) {
-      mismatches.push(`${where}: requests\n  sdk:     ${JSON.stringify(sdk.requests[i])}\n  direct:  ${JSON.stringify(direct.requests[i])}`);
+/** The direct transport on the script, against the golden of this group; every disagreement is reported. */
+async function expectRecorded(steps: Step[]): Promise<void> {
+  const appId = `cli_${(++runs).toString(16).padStart(16, "0").toUpperCase()}`;
+  const inboxDir = mkdtempSync(join(tmpdir(), "rlb-lark-"));
+  const observed = await observe(createLarkDirectTransport, appId, steps, inboxDir);
+  const all = [{ name: "handshake" }, ...steps];
+  const records = Object.fromEntries(
+    all.map((step, i) => [
+      step.name,
+      {
+        inbound: observed.inbound[i] ?? null,
+        // a downloaded file is reported by its path, which is the run's own
+        result: observed.results[i]?.split(inboxDir).join("<inbox>") ?? null,
+        outcome: observed.outcomes[i] ?? null,
+        requests: observed.requests[i] ?? [],
+      },
+    ]),
+  );
+  if (updating) {
+    golden[currentGroup] = records;
+    return;
+  }
+  const expected = golden[currentGroup];
+  const problems: string[] = [];
+  if (!expected) problems.push(`"${currentGroup}" has no golden; record it with RL_LARK_UPDATE_GOLDEN=1`);
+  else {
+    const names = new Set(all.map((s) => s.name));
+    for (const name of Object.keys(expected)) if (!names.has(name)) problems.push(`"${name}" is in the golden but not in the script`);
+    for (const [name, got] of Object.entries(records)) {
+      const want = expected[name];
+      if (!want) {
+        problems.push(`"${name}" is not in the golden; record it with RL_LARK_UPDATE_GOLDEN=1`);
+        continue;
+      }
+      for (const field of ["inbound", "result", "outcome", "requests"] as const) {
+        if (JSON.stringify(got[field]) !== JSON.stringify(want[field])) {
+          problems.push(`after "${name}": ${field}\n  golden: ${JSON.stringify(want[field])}\n  actual: ${JSON.stringify(got[field])}`);
+        }
+      }
     }
   }
-  expect(mismatches).toEqual([]);
+  expect(problems).toEqual([]);
 }
 
 const E = messageEvent;
@@ -144,9 +166,9 @@ const withSender = (event: Record<string, unknown>, sender: Record<string, unkno
 const BOT = { key: "@_user_1", id: { open_id: "ou_bot" }, name: "FakeBot" };
 const ZED = { key: "@_user_2", id: { open_id: "ou_u2" }, name: "Zed" };
 
-describe("the direct transport and the Chat SDK transport behave the same", () => {
+describe("the direct transport against the fake Feishu, as the Chat SDK transport behaved before it", () => {
   test("text messages: whitespace, markdown, mentions, threads, senders", async () => {
-    await expectSame([
+    await expectRecorded([
       { name: "plain", event: text("hello") },
       { name: "whitespace runs collapse, a lone tab or newline stays", event: text("  line one \n line\ttwo   three  \n\n four  ") },
       { name: "markdown is passed through", event: text("*star* _u_ `code` <at id=all> &amp; [x](y) # H1 ~~s~~ <b>bold</b> \\ back") },
@@ -222,7 +244,7 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
   }, 60_000);
 
   test("rich text: title, rows, styles, links, ats, media, fallbacks", async () => {
-    await expectSame([
+    await expectRecorded([
       { name: "title and rows", event: post({ zh_cn: { title: "Report", content: [[{ tag: "text", text: "row one" }]] } }) },
       {
         name: "two rows join with a newline",
@@ -401,7 +423,7 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
   }, 60_000);
 
   test("other message types and malformed events", async () => {
-    await expectSame([
+    await expectRecorded([
       { name: "image", event: typed("image", { image_key: "img_v3_abc" }) },
       { name: "file", event: typed("file", { file_key: "file_v3_x", file_name: "report.pdf" }) },
       { name: "file without a name", event: typed("file", { file_key: "k" }) },
@@ -425,7 +447,7 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
 
   test("a message the gateway delivers twice arrives once", async () => {
     const event = E({ message_id: "om_redeliv", content: JSON.stringify({ text: "once?" }) }, { event_id: "e_redeliv" });
-    await expectSame([
+    await expectRecorded([
       { name: "first delivery", event },
       { name: "same event again", event },
       {
@@ -437,7 +459,7 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
   }, 60_000);
 
   test("rich text: empty posts, unreadable elements, attachments, at keys, md elements", async () => {
-    await expectSame([
+    await expectRecorded([
       { name: "zero rows", event: post({ zh_cn: { title: "", content: [] } }) },
       { name: "zero rows with a title", event: post({ zh_cn: { title: "T", content: [] } }) },
       { name: "only an emoji", event: post({ zh_cn: { title: "", content: [[{ tag: "emoji", emoji_type: "SMILE" }]] } }) },
@@ -565,7 +587,7 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
       sender: { id: "ou_u1", sender_type: "user" },
       ...over,
     });
-    await expectSame([
+    await expectRecorded([
       { name: "audio", event: typed("audio", { file_key: "file_v3_au", duration: 65000 }) },
       { name: "audio without a key", event: typed("audio", {}) },
       { name: "video with a name", event: typed("video", { file_key: "file_v3_v", file_name: "clip.mov", duration: 2500, image_key: "img_v3_vt" }) },
@@ -693,11 +715,11 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
         }),
       });
     }
-    await expectSame(steps);
+    await expectRecorded(steps);
   }, 120_000);
 
   test("outbound: text, cards, replies", async () => {
-    await expectSame([
+    await expectRecorded([
       { name: "postText reply", call: (t) => t.postText("oc_chat", "hi there", "om_in_1") },
       { name: "postText top-level", call: (t) => t.postText("oc_chat", "top level") },
       { name: "postText with markdown and a newline", call: (t) => t.postText("oc_chat", "a\nb <at id=all> & *md*") },
@@ -724,7 +746,7 @@ describe("the direct transport and the Chat SDK transport behave the same", () =
       fake.chats.set("oc_p2p", { name: "", chat_mode: "p2p" });
       fake.chats.set("oc_err", { code: 99991663, msg: "no permission" });
     };
-    await expectSame([
+    await expectRecorded([
       { name: "react", before: chats, call: (t) => t.react("oc_chat", "om_in_1", "OK") },
       { name: "react by short name", call: (t) => t.react("oc_chat", "om_in_1", "thumbs_up") },
       { name: "react with an emoji", call: (t) => t.react("oc_chat", "om_in_1", "👍") },

@@ -1,7 +1,7 @@
 import type { ProgramState } from "../types.ts";
 import { escapeLarkMarkdown, fenceSafe, stateEmoji } from "./capture-clean.ts";
 
-/** Transport-neutral card description; `cards.tsx` and the dry-run console both render this. */
+/** Transport-neutral card description; `cardMessage` renders it for Feishu, the dry-run console renders it as text. */
 export interface CardSpec {
   /** Optional; the body leads when there is nothing to say in a header. */
   title?: string;

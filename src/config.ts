@@ -6,8 +6,6 @@ import type { ProgramState } from "./types.ts";
 export interface Config {
   hostLabel: string;
   domain: "feishu" | "lark";
-  /** How the bridge talks to Feishu: its own transport on the official long connection, or the Chat SDK stack it replaced. */
-  larkTransport: "direct" | "sdk";
   notifyStates: ProgramState[];
   notifyBlockClosed: boolean;
   /** Base prefix for injected text; `{prefix}` in `inboundTemplate` becomes `【rex-lark 飞书投递】` or `【rex-lark 飞书投递·name】`. */
@@ -41,7 +39,6 @@ export const ALL_STATES: ProgramState[] = ["blocked", "error", "done"];
 export const DEFAULT_CONFIG: Config = {
   hostLabel: hostname().replace(/\.local$/, ""),
   domain: "feishu",
-  larkTransport: "sdk",
   // blocked needs the human; done is a one-line "turn finished" so a phone user knows to look.
   notifyStates: ["blocked", "done"],
   notifyBlockClosed: true,
@@ -90,7 +87,6 @@ export function loadConfig(): Config {
   return {
     hostLabel: typeof raw.hostLabel === "string" && raw.hostLabel ? raw.hostLabel : DEFAULT_CONFIG.hostLabel,
     domain: raw.domain === "lark" ? "lark" : "feishu",
-    larkTransport: raw.larkTransport === "direct" ? "direct" : "sdk",
     notifyStates: states,
     notifyBlockClosed: typeof raw.notifyBlockClosed === "boolean" ? raw.notifyBlockClosed : DEFAULT_CONFIG.notifyBlockClosed,
     inboundPrefix: typeof raw.inboundPrefix === "string" ? raw.inboundPrefix : DEFAULT_CONFIG.inboundPrefix,
@@ -123,7 +119,7 @@ export interface Credentials {
   appSecret: string;
 }
 
-/** Secrets never touch config.json; the adapter also reads these names directly. */
+/** Secrets never touch config.json. */
 export function readCredentials(): Credentials | null {
   const appId = process.env.LARK_APP_ID;
   const appSecret = process.env.LARK_APP_SECRET;

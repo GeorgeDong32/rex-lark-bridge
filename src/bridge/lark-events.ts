@@ -526,7 +526,7 @@ async function dispatchConvert(raw: unknown, messageType: unknown, ctx: ConvertC
   }
 }
 
-// ---- the message: the pipeline the Chat SDK adapter ran, end to end ----
+// ---- the message ----
 
 /**
  * Feishu's long connection delivers `im.message.receive_v1` (event schema 2.0: `{ header, event }`); the official
@@ -577,7 +577,7 @@ export function stripResourcePlaceholders(text: string): string {
 
 // ---- outbound: what goes on the wire for the two shapes of reply the bridge sends ----
 
-/** A text reply is a rich-text message of one markdown element, as the Chat SDK sent it. */
+/** A text reply is a rich-text message of one markdown element. */
 export const postMessageContent = (text: string): string => JSON.stringify({ zh_cn: { title: "", content: [[{ tag: "md", text }]] } });
 
 /** A card of markdown elements under a plain-text title; a card with nothing to show goes as a text line instead. */

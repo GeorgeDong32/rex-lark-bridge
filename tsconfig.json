@@ -3,8 +3,6 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "jsx": "react-jsx",
-    "jsxImportSource": "chat",
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,

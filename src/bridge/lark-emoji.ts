@@ -1,7 +1,6 @@
 /**
- * The `emoji_type` names Feishu accepts on a reaction, and the short names the bridge may use for them: the same
- * tables the Chat SDK adapter carried (Feishu's published enumeration), so an unknown name is refused before it
- * travels. The bridge itself only reacts with "OK".
+ * The `emoji_type` names Feishu accepts on a reaction (its published enumeration), and the short names the bridge
+ * may use for them, so an unknown name is refused before it travels. The bridge itself only reacts with "OK".
  */
 export const LARK_EMOJI_TYPES: ReadonlySet<string> = new Set([
   "OK",
@@ -215,7 +214,7 @@ const SHORT_NAMES: Record<string, string> = {
   trophy: "Trophy",
 };
 
-/** Throws the way the adapter did when the name maps to no Feishu emoji type. */
+/** The Feishu name of a reaction; throws when the name maps to none. */
 export function toLarkEmojiType(emoji: string): string {
   if (LARK_EMOJI_TYPES.has(emoji)) return emoji;
   const mapped = SHORT_NAMES[emoji];

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { INBOX_SWEEP_HOUR, inboxFileName, pruneInbox, scheduleDaily } from "./inbox.ts";
 import type { LarkRest } from "./lark-rest.ts";
 
-/** An image or file a message carries, as the Chat SDK adapter reports it. */
+/** An image or file a message carries, as Feishu reports it. */
 export interface ResourceRef {
   type: "image" | "file";
   fileKey: string;
