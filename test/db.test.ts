@@ -254,6 +254,31 @@ describe("BlockState.markNotified", () => {
     BlockState.markNotified(db, "b1", "t1");
     expect(BlockState.get(db, "b1")).toMatchObject({ last_state: "working", last_status_at: "t2", last_notified_at: "t1" });
   });
+
+  test("never moves the time back: a card kept in the outbox and sent late does not undo a newer notification", () => {
+    const db = openDb(":memory:");
+    BlockState.upsert(db, { blockId: "b1", sessionId: "s", lastState: "done", lastStatusAt: "2026-11-25T10:04:00.000000+08:00" });
+    BlockState.markNotified(db, "b1", "2026-11-25T10:04:00.000000+08:00");
+    BlockState.markNotified(db, "b1", "2026-11-25T10:00:00.000000+08:00"); // the blocked card from before, delivered late
+    expect(BlockState.get(db, "b1")?.last_notified_at).toBe("2026-11-25T10:04:00.000000+08:00");
+    BlockState.markNotified(db, "b1", "2026-11-25T10:09:00.000000+08:00");
+    expect(BlockState.get(db, "b1")?.last_notified_at).toBe("2026-11-25T10:09:00.000000+08:00");
+  });
+});
+
+describe("Bindings.bind as one write", () => {
+  test("when the write is refused, the home mark cleared on the way is still there afterwards", () => {
+    const db = openDb(":memory:");
+    expect(Bindings.bind(db, { profile: "rex", chat_id: "oc_a", block_id: "block:aaa", session_id: "s", path: "/repo/a", label: "a" }).ok).toBe(true);
+    Home.set(db, "rex", "block:aaa", "oc_a");
+    db.exec("CREATE TRIGGER refuse BEFORE INSERT ON bindings BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    // moving the chat to another tab clears the old tab's home mark on the way to the write
+    const moved = { profile: "rex", chat_id: "oc_a", block_id: "block:bbb", session_id: "s", path: "/repo/b", label: "b" };
+    expect(() => Bindings.bind(db, moved)).toThrow("refused");
+    expect(Home.get(db, "rex", "block:aaa")).toBe("oc_a");
+    expect(Bindings.byChat(db, "rex", "oc_a")?.block_id).toBe("block:aaa");
+    expect(db.inTransaction).toBe(false);
+  });
 });
 
 describe("PendingBinds.remove", () => {

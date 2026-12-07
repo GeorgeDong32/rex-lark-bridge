@@ -130,6 +130,22 @@ const MIGRATE_TO_V3 = `
   ALTER TABLE pending_binds_v3 RENAME TO pending_binds;
 `;
 
+/**
+ * Run `fn` as one write, the lock taken up front, so that another process's write waits for it (within
+ * `busy_timeout`) instead of landing between its reads and its writes.
+ */
+function writeTransaction<T>(db: Database, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 function userVersion(db: Database): number {
   return (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
 }
@@ -224,6 +240,10 @@ export const Bindings = {
    * a tab has one identity. Rebinding a chat to another tab takes the old tab's home mark with it.
    */
   bind(db: Database, b: BindInput): BindResult {
+    return writeTransaction(db, () => Bindings.bindUnlocked(db, b));
+  },
+  /** `bind`, for a caller that already holds the write lock. */
+  bindUnlocked(db: Database, b: BindInput): BindResult {
     const stream = b.mode === "stream";
     const existing = Bindings.byChat(db, b.profile, b.chat_id);
     if (existing && (existing.mode === "stream") !== stream) {
@@ -333,9 +353,12 @@ export const BlockState = {
   },
   /**
    * A card went out for the state that was current when it was queued. The row's state and status time are left
-   * alone: a newer event may have written them while the card was in flight.
+   * alone: a newer event may have written them while the card was in flight. The time only moves forward: a card
+   * kept in the outbox and sent late must not undo the record of a newer one.
    */
   markNotified(db: Database, blockId: string, notifiedAt: string): void {
+    const current = BlockState.get(db, blockId)?.last_notified_at;
+    if (current && Date.parse(current) >= Date.parse(notifiedAt)) return;
     db.query("UPDATE block_state SET last_notified_at = ?, updated_at = ? WHERE block_id = ?").run(notifiedAt, Date.now(), blockId);
   },
   delete(db: Database, blockId: string): void {
