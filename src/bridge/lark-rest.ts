@@ -8,7 +8,8 @@ export type LarkDomain = "feishu" | "lark";
 
 export interface LarkRest {
   /** `path` starts with "/open-apis/". The base and the bearer are the adapter's, so a token can only ever be sent to Feishu. */
-  get(path: string, timeoutMs?: number): Promise<Response>;
+  /** `signal` ends the request early, body included, on top of the time bound. */
+  get(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<Response>;
   postForm(path: string, form: FormData): Promise<Response>;
   postJson(path: string, body: unknown): Promise<Response>;
   delete(path: string): Promise<Response>;
@@ -60,13 +61,13 @@ export function createLarkRest(
    * `retriable` is false for an upload: a second attempt at a large body is the sender's decision.
    * A token Feishu rejects gets itself and the call one fresh try, and no more.
    */
-  async function send(path: string, init: RequestInit, timeoutMs: number, retriable: boolean, freshToken = false): Promise<Response> {
+  async function send(path: string, init: RequestInit, timeoutMs: number, retriable: boolean, freshToken = false, signal?: AbortSignal): Promise<Response> {
     for (let tries = 0; ; tries++) {
       let res: Response;
       try {
         res = await fetch(`${base}${path}`, {
           ...init,
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
           headers: { ...init.headers, Authorization: `Bearer ${await tenantToken()}` },
         });
       } catch (err) {
@@ -97,7 +98,7 @@ export function createLarkRest(
   }
 
   const rest: LarkRest = {
-    get: (path, timeoutMs = requestMs) => send(path, {}, timeoutMs, true),
+    get: (path, timeoutMs = requestMs, signal) => send(path, {}, timeoutMs, true, false, signal),
     postForm: (path, form) => send(path, { method: "POST", body: form }, uploadMs, false),
     postJson: (path, body) => send(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, requestMs, true),
     delete: (path) => send(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" }, requestMs, true),

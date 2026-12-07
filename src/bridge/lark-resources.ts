@@ -37,15 +37,20 @@ export const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 /**
  * Download a message's resources to local files so the agent can open them with its read tool.
  * Limits: per message and per file. A body is written to disk as it arrives, under a temporary name it takes
- * for good once it is complete; the file is owner-only from its first byte. Feishu caps attachments well above
- * this bridge's cap, so a body that turns out too large is thrown away whole rather than counted on its way:
- * counting means handing every chunk to JavaScript, and that costs more memory than the file itself.
+ * for good once it is complete; the file is owner-only from its first byte. A body that turns out too large is
+ * thrown away whole rather than counted on its way: counting means handing every chunk to JavaScript, and that
+ * costs more memory than the file itself. One that declares no size is only known too large by what has reached
+ * the disk, so the temporary file is looked at as it grows and the download is cut off there.
  */
+/** How often the temporary file's size is looked at while a body with no declared size is written. */
+const SIZE_WATCH_MS = 50;
 export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
   async function download(messageId: string, ref: ResourceRef, index: number): Promise<FetchedResource> {
+    const cutOff = new AbortController();
     const res = await opts.rest.get(
       `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(ref.fileKey)}?type=${ref.type}`,
       REST_TIMEOUT_MS.upload,
+      cutOff.signal,
     );
     const contentType = res.headers.get("content-type") ?? "";
     if (!res.ok || contentType.startsWith("application/json")) {
@@ -60,6 +65,16 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
     await mkdir(opts.dir, { recursive: true });
     const path = join(opts.dir, inboxFileName(messageId, index, ref, contentType));
     const tmp = `${path}.tmp`;
+    const watch = Number.isNaN(declared)
+      ? setInterval(
+          () =>
+            void stat(tmp).then(
+              (s) => s.size > MAX_RESOURCE_BYTES && cutOff.abort(),
+              () => {},
+            ),
+          SIZE_WATCH_MS,
+        )
+      : undefined;
     try {
       await writeFile(tmp, "", { mode: 0o600 });
       await Bun.write(tmp, res.body ?? new Uint8Array());
@@ -68,7 +83,10 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
       await rename(tmp, path);
     } catch (err) {
       await rm(tmp, { force: true });
+      if (cutOff.signal.aborted) throw new Error(`${ref.fileKey} 超过 ${MAX_RESOURCE_BYTES} 字节，跳过`);
       throw err;
+    } finally {
+      clearInterval(watch);
     }
     return { path, kind: ref.type, fileKey: ref.fileKey, fileName: ref.fileName };
   }
