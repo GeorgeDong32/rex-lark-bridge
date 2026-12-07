@@ -53,10 +53,10 @@ const USAGE = `rex-lark — Rex 终端 agent 状态 ↔ 飞书 桥接器
 `;
 
 async function cmdInit(): Promise<number> {
-  const { registerLarkApp } = await import("@larksuite/vercel-chat-adapter");
+  const { registerApp } = await import("@larksuiteoapi/node-sdk");
   const qrcode = (await import("qrcode-terminal")).default;
   console.log("用飞书手机端扫码，为本机创建 bot（权限与事件订阅由扫码流程自动配置）：");
-  const result = await registerLarkApp({
+  const result = await registerApp({
     onQRCodeReady: ({ url, expireIn }) => {
       console.log(`\n扫码链接（${Math.round(expireIn / 60)} 分钟内有效，可在手机飞书里打开）：\n${url}\n`);
       qrcode.generate(url, { small: true });
