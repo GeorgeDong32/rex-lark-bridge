@@ -99,4 +99,61 @@ describe("RexTerminal.workspace", () => {
     expect(await terminal(cli).workspace(BLOCK, SESSION)).toEqual({ path: root, label: "repo" });
     expect(workspaceRoot(tmpdir())).toBe(tmpdir()); // no .git anywhere above: the cwd itself
   });
+
+  test("the state moving on the event stream confirms the submission: nothing is spawned beyond the Enter", async () => {
+    const f = fakeCli({ screen: () => "❯ hello" });
+    let statuses = 0;
+    let captures = 0;
+    let t: ReturnType<typeof createRexTerminal>;
+    const cli = {
+      ...f.cli,
+      programStatus: (...args: Parameters<RexCli["programStatus"]>) => (statuses++, f.cli.programStatus(...args)),
+      capture: (...args: Parameters<RexCli["capture"]>) => (captures++, f.cli.capture(...args)),
+      sendKey: async (...args: Parameters<RexCli["sendKey"]>) => {
+        await f.cli.sendKey(...args);
+        setTimeout(() => t.notifyState(BLOCK, "working"), 2); // the agent picks the message up
+      },
+    } as unknown as RexCli;
+    t = createRexTerminal(cli, { submitDelayMs: 1, submitVerifyMs: 5000, log: () => {} });
+    expect(await t.inject(BLOCK, SESSION, "hello")).toEqual({ ok: true });
+    expect(statuses).toBe(1); // the check before typing
+    expect(captures).toBe(0);
+  });
+
+  test("with no word from the stream the poll asks the light question first, and reads the screen only while the state stands still", async () => {
+    const f = fakeCli({ screen: () => "❯ hello" }); // the draft never leaves the box
+    let statuses = 0;
+    let captures = 0;
+    const cli = {
+      ...f.cli,
+      programStatus: async (..._args: Parameters<RexCli["programStatus"]>) => {
+        statuses++;
+        return { records: [{ state: statuses >= 3 ? "working" : "idle", updated_at: "2026-11-25T10:00:00.000000+08:00", owner: { pid: 4242 } }] };
+      },
+      capture: (...args: Parameters<RexCli["capture"]>) => (captures++, f.cli.capture(...args)),
+    } as unknown as RexCli;
+    const t = createRexTerminal(cli, { submitDelayMs: 1, submitVerifyMs: 5000, log: () => {} });
+    expect(await t.inject(BLOCK, SESSION, "hello")).toEqual({ ok: true });
+    expect(statuses).toBe(3); // before typing, on the first poll, on the second
+    expect(captures).toBe(1); // the second poll never got as far as the screen
+    expect(f.keys).toEqual(["enter"]);
+  }, 10_000);
+
+  test("another tab's state, or the same state again, is not the answer", async () => {
+    const f = fakeCli({ screen: () => "done" });
+    let statuses = 0;
+    let t: ReturnType<typeof createRexTerminal>;
+    const cli = {
+      ...f.cli,
+      programStatus: (...args: Parameters<RexCli["programStatus"]>) => (statuses++, f.cli.programStatus(...args)),
+      sendKey: async (...args: Parameters<RexCli["sendKey"]>) => {
+        await f.cli.sendKey(...args);
+        t.notifyState("block:somewhere-else", "working");
+        t.notifyState(BLOCK, "idle");
+      },
+    } as unknown as RexCli;
+    t = createRexTerminal(cli, { submitDelayMs: 1, submitVerifyMs: 5000, log: () => {} });
+    expect(await t.inject(BLOCK, SESSION, "hello")).toEqual({ ok: true }); // the poll found the draft gone
+    expect(statuses).toBe(2);
+  }, 10_000);
 });

@@ -1,4 +1,6 @@
 export const MAX_EVENT_LINE = 1 << 20;
+/** How many things are asked of the `rex` CLI at once, when several could be: more does not answer sooner. */
+export const REX_CONCURRENCY = 5;
 
 /**
  * Split a byte stream into lines with a per-line cap. A line that exceeds the cap is dropped whole,

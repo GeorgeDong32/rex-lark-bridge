@@ -1068,6 +1068,30 @@ describe("one tab, several chats", () => {
   });
 });
 
+describe("Bridge injection and the event stream", () => {
+  test("a status event for the tab, arriving while its injection waits for the Enter to land, is the answer: no second Enter", async () => {
+    let afterEnter: () => void = () => undefined;
+    let typed: string[] = [];
+    const { h, bridge } = await setup({
+      send: async (_blockId: string, _sessionId: string, text: string) => {
+        typed.push(text);
+        h.sent.push(text);
+      },
+      sendKey: async (blockId: string, sessionId: string, key: string) => {
+        h.keys.push(key);
+        await afterEnter();
+      },
+      capture: async () => `❯ ${typed.at(-1) ?? ""}`, // as far as the screen is concerned the draft never leaves
+    });
+    afterEnter = () => void bridge.handle(status("working", "2026-11-25T10:02:00.000000+08:00"));
+    await h.emit(inbound("hello"));
+    await sleep(200);
+    expect(h.sent).toEqual(["【rex-lark 飞书投递】（默认用 rex-lark reply 回复）hello"]);
+    expect(h.keys).toEqual(["enter"]);
+    await bridge.stop();
+  });
+});
+
 describe("Bridge watchdog", () => {
   test("a minute between looks: three looks in a row without a connection stop the bridge, one with a connection starts the count over", async () => {
     const clock = { now: CLOCK0 };
@@ -1277,4 +1301,88 @@ describe("Bridge outbox", () => {
     expect(queue).toHaveLength(0);
     expect(Outbox.pending(db)).toBe(1);
   });
+});
+
+describe("Bridge: asking Rex five things at a time, and remembering a tab's name", () => {
+  test("monitor on tells every bound tab, five at a time, and reports them in the order they are bound", async () => {
+    const chats = Array.from({ length: 8 }, (_, i) => `oc_m${i}`);
+    const blocks = Array.from({ length: 8 }, (_, i) => `block:m${i}`);
+    let inFlight = 0;
+    let peak = 0;
+    const { db, bridge } = await setup(
+      {
+        inspectBlock: async (blockId: string, sessionId: string) => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await Bun.sleep(12);
+          inFlight--;
+          return blockId === "block:m5"
+            ? null
+            : { session_id: sessionId, block: { block_id: blockId, label: `tab ${blockId.slice(-2)}`, flavor: "t", window_id: "w" } };
+        },
+      },
+      {},
+      false,
+    );
+    chats.forEach((chat, i) => seed(db, { profile: DEFAULT_PROFILE, chat_id: chat, block_id: blocks[i]!, session_id: SESSION, path: CWD, label: `tab-${i}` }));
+    const r = await bridge.broadcastMonitor();
+    expect(r.skipped).toHaveLength(1); // the closed one
+    expect(r.skipped[0]).toMatch(/^tab-5（.+）：已关闭$/);
+    expect(r.delivered.map((d) => d.match(/^tab-(\d)/)?.[1])).toEqual(["0", "1", "2", "3", "4", "6", "7"]);
+    expect(peak).toBe(5);
+    await bridge.stop();
+  }, 30_000);
+
+  test("a tab's label is asked of Rex once for ten minutes of cards; a closed tab's exit card still has it, and the memory goes with the tab", async () => {
+    const clock = { now: CLOCK0 };
+    let inspections = 0;
+    const alive = fakeCli().inspectBlock;
+    const { h, bridge, db } = await setup(
+      { inspectBlock: async (b: string, s: string) => (inspections++, alive(b, s)) },
+      {},
+      true,
+      false,
+      [DEFAULT_PROFILE],
+      clock,
+    );
+    await bridge.sendFromAgent(BLOCK, "one", "reply");
+    await bridge.sendFromAgent(BLOCK, "two", "reply");
+    expect(h.posted.cards).toHaveLength(2);
+    expect(inspections).toBe(1);
+    clock.now += 11 * 60_000;
+    await bridge.sendFromAgent(BLOCK, "three", "reply");
+    expect(inspections).toBe(2);
+    await bridge.handle({ type: "closed", sessionId: SESSION, blockId: BLOCK });
+    expect(h.posted.cards.at(-1)?.spec.footer).toContain("shell"); // the exit card, from memory
+    expect(inspections).toBe(2);
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "again" });
+    await bridge.sendFromAgent(BLOCK, "four", "reply");
+    expect(inspections).toBe(3);
+    await bridge.stop();
+  });
+
+  test("reconciling the bound tabs asks five of them at a time", async () => {
+    const chats = Array.from({ length: 7 }, (_, i) => `oc_r${i}`);
+    let inFlight = 0;
+    let peak = 0;
+    const { db, bridge } = await setup(
+      {
+        programStatus: async () => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await Bun.sleep(10);
+          inFlight--;
+          return { records: [] };
+        },
+      },
+      {},
+      false,
+    );
+    chats.forEach((chat, i) =>
+      seed(db, { profile: DEFAULT_PROFILE, chat_id: chat, block_id: `block:r${i}`, session_id: SESSION, path: CWD, label: `tab-${i}` }),
+    );
+    await bridge.handle({ type: "connected" });
+    expect(peak).toBe(5);
+    await bridge.stop();
+  }, 30_000);
 });

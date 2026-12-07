@@ -10,8 +10,12 @@ import { stripControlChars } from "./commands.ts";
 import { shortId } from "../rex-bin.ts";
 import type { Config } from "../config.ts";
 import type { RexCli } from "./rex-cli.ts";
+import { withinMs } from "./channels.ts";
 
 const PROMPT_LINE_PROBE_CHARS = 20;
+/** How long the event stream is given to answer before the first poll; polls then come this far apart. */
+const SUBMIT_EVENT_GRACE_MS = 200;
+const SUBMIT_POLL_MS = 600;
 
 export type InjectResult = { ok: true } | { ok: false; reason: string; /** The tab is gone: nothing left to inject into. */ gone?: true };
 
@@ -45,6 +49,8 @@ export interface RexTerminal {
   screen(blockId: string, sessionId: string): Promise<string>;
   /** Type one line into the tab and press Enter; verifies that the draft left the input box. */
   inject(blockId: string, sessionId: string, text: string): Promise<InjectResult>;
+  /** The Rex event stream reported the tab's root state; an injection waiting for it to move is answered. */
+  notifyState(blockId: string, state: string): void;
 }
 
 export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTerminal {
@@ -64,22 +70,44 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
     return run;
   };
 
+  /** The one injection waiting for the event stream's word; injections into a tab are serialized, so one is enough. */
+  let waiter: { blockId: string; stateBefore: string | undefined; resolve: () => void } | null = null;
+  const notifyState = (blockId: string, state: string) => {
+    if (waiter?.blockId === blockId && state !== waiter.stateBefore) waiter.resolve();
+  };
+
   /**
    * Did the Enter submit? Either the 7501 root state moved (idle -> working is the usual answer to a
-   * submitted message) or the screen no longer shows the draft in its last lines.
+   * submitted message) or the screen no longer shows the draft in its last lines. The event stream says
+   * so when the state moves, and that costs no spawn: it is listened to first. The poll is for when it
+   * stays silent, light first (`programStatus`), reading the screen only while the state stands still.
    */
-  const submitted = async (blockId: string, sessionId: string, stateBefore: string | undefined, text: string): Promise<"yes" | "no" | "gone"> => {
+  const submitted = async (
+    blockId: string,
+    sessionId: string,
+    stateBefore: string | undefined,
+    text: string,
+    moved: Promise<void>,
+  ): Promise<"yes" | "no" | "gone"> => {
     const deadline = Date.now() + opts.submitVerifyMs;
     const draft = text.slice(0, PROMPT_LINE_PROBE_CHARS);
-    for (;;) {
-      const screen = await cli.capture(blockId, sessionId).catch(() => null);
-      if (screen === null) return "gone";
+    for (let poll = 0; ; poll++) {
+      const grace = poll === 0 ? SUBMIT_EVENT_GRACE_MS : SUBMIT_POLL_MS;
+      if (
+        await withinMs(
+          moved.then(() => true),
+          Math.max(0, Math.min(grace, deadline - Date.now())),
+          false,
+        )
+      )
+        return "yes";
       const status = await cli.programStatus(blockId, sessionId).catch(() => null);
       const state = status ? rootRecord(status.records)?.state : undefined;
-      if ((state && state !== stateBefore) || !draftPending(screen, draft)) return "yes";
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return "no";
-      await Bun.sleep(Math.min(400, remaining));
+      if (state && state !== stateBefore) return "yes";
+      const screen = await cli.capture(blockId, sessionId).catch(() => null);
+      if (screen === null) return "gone";
+      if (!draftPending(screen, draft)) return "yes";
+      if (Date.now() >= deadline) return "no";
     }
   };
 
@@ -98,6 +126,7 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
         opts.log(`[${shortId(blockId)}] capture 失败: ${err instanceof Error ? err.message : String(err)}`);
         return "";
       }),
+    notifyState,
     inject(blockId, sessionId, text) {
       // One line of printable characters only: a stray Ctrl-C, ESC or newline would be a keypress.
       // Tabs are C0 too and would be a completion keypress in a TUI: whitespace, but one line.
@@ -120,8 +149,10 @@ export function createRexTerminal(cli: RexCli, opts: RexTerminalOptions): RexTer
         await Bun.sleep(opts.submitDelayMs);
         const stateBefore = root.state;
         for (let attempt = 1; ; attempt++) {
+          const moved = new Promise<void>((resolve) => (waiter = { blockId, stateBefore, resolve }));
           await cli.sendKey(blockId, sessionId, "enter");
-          const verdict = await submitted(blockId, sessionId, stateBefore, safe);
+          const verdict = await submitted(blockId, sessionId, stateBefore, safe, moved);
+          waiter = null;
           if (verdict === "yes") return { ok: true };
           if (verdict === "gone") return { ok: false, reason: "终端已退出", gone: true };
           if (attempt >= 2) return { ok: false, reason: "按了两次回车，输入框里仍有文字（可能未提交），请到终端看一眼" };

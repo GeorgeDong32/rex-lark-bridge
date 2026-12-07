@@ -10,7 +10,8 @@ import { createRexTerminal } from "./bridge/rex-terminal.ts";
 import { bridgeIsRunning, createBridgeClient } from "./bridge/bridge-client.ts";
 import { createLarkRest } from "./bridge/lark-rest.ts";
 import { Home, chatLabelFrom, withinMs } from "./bridge/channels.ts";
-import { createLineSplitter } from "./bridge/rex-cli.ts";
+import { createLineSplitter, REX_CONCURRENCY } from "./bridge/rex-cli.ts";
+import { mapLimit } from "./bridge/concurrency.ts";
 import type { InboundFrame } from "./bridge/stream.ts";
 import type { Binding, InjectBinding } from "./types.ts";
 import { DEFAULT_PROFILE, isKnownProfile, loadProfiles, parseEnvFile, profilesPath, removeProfile, saveProfile, storedProfiles } from "./profiles.ts";
@@ -76,11 +77,10 @@ async function cmdInit(): Promise<number> {
 /** Find the session that owns a block when only the block id is known (`REX_BLOCK` alone). */
 async function resolveSession(cli: RexCli, blockId: string): Promise<string | null> {
   const { sessions } = await cli.listSessions();
-  for (const s of sessions) {
-    const { blocks } = await cli.listBlocks(s.session_id).catch(() => ({ blocks: [] }));
-    if (blocks.some((b) => b.block_id === blockId)) return s.session_id;
-  }
-  return null;
+  const owners = await mapLimit(sessions, REX_CONCURRENCY, async (s) =>
+    (await cli.listBlocks(s.session_id).catch(() => ({ blocks: [] }))).blocks.some((b) => b.block_id === blockId) ? s.session_id : null,
+  );
+  return owners.find((id) => id !== null) ?? null;
 }
 
 function flag(args: string[], name: string): string | undefined {

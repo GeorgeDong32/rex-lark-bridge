@@ -15,6 +15,8 @@ import { MAX_AGENT_FILES, type SendResponse } from "./protocol.ts";
 import { createRexTerminal, type InjectResult, type RexTerminal } from "./rex-terminal.ts";
 import { createTurns, type DoneSkip, type Turns } from "./turn.ts";
 import { resyncBound } from "./rex-watcher.ts";
+import { mapLimit } from "./concurrency.ts";
+import { REX_CONCURRENCY } from "./rex-cli.ts";
 import type { RexCli } from "./rex-cli.ts";
 import type { WatchEvent } from "./rex-events.ts";
 import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
@@ -48,6 +50,8 @@ export const SLEEP_JUMP_MS = 120_000;
 export const WATCHDOG_FATAL_CHECKS = 3;
 /** How often a card Feishu could not take is tried again, while there is one. */
 export const OUTBOX_RETRY_MS = 15_000;
+/** How long a tab's name as Rex showed it is trusted: it is on every card, and Rex is asked once. */
+export const TAB_LABEL_TTL_MS = 10 * 60_000;
 
 export type { InjectResult } from "./rex-terminal.ts";
 
@@ -69,6 +73,7 @@ export class Bridge {
   private downChecks = new Map<string, number>();
   private lastLookAt: number | null = null;
   private rexEventsUp = false;
+  private tabNames = new Map<string, { label: string; at: number }>();
   private watchdog: unknown;
   private outboxTimer: unknown | undefined;
   /** open id → profile of every bot this bridge serves, so a message naming another of them can be left to it. */
@@ -121,6 +126,7 @@ export class Bridge {
     reason: string,
   ): Promise<void> {
     const { db, config, log } = this.deps;
+    this.terminal.notifyState(blockId, state);
     if (!Bindings.byBlock(db, blockId)) return;
     const prev = BlockState.get(db, blockId);
     if (state === "working" && prev?.last_state !== "working") this.turns.started(blockId);
@@ -156,11 +162,12 @@ export class Bridge {
         emoji: "👋",
         text: "终端已退出，绑定已解除",
         workspace: binding.label ?? basename(binding.path),
-        blockLabel: await this.terminal.label(blockId, binding.session_id),
+        blockLabel: await this.tabName(blockId, binding.session_id),
         blockId: shortId(blockId),
         hostLabel: config.hostLabel,
         time: formatTime(new Date().toISOString()),
       });
+      this.tabNames.delete(blockId);
       for (const c of channels) {
         void transport.postCard(c.chat_id, spec).catch((err: unknown) => log(`通知终端关闭失败: ${err instanceof Error ? err.message : String(err)}`));
       }
@@ -285,7 +292,7 @@ export class Bridge {
             app: ev.app,
             msg: ev.msg === undefined ? undefined : redactCodes(ev.msg, codes),
             workspace,
-            blockLabel: await this.terminal.label(ev.blockId, ev.sessionId),
+            blockLabel: await this.tabName(ev.blockId, ev.sessionId),
             blockId: shortId(ev.blockId),
             tail: tail.lines,
             omitted: tail.omitted,
@@ -302,7 +309,7 @@ export class Bridge {
           emoji: "✅",
           text: "Done",
           workspace,
-          blockLabel: await this.terminal.label(ev.blockId, ev.sessionId),
+          blockLabel: await this.tabName(ev.blockId, ev.sessionId),
           blockId: shortId(ev.blockId),
           hostLabel: config.hostLabel,
           time: formatTime(ev.updatedAt),
@@ -413,7 +420,7 @@ export class Bridge {
           kind,
           text: trimmed,
           workspace: binding.label ?? basename(binding.path),
-          blockLabel: binding.mode === "stream" ? "stream" : await this.terminal.label(blockId, binding.session_id),
+          blockLabel: binding.mode === "stream" ? "stream" : await this.tabName(blockId, binding.session_id),
           blockId: shortId(blockId),
           hostLabel: config.hostLabel,
           time: formatTime(new Date().toISOString()),
@@ -744,24 +751,33 @@ export class Bridge {
   async broadcastMonitor(): Promise<{ delivered: string[]; skipped: string[] }> {
     const { cli, config } = this.deps;
     const text = config.monitorAwayText;
-    const delivered: string[] = [];
-    const skipped: string[] = [];
-    for (const b of this.boundTabs()) {
-      const name = `${b.label ?? b.path}（${shortId(b.block_id)}）`;
-      if (!(await cli.inspectBlock(b.block_id, b.session_id).catch(() => null))) {
-        skipped.push(`${name}：已关闭`);
-        continue;
-      }
+    const tabs = this.boundTabs();
+    const outcomes = await mapLimit(tabs, REX_CONCURRENCY, async (b) => {
+      if (!(await cli.inspectBlock(b.block_id, b.session_id).catch(() => null))) return { ok: false as const, reason: "已关闭" };
       const root = rootRecord((await cli.programStatus(b.block_id, b.session_id).catch(() => ({ records: [] }))).records);
       if (root?.state !== "working") this.turns.acknowledged(b.block_id);
       const r = await this.injectText(b.block_id, b.session_id, text);
-      if (r.ok) delivered.push(name);
-      else {
-        this.turns.notAcknowledged(b.block_id);
-        skipped.push(`${name}：${r.reason}`);
-      }
-    }
+      if (r.ok) return { ok: true as const };
+      this.turns.notAcknowledged(b.block_id);
+      return { ok: false as const, reason: r.reason };
+    });
+    const delivered: string[] = [];
+    const skipped: string[] = [];
+    outcomes.forEach((o, i) => {
+      const name = `${tabs[i]!.label ?? tabs[i]!.path}（${shortId(tabs[i]!.block_id)}）`;
+      if (o.ok) delivered.push(name);
+      else skipped.push(`${name}：${o.reason}`);
+    });
     return { delivered, skipped };
+  }
+
+  /** The tab's name as Rex shows it, remembered for `TAB_LABEL_TTL_MS`: it goes on every card, and Rex is asked once. */
+  private async tabName(blockId: string, sessionId: string): Promise<string> {
+    const hit = this.tabNames.get(blockId);
+    if (hit && this.now() - hit.at < TAB_LABEL_TTL_MS) return hit.label;
+    const label = await this.terminal.label(blockId, sessionId);
+    if (label) this.tabNames.set(blockId, { label, at: this.now() });
+    return label;
   }
 
   /** One line into the tab. A landed injection marks the next turn as Feishu-started; a gone tab is forgotten. */

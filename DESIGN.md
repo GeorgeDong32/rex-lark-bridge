@@ -94,7 +94,7 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 - 第一个词是命令（`bind` / `unbind` / `status` / `monitor` / `home` / `help`）就不注入；未绑定的会话只响应 `bind` / `help`。@ 了本桥另一个身份 bot 的消息（按 mention 的 open_id 判断，从不按名字）不投递、只记日志。
 - 注入模板把提示放在用户文字**前面**且写成"默认"：用户在文字里明确要求"在终端回复"时不会被盖掉，没装 skill 的 agent 也知道该用 `rex-lark reply` 回。
 - 存活与归属校验：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的前台 pid ≠ 7501 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"——否则文字 + Enter 会落进 shell 被当命令执行。
-- 注入按终端串行，并验证提交：`rex send` 只是把字打进输入框，Enter 之后要在截屏上看到提交证据，没有就补一次 Enter，仍没有则照实回复。OK 反应只表示"已送进终端"，agent `rex-lark reply` 引用回复该消息后撤掉——留着就是"收到了还没答"。
+- 注入按终端串行，并验证提交：`rex send` 只是把字打进输入框，Enter 之后要在截屏上看到提交证据，没有就补一次 Enter，仍没有则照实回复。提交证据先听事件流：回车后该终端的根状态一变（`handleStatus` → `notifyState`）就算提交，不再 spawn；事件流沉默才兜底轮询（先 `programStatus`，状态没变再 `capture`），常规一次注入 5 次 spawn。OK 反应只表示"已送进终端"，agent `rex-lark reply` 引用回复该消息后撤掉——留着就是"收到了还没答"。
 - stream 绑定不敲终端：附件下载后打包成一帧 `message`（文本保留换行，只剥 @ 与控制字符）推给监听者，没有监听者只缓存。
 
 **agent → 飞书**
@@ -103,7 +103,9 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 
 **可靠性与安全**（不变量由测试钉住，这里只记策略）
 
-- watcher 断线按退避重启，每次重连后对账，bridge 不在线期间发生的 blocked 不会丢。
+- watcher 断线按退避重启，每次重连后对账（一次问 5 个终端），bridge 不在线期间发生的 blocked 不会丢。
+- blocked / error 卡发不出去（REST 自己的重试之后仍失败）时进 `outbox` 表（schema v4），每 15 秒一轮补发，半小时后放弃并记日志；Done 卡不补。终端名记 10 分钟（`tabName`），终端关闭即忘。
+- 看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒对账；某条飞书连接连续 3 次未就绪，bridge 以退出码 1 退出，由 launchd 拉起。
 - 飞书侧输入不可信：命令先于绑定检查解析；聊天里的 `status` 只显示本群绑定与待确认 bind 的个数；blocked 卡发出前把屏幕尾部与 msg 里残留的活 bind 码打码；注入文字剥掉控制字符；附件名与扩展名不由飞书决定，有条数与大小上限；socket 请求体有上限；`monitor` 广播有上限。密钥不写文件、不打日志；进程 `umask 077`，配置目录、`state.db`（含未过期 bind 码）、socket、附件仅本用户可读写。
 - 桥自己拼的卡片文本经 `escapeLarkMarkdown`（飞书卡片 Markdown 认 HTML 实体、不认反斜杠转义）；agent `reply` 的文本原样透传。
 - 接受的风险：注入前 owner 检查的 TOCTOU；同用户本机进程可经 socket 代发卡片（单用户机上无边界）；解绑瞬间已排队的消息仍会注入。（2026-11 两轮源码审计，0 确认漏洞。）

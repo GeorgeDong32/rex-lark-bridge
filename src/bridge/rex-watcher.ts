@@ -1,7 +1,8 @@
 import type { StatusEvent } from "./notify-queue.ts";
 import { parseEventLine, type WatchEvent } from "./rex-events.ts";
 import { rootRecord } from "./capture-clean.ts";
-import type { RexCli } from "./rex-cli.ts";
+import { REX_CONCURRENCY, type RexCli } from "./rex-cli.ts";
+import { mapLimit } from "./concurrency.ts";
 
 const BACKOFF_MS = [1000, 2000, 5000];
 const STABLE_AFTER_MS = 10_000;
@@ -42,12 +43,11 @@ export async function* watchRexEvents(cli: RexCli, opts: WatchOptions): AsyncGen
  * state that happened while the bridge was down still reaches Feishu. Dedupe happens downstream.
  */
 export async function resyncBound(cli: RexCli, targets: { blockId: string; sessionId: string }[], log: (msg: string) => void): Promise<StatusEvent[]> {
-  const out: StatusEvent[] = [];
-  for (const t of targets) {
+  const snapshots = await mapLimit(targets, REX_CONCURRENCY, async (t): Promise<StatusEvent | null> => {
     try {
       const root = rootRecord((await cli.programStatus(t.blockId, t.sessionId)).records);
-      if (!root) continue;
-      out.push({
+      if (!root) return null;
+      return {
         sessionId: t.sessionId,
         blockId: t.blockId,
         state: root.state as StatusEvent["state"],
@@ -56,10 +56,12 @@ export async function resyncBound(cli: RexCli, targets: { blockId: string; sessi
         msg: root.msg,
         updatedAt: root.updated_at,
         reason: "resync",
-      });
+      };
     } catch (err) {
       log(`对账跳过 ${t.blockId}: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
     }
-  }
+  });
+  const out = snapshots.filter((e): e is StatusEvent => e !== null);
   return out;
 }
