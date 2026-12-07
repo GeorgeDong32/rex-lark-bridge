@@ -24,8 +24,8 @@ export interface Timers {
   clear(handle: unknown): void;
 }
 
-/** A sweep never keeps the process alive on its own. */
-const defaultTimers: Timers = {
+/** Timers that never keep the process alive on their own: the nightly sweep, the watchdog. */
+export const backgroundTimers: Timers = {
   set: (fn, ms) => {
     const handle = setTimeout(fn, ms);
     handle.unref?.();
@@ -35,7 +35,7 @@ const defaultTimers: Timers = {
 };
 
 /** Run `task` every day at local HH:00. Returns a stop handle. */
-export function scheduleDaily(hour: number, task: () => void, timers: Timers = defaultTimers, now: () => Date = () => new Date()): { stop(): void } {
+export function scheduleDaily(hour: number, task: () => void, timers: Timers = backgroundTimers, now: () => Date = () => new Date()): { stop(): void } {
   let handle: unknown;
   const run = () => {
     try {
@@ -120,7 +120,7 @@ export function createInboxSweeper(opts: {
   now?: () => Date;
   onLog?: (message: string) => void;
 }): InboxSweeper {
-  const timers = opts.timers ?? defaultTimers;
+  const timers = opts.timers ?? backgroundTimers;
   const prune = opts.prune ?? pruneInbox;
   const now = opts.now ?? (() => new Date());
   const debounceMs = opts.debounceMs ?? INBOX_SWEEP_DEBOUNCE_MS;

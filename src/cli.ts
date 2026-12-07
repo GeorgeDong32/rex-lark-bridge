@@ -470,7 +470,21 @@ async function bridgeStatus(s?: LiveStatus): Promise<string> {
   s ??= await createBridgeClient(sockPath()).status();
   if (!s) return "bridge：未运行（rex-lark start 或 rex-lark launchd install）";
   const bots = s.profiles?.length ? s.profiles.map((p) => p.botName ?? p.name).join("、") : s.botName;
-  return `bridge：运行中（pid ${s.pid}，启动于 ${new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${bots ? `，bot ${bots}` : ""}）`;
+  const running = `bridge：运行中（pid ${s.pid}，启动于 ${new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}${bots ? `，bot ${bots}` : ""}）`;
+  const health = healthLine(s);
+  return health ? `${running}\n${health}` : running;
+}
+
+/** What the bridge knows of itself, on one line; nothing for a bridge that reports none of it. */
+function healthLine(s: NonNullable<LiveStatus>): string | null {
+  if (!s.health && s.rexEventsConnected === undefined && s.rssBytes === undefined) return null;
+  const mark = (ok: boolean) => (ok ? "✓" : "✗");
+  const parts = Object.entries(s.health ?? {}).map(
+    ([profile, h]) => `${profile} ${mark(h.connected)}${h.reconnects ? `（重连 ${h.reconnects}）` : ""}${h.lastError ? `（${h.lastError}）` : ""}`,
+  );
+  if (s.rexEventsConnected !== undefined) parts.push(`rex 事件流 ${mark(s.rexEventsConnected)}`);
+  if (s.rssBytes !== undefined) parts.push(`内存 ${Math.round(s.rssBytes / 1048576)} MiB`);
+  return `连接：${parts.join(" · ")}`;
 }
 
 const LAUNCHD_LABEL = "rex-lark-bridge";

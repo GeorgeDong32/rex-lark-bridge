@@ -6,6 +6,7 @@ import type { StatusRecord } from "../types.ts";
  */
 export type WatchEvent =
   | { type: "connected" }
+  | { type: "disconnected" }
   | { type: "status"; sessionId: string; blockId: string; record: StatusRecord; reason: string }
   | { type: "removed"; sessionId: string; blockId: string; ids: string[] }
   | { type: "closed"; sessionId: string; blockId: string };
@@ -19,7 +20,7 @@ function asJson(v: unknown): Json | null {
 }
 
 /** What `parseEventLine` can return: everything but the synthetic `connected` marker. */
-export type ParsedEvent = Exclude<WatchEvent, { type: "connected" }>;
+export type ParsedEvent = Exclude<WatchEvent, { type: "connected" } | { type: "disconnected" }>;
 
 /** Returns null for anything the bridge does not act on (client events, child records, noise). */
 export function parseEventLine(line: string): ParsedEvent | null {

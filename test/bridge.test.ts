@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { BLOCK, BLOCK2, CHAT, CWD, SESSION, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { InboundMessage, Transport } from "../src/bridge/transport.ts";
+import type { InboundMessage, Transport, TransportHealth } from "../src/bridge/transport.ts";
 import type { ProgramState } from "../src/types.ts";
 import { formatTime } from "../src/bridge/capture-clean.ts";
 import { localStatus } from "../src/bridge/status.ts";
@@ -25,7 +25,7 @@ async function setup(
   monitored = false,
   profiles: string[] = [DEFAULT_PROFILE],
   clock: { now: number } = { now: CLOCK0 },
-  wrap?: (t: Transport) => Transport,
+  wrap?: (t: Transport, profile: string) => Transport,
   extra: Partial<BridgeDeps> = {},
 ) {
   const h: Harness = {
@@ -53,7 +53,7 @@ async function setup(
   const db = openDb(":memory:");
   if (bound) seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "rlb-bridge-test" });
   if (monitored) Monitor.set(db, true);
-  const transports = new Map(profiles.map((p) => [p, wrap ? wrap(recordingTransport(h, p)) : recordingTransport(h, p)]));
+  const transports = new Map(profiles.map((p) => [p, wrap ? wrap(recordingTransport(h, p), p) : recordingTransport(h, p)]));
   h.posted = h.byProfile[DEFAULT_PROFILE]!;
   h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
   const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, blockedHoldMs: 40, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
@@ -1039,5 +1039,114 @@ describe("one tab, several chats", () => {
     expect(calls).toEqual(["trigger"]);
     await bridge.stop();
     expect(calls).toEqual(["trigger", "stop"]);
+  });
+});
+
+describe("Bridge watchdog", () => {
+  /** Timers a test fires by hand; each is cleared by its own handle, as a real one is. Firing moves the clock to the timer's time. */
+  function handTimers(clock: { now: number }) {
+    const queue: { id: number; fn: () => void; at: number }[] = [];
+    let next = 1;
+    const timers = {
+      set: (fn: () => void, ms: number) => {
+        const id = next++;
+        queue.push({ id, fn, at: clock.now + ms });
+        return id;
+      },
+      clear: (handle: unknown) =>
+        void queue.splice(
+          queue.findIndex((t) => t.id === handle),
+          1,
+        ),
+    };
+    /** Fire the timer at index `i`, optionally `lateBy` milliseconds: as when the machine slept through it. */
+    const fire = async (i = 0, lateBy = 0) => {
+      const timer = queue.splice(i, 1)[0]!;
+      clock.now = timer.at + lateBy;
+      timer.fn();
+      for (let k = 0; k < 5; k++) await Promise.resolve();
+    };
+    return { timers, queue, fire };
+  }
+
+  test("a minute between looks: three looks in a row without a connection stop the bridge, one with a connection starts the count over", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, queue, fire } = handTimers(clock);
+    const fatal: string[] = [];
+    const down = new Set<string>();
+    const health = (profile: string): TransportHealth => ({ connected: !down.has(profile), reconnects: 0 });
+    const { h, bridge } = await setup(
+      {},
+      {},
+      true,
+      false,
+      [DEFAULT_PROFILE, "alt", "plain"],
+      clock,
+      (t, profile) => (profile === "plain" ? t : { ...t, health: () => health(profile) }),
+      {
+        timers,
+        onFatal: (reason) => void fatal.push(reason),
+      },
+    );
+    expect(queue).toHaveLength(1);
+    await fire();
+    expect(fatal).toEqual([]);
+    down.add(DEFAULT_PROFILE);
+    await fire();
+    await fire();
+    expect(fatal).toEqual([]);
+    expect(h.logs.at(-1)).toBe(`飞书连接（${DEFAULT_PROFILE}）未就绪，第 2 次检查`);
+    await fire();
+    expect(fatal).toEqual([`飞书连接（${DEFAULT_PROFILE}）连续 3 次检查未就绪，退出交由 launchd 拉起`]);
+    expect(fatal).toHaveLength(1);
+    down.delete(DEFAULT_PROFILE);
+    down.add("alt");
+    await fire();
+    down.delete("alt");
+    await fire(); // a good look starts the count over
+    down.add("alt");
+    await fire();
+    await fire();
+    await fire();
+    expect(fatal).toHaveLength(2);
+    expect(bridge.transportHealth()).toEqual({ rex: { connected: true, reconnects: 0 }, alt: { connected: false, reconnects: 0 } }); // plain has no connection of its own
+    expect(h.logs.join("\n")).not.toContain("看门狗检查失败");
+    await bridge.stop();
+    expect(queue).toHaveLength(0);
+  });
+
+  test("a look that comes back more than two minutes late means the Mac slept: the bound tabs are reconciled", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, queue, fire } = handTimers(clock);
+    const reconciled: string[] = [];
+    const { h, bridge } = await setup(
+      { programStatus: async (blockId: string) => (reconciled.push(blockId), { records: [] }) },
+      {},
+      true,
+      false,
+      [DEFAULT_PROFILE],
+      clock,
+      undefined,
+      { timers },
+    );
+    const logs = h.logs;
+    expect(reconciled).toEqual([]); // the watchdog itself does not reconcile on its first look
+    await fire();
+    expect(reconciled).toEqual([]);
+    await fire(0, 11 * 60_000); // the laptop's lid was closed across twelve looks
+    expect(reconciled).toEqual([BLOCK]);
+    expect(logs.join("\n")).toContain("时钟跳了 720 秒");
+    await bridge.stop();
+    expect(queue).toHaveLength(0);
+  });
+
+  test("the rex event stream's coming and going is on record for status", async () => {
+    const { bridge } = await setup();
+    expect(bridge.rexEventsConnected()).toBe(false);
+    await bridge.handle({ type: "connected" });
+    expect(bridge.rexEventsConnected()).toBe(true);
+    await bridge.handle({ type: "disconnected" });
+    expect(bridge.rexEventsConnected()).toBe(false);
+    await bridge.stop();
   });
 });

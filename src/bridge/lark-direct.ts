@@ -5,7 +5,7 @@ import { toLarkEmojiType } from "./lark-emoji.ts";
 import { createResourceFetcher } from "./lark-resources.ts";
 import { createLarkRest } from "./lark-rest.ts";
 import { createUploader } from "./lark-upload.ts";
-import type { InboundHandler, Transport } from "./transport.ts";
+import type { InboundHandler, Transport, TransportHealth } from "./transport.ts";
 
 export interface LarkTransportOptions {
   appId: string;
@@ -42,6 +42,7 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
   type BotInfo = { open_id?: string; app_name?: string };
   let bot: BotInfo | undefined;
   let ws: WSClient | undefined;
+  const health: TransportHealth = { connected: false, reconnects: 0 };
 
   /** The data of an answer Feishu accepted; anything else is an error with Feishu's code and words. */
   const accepted = async <T>(res: Response, what: string): Promise<T> => {
@@ -53,6 +54,7 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
 
   const dispatcher = new EventDispatcher({ loggerLevel: LoggerLevel.error }).register({
     "im.message.receive_v1": async (event: unknown) => {
+      health.lastActivityAt = Date.now();
       const msg = await toInboundMessage(event, { botOpenId: bot?.open_id, fetchSubMessages });
       if (!msg || seen.has(msg.messageId)) return;
       seen.add(msg.messageId);
@@ -95,15 +97,27 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
           loggerLevel: LoggerLevel.error,
           onReady: () => {
             ready = true;
+            health.connected = true;
+            health.lastActivityAt = Date.now();
             opts.log(`飞书长连接已建立（${opts.domain}）`);
             resolve();
           },
           onError: (err) => {
             if (!ready) return reject(err instanceof Error ? err : new Error(String(err)));
-            opts.log(`飞书长连接出错且未能重连，重启 bridge 前收不到消息：${err instanceof Error ? err.message : String(err)}`);
+            health.connected = false;
+            health.lastError = err instanceof Error ? err.message : String(err);
+            opts.log(`飞书长连接出错且未能重连，重启 bridge 前收不到消息：${health.lastError}`);
           },
-          onReconnecting: () => opts.log("飞书长连接断开，重连中"),
-          onReconnected: () => opts.log("飞书长连接已恢复"),
+          onReconnecting: () => {
+            health.connected = false;
+            opts.log("飞书长连接断开，重连中");
+          },
+          onReconnected: () => {
+            health.connected = true;
+            health.reconnects++;
+            health.lastActivityAt = Date.now();
+            opts.log("飞书长连接已恢复");
+          },
         });
         ws = client;
         client.start({ eventDispatcher: dispatcher }).catch((err: unknown) => reject(err instanceof Error ? err : new Error(String(err))));
@@ -111,7 +125,9 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
     },
     async stop() {
       ws?.close({ force: true });
+      health.connected = false;
     },
+    health: () => ({ ...health }),
     async postCard(chatId, spec, replyTo) {
       const { msg_type, content } = cardMessage(spec);
       await send(chatId, replyTo, msg_type, content);

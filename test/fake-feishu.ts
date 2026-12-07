@@ -5,6 +5,7 @@
  */
 interface WsClient {
   sendBinary(data: Uint8Array): void;
+  close(): void;
 }
 
 export interface RecordedRequest {
@@ -26,7 +27,7 @@ export interface FakeResource {
 }
 
 export interface FakeFeishuOptions {
-  /** Seconds between the client's pings, as the real gateway reports it. */
+  /** Seconds between the client's pings, as the real gateway reports it (its reconnect settings are in seconds too). */
   pingInterval?: number;
 }
 
@@ -41,6 +42,8 @@ export interface FakeFeishu {
   /** One event to every connected client, as a data frame the way the gateway sends it. */
   push(event: unknown): void;
   pingsReceived(): number;
+  /** Close every long connection, as a gateway restart does; the client is expected to find its way back. */
+  dropConnections(): void;
   stop(): Promise<void>;
 }
 
@@ -194,7 +197,7 @@ export async function startFakeFeishu(opts: FakeFeishuOptions = {}): Promise<Fak
         msg: "success",
         data: {
           URL: `ws://127.0.0.1:${server.port}/ws?device_id=fake-device&service_id=7`,
-          ClientConfig: { PingInterval: opts.pingInterval ?? 120, ReconnectCount: -1, ReconnectInterval: 120, ReconnectNonce: 30 },
+          ClientConfig: { PingInterval: opts.pingInterval ?? 120, ReconnectCount: -1, ReconnectInterval: 1, ReconnectNonce: 0 },
         },
       });
     }
@@ -282,7 +285,7 @@ export async function startFakeFeishu(opts: FakeFeishuOptions = {}): Promise<Fak
             gatewayFrame({
               method: 0,
               headers: { type: "pong" },
-              payload: JSON.stringify({ PingInterval: opts.pingInterval ?? 120, ReconnectCount: -1, ReconnectInterval: 120, ReconnectNonce: 30 }),
+              payload: JSON.stringify({ PingInterval: opts.pingInterval ?? 120, ReconnectCount: -1, ReconnectInterval: 1, ReconnectNonce: 0 }),
             }),
           );
         }
@@ -309,6 +312,9 @@ export async function startFakeFeishu(opts: FakeFeishuOptions = {}): Promise<Fak
       for (const ws of clients) ws.sendBinary(frame);
     },
     pingsReceived: () => pings,
+    dropConnections() {
+      for (const ws of clients) ws.close();
+    },
     stop: async () => {
       await server.stop(true);
     },

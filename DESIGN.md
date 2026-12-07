@@ -140,6 +140,7 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 - `EventDispatcher` 把 schema 2.0 的事件**拍平**再交给 handler（header 的字段与 event 的内容同级），`toInboundMessage` 两种形状都认。appId 必须形如 `cli_[0-9a-fA-F]{16}`，否则 `WSClient.start()` 记一条日志就返回，既不连也不报错。
 - 同一 message_id 只投递一次（5000 条的有界集合）；sender open_id 等于 bot open_id 的消息丢弃。mention 的替换规则（bot 的占位符连同两侧各一个空白换成空格、`@_all` 不进 mentions 列表）、富文本到 markdown 的每种元素、各类消息的占位符，都在 `lark-events.ts`；正文带 `@_all` 的消息照常投递（被替换的 Chat SDK 栈会丢掉它）。
 - 出站 wire：顶层 `POST /im/v1/messages?receive_id_type=chat_id`，回复 `POST /im/v1/messages/{id}/reply`；文字是 `post`（一个 `md` 元素），卡片是 `interactive` + 卡片 JSON 2.0（无正文时退化成一行 `*标题*` 的文字）；移除 reaction 先 `GET …/reactions?reaction_type=…` 找 `operator_type: "app"` 的那条再 DELETE。`emoji_type` 必须在飞书的枚举里（`lark-emoji.ts`），否则本地拒绝。
+- `ClientConfig` 里的时间都是**秒**（`PingInterval`、`ReconnectInterval`、`ReconnectNonce`；假飞书照此填，填成毫秒会让重连等上几十秒）。断开后客户端自己重连：`onReconnecting` → `onReconnected`，次数不限；只有不可恢复的错误才 `onError`，此后不再重连。bridge 的看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒处理，对账绑定终端；某条连接连续 3 次未就绪就以退出码 1 退出，交给 launchd 拉起。`rex-lark status` 的「连接：」一行是它看到的：每条飞书连接、Rex 事件流、内存。
 
 - `registerApp`（`rex-lark init` 的扫码流程）固定走 `accounts.feishu.cn`；若以后用 Lark 品牌，长连接和 REST 都要 `domain: "lark"`，因此 `domain` 进 config。
 - 飞书 `POST /im/v1/chats` 只能建普通群 → 群由用户在客户端手建并拉入 bot。

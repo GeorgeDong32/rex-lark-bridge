@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import type { InboundHandler, InboundMessage, Transport } from "../src/bridge/transport.ts";
 import type { RexCli } from "../src/bridge/rex-cli.ts";
 import type { CardSpec } from "../src/bridge/cards.ts";
+import type { TransportHealth } from "../src/bridge/transport.ts";
 import type { Database } from "bun:sqlite";
 import type { BindInput } from "../src/db.ts";
 import type { FetchedResource, ResourceRef } from "../src/bridge/lark-resources.ts";
@@ -67,6 +68,8 @@ export interface Harness {
   /** Replaces the recording fetch: the files a message's resources turn into, in the caller's order. */
   fetchResources?: (messageId: string, refs: ResourceRef[]) => Promise<FetchedResource[]>;
   botIds: Record<string, string>;
+  /** Given per profile, the recording transport reports this connection to the watchdog and to `status`. */
+  health?: Record<string, TransportHealth>;
   byProfile: Record<string, Harness["posted"]>;
   emit: (msg: InboundMessage) => Promise<void>;
   emitAs: (profile: string, msg: InboundMessage) => Promise<void>;
@@ -85,6 +88,7 @@ export function recordingTransport(h: Harness, profile: string): Transport {
       return h.chatLabels[chatId] ?? chatId;
     },
     botOpenId: async () => h.botIds[profile],
+    ...(h.health?.[profile] ? { health: () => h.health![profile]! } : {}),
     postCard: async (chatId, spec, replyTo) => void posted.cards.push({ chatId, spec, replyTo }),
     postText: async (chatId, text, replyTo) => void posted.texts.push(`${chatId}${replyTo ? ` ↩${replyTo}` : ""} ${text}`),
     react: async (chatId, messageId, emoji) => void posted.reactions.push(`${chatId} ${messageId} ${emoji}`),

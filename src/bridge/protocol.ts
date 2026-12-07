@@ -33,6 +33,10 @@ export interface BridgeStatus {
   streams?: StreamStatus[];
   /** The names of the bound chats the bridge has learned, by `profile:chatId`; a chat missing here is the CLI's to ask for. */
   chatLabels?: Record<string, string>;
+  /** What the bridge knows of itself: its memory, whether the Rex event stream is up, each Feishu connection. */
+  rssBytes?: number;
+  rexEventsConnected?: boolean;
+  health?: Record<string, import("./transport.ts").TransportHealth>;
 }
 
 export interface StatusResponse extends BridgeStatus {

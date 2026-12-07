@@ -20,8 +20,8 @@ import type { WatchEvent } from "./rex-events.ts";
 import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
 import { chatStatus } from "./status.ts";
 import { Home, LABEL_TIMEOUT_MS, pickChannel, withinMs, type Channel } from "./channels.ts";
-import type { InboxSweeper } from "./inbox.ts";
-import type { InboundMessage, Transport } from "./transport.ts";
+import { backgroundTimers, type InboxSweeper, type Timers } from "./inbox.ts";
+import type { TransportHealth, InboundMessage, Transport } from "./transport.ts";
 import { DEFAULT_PROFILE } from "../profiles.ts";
 import type { StreamStatus } from "./protocol.ts";
 
@@ -34,8 +34,18 @@ export interface BridgeDeps {
   log: (msg: string) => void;
   /** The inbox's one sweeper, told after each download and stopped with the bridge. */
   inbox?: InboxSweeper;
+  timers?: Timers;
+  /** Called when the watchdog gives up on a Feishu connection; the bridge is expected to exit and be started again. */
+  onFatal?: (reason: string) => void;
   now?: () => number;
 }
+
+/** How often the watchdog looks at the Feishu connections and at the clock. */
+export const WATCHDOG_INTERVAL_MS = 60_000;
+/** A look that comes back this much later than its interval means the machine slept in between. */
+export const SLEEP_JUMP_MS = 120_000;
+/** Looks in a row without a connection before the watchdog gives up on it. */
+export const WATCHDOG_FATAL_CHECKS = 3;
 
 export type { InjectResult } from "./rex-terminal.ts";
 
@@ -54,6 +64,10 @@ export class Bridge {
   private turns: Turns;
   private streams: StreamRegistry = createStreamRegistry();
   private now: () => number;
+  private downChecks = new Map<string, number>();
+  private lastLookAt: number | null = null;
+  private rexEventsUp = false;
+  private watchdog: unknown;
   /** open id → profile of every bot this bridge serves, so a message naming another of them can be left to it. */
   private bots = new Map<string, string>();
 
@@ -62,6 +76,8 @@ export class Bridge {
     this.terminal = createRexTerminal(deps.cli, { submitDelayMs: deps.config.submitDelayMs, submitVerifyMs: deps.config.submitVerifyMs, log: deps.log });
     this.turns = createTurns(deps.config);
     this.now = deps.now ?? (() => Date.now());
+    const timers = deps.timers ?? backgroundTimers;
+    this.watchdog = timers.set(() => void this.look(), WATCHDOG_INTERVAL_MS);
   }
 
   /** Wire every transport's inbound handler and learn each bot's open id. Call once before `start`. */
@@ -76,7 +92,11 @@ export class Bridge {
   async handle(ev: WatchEvent): Promise<void> {
     switch (ev.type) {
       case "connected":
+        this.rexEventsUp = true;
         await this.resync();
+        return;
+      case "disconnected":
+        this.rexEventsUp = false;
         return;
       case "status":
         return this.handleStatus(ev.sessionId, ev.blockId, ev.record.state, ev.record, ev.reason);
@@ -179,6 +199,48 @@ export class Bridge {
           .map((b) => [b.block_id, b]),
       ).values(),
     ];
+  }
+
+  /**
+   * One look, every minute. A clock that jumped means the machine slept: the bound tabs are reconciled, and the
+   * long connection finds its own way back (the official client notices its pings going unanswered). A connection
+   * that is still missing after `WATCHDOG_FATAL_CHECKS` looks is one nobody is reconnecting: the bridge is told to
+   * exit, and launchd starts it again.
+   */
+  private async look(): Promise<void> {
+    if (this.watchdog === undefined) return;
+    try {
+      const now = this.now();
+      if (this.lastLookAt !== null && now - this.lastLookAt > WATCHDOG_INTERVAL_MS + SLEEP_JUMP_MS) {
+        this.deps.log(`时钟跳了 ${Math.round((now - this.lastLookAt) / 1000)} 秒，按休眠唤醒处理：对账绑定终端`);
+        void this.resync();
+      }
+      this.lastLookAt = now;
+      for (const [profile, transport] of this.deps.transports) {
+        if (!transport.health) continue;
+        if (!transport.health().connected) {
+          const checks = (this.downChecks.get(profile) ?? 0) + 1;
+          this.downChecks.set(profile, checks);
+          this.deps.log(`飞书连接（${profile}）未就绪，第 ${checks} 次检查`);
+          if (checks >= WATCHDOG_FATAL_CHECKS) this.deps.onFatal?.(`飞书连接（${profile}）连续 ${checks} 次检查未就绪，退出交由 launchd 拉起`);
+        } else this.downChecks.delete(profile);
+      }
+    } catch (err) {
+      this.deps.log(`看门狗检查失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (this.watchdog !== undefined) this.watchdog = (this.deps.timers ?? backgroundTimers).set(() => void this.look(), WATCHDOG_INTERVAL_MS);
+  }
+
+  /** Each transport's connection, by profile; a transport without a connection of its own is left out. */
+  transportHealth(): Record<string, TransportHealth> {
+    const out: Record<string, TransportHealth> = {};
+    for (const [profile, transport] of this.deps.transports) if (transport.health) out[profile] = transport.health();
+    return out;
+  }
+
+  /** Whether the Rex event stream is up, as its last coming or going said. */
+  rexEventsConnected(): boolean {
+    return this.rexEventsUp;
   }
 
   async resync(): Promise<void> {
@@ -667,6 +729,8 @@ export class Bridge {
   }
 
   async stop(): Promise<void> {
+    if (this.watchdog !== undefined) (this.deps.timers ?? backgroundTimers).clear(this.watchdog);
+    this.watchdog = undefined;
     this.deps.inbox?.stop();
     this.streams.endAll("bridge 停止");
     await this.queue.dispose();

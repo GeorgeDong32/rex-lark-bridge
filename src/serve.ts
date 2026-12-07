@@ -23,6 +23,8 @@ export interface ServeBridgeDeps {
   /** What `rex-lark status` reports: every connected identity, and the default one's bot name. */
   identity: { name: string; botName?: string }[];
   sockPath: string;
+  /** Called when the watchdog gives up on a Feishu connection. */
+  onFatal?: (reason: string) => void;
 }
 
 /**
@@ -35,7 +37,7 @@ export async function serveBridge(
 ): Promise<{ bridge: Bridge; done: Promise<void>; stop(): Promise<void> }> {
   const { db, config, cli, transports, log } = deps;
   const inbox = createInboxSweeper({ dir: inboxDir(), maxBytes: config.inboxMaxBytes, onLog: log });
-  const bridge = new Bridge({ db, config, cli, transports, log, inbox });
+  const bridge = new Bridge({ db, config, cli, transports, log, inbox, onFatal: deps.onFatal });
   await bridge.bindInbound();
   const startedAt = new Date().toISOString();
   const botName = deps.identity.find((c) => c.name === DEFAULT_PROFILE)?.botName;
@@ -52,6 +54,9 @@ export async function serveBridge(
           profiles: deps.identity,
           streams: bridge.streamStatuses(),
           chatLabels: bridge.chatLabels(),
+          rssBytes: process.memoryUsage().rss,
+          rexEventsConnected: bridge.rexEventsConnected(),
+          health: bridge.transportHealth(),
         };
       },
       send: (b) =>
@@ -143,20 +148,55 @@ export async function startBridge(dryRun: boolean, log: (msg: string) => void): 
     if (botName) log(`bot（${profile}）：${botName}`);
     connected.push({ name: profile, botName });
   }
-  const served = await serveBridge({ db, config, cli, transports, log, identity: connected, sockPath: sockPath() }, { watch: true, dryRun }).catch(
-    (err: unknown) => {
-      if (err instanceof SocketInUseError) {
-        log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
-        return null;
-      }
-      throw err;
+  let giveUp: (code: number) => void = () => undefined;
+  const served = await serveBridge(
+    {
+      db,
+      config,
+      cli,
+      transports,
+      log,
+      identity: connected,
+      sockPath: sockPath(),
+      onFatal: (reason) => {
+        log(reason);
+        giveUp(1);
+      },
     },
-  );
+    { watch: true, dryRun },
+  ).catch((err: unknown) => {
+    if (err instanceof SocketInUseError) {
+      log(`已有 bridge 在运行或 socket 被占用（${err.message}）；两个实例会分摊飞书事件并重复注入，先停掉它`);
+      return null;
+    }
+    throw err;
+  });
   if (!served) return 1;
-  const stop = () => void served.stop();
+  return runUntilStopped(served, (stop) => void (giveUp = stop));
+}
+
+/**
+ * Serve until SIGINT, SIGTERM, or the watchdog giving up on a Feishu connection, which is the one way out with
+ * a non-zero exit code: launchd then starts the bridge again. The exit code is what `rex-lark start` returns.
+ */
+export async function runUntilStopped(
+  served: { done: Promise<void>; stop(): Promise<void> },
+  registerGiveUp: (stop: (code: number) => void) => void,
+): Promise<number> {
+  let exitCode = 0;
+  const stop = (code = 0) => {
+    exitCode = code;
+    void served.stop();
+  };
+  registerGiveUp(stop);
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  await served.done;
-  await served.stop();
-  return 0;
+  try {
+    await served.done;
+    await served.stop();
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+  return exitCode;
 }

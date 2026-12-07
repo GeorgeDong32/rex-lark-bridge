@@ -764,4 +764,37 @@ describe("the direct transport against the fake Feishu, as the Chat SDK transpor
       { name: "fetchResources", call: (t) => t.fetchResources!("om_im", [{ type: "image", fileKey: "img_v3_abc" }]) },
     ]);
   }, 60_000);
+
+  test("the transport says whether it is connected, when Feishu last spoke to it, and how often it had to find its way back", async () => {
+    const fake = await startFakeFeishu();
+    const inboxDir = mkdtempSync(join(tmpdir(), "rlb-lark-health-"));
+    const logs: string[] = [];
+    const t = createLarkDirectTransport({
+      appId: "cli_0000000000BEEF01",
+      appSecret: "sec",
+      domain: fake.domain as never,
+      userName: "fake-bot",
+      inboxDir,
+      log: (m) => void logs.push(m),
+    });
+    try {
+      await t.start();
+      expect(t.health!()).toMatchObject({ connected: true, reconnects: 0 });
+      const readyAt = t.health!().lastActivityAt!;
+      await Bun.sleep(10);
+      fake.push(messageEvent({ message_id: "om_h1", content: JSON.stringify({ text: "hi" }) }));
+      await Bun.sleep(120);
+      const spokeAt = t.health!().lastActivityAt!;
+      expect(spokeAt).toBeGreaterThan(readyAt); // the event itself counts as activity
+      fake.dropConnections();
+      for (let i = 0; i < 150 && fake.wsConnections() === 0; i++) await Bun.sleep(20);
+      await Bun.sleep(150);
+      expect(t.health!()).toMatchObject({ connected: true, reconnects: 1 });
+      expect(t.health!().lastActivityAt!).toBeGreaterThan(spokeAt);
+      expect(logs).toEqual(expect.arrayContaining(["飞书长连接断开，重连中", "飞书长连接已恢复"]));
+    } finally {
+      await t.stop();
+      await fake.stop();
+    }
+  }, 30_000);
 });

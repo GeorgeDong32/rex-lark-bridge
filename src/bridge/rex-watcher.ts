@@ -11,7 +11,7 @@ export interface WatchOptions {
   signal: AbortSignal;
 }
 
-/** Emits `connected` on every (re)connect so the bridge can resync; reconnects forever until aborted. */
+/** Emits `connected` on every (re)connect so the bridge can resync, and `disconnected` when the stream is lost; reconnects for ever until aborted. */
 export async function* watchRexEvents(cli: RexCli, opts: WatchOptions): AsyncGenerator<WatchEvent> {
   let attempt = 0;
   while (!opts.signal.aborted) {
@@ -28,6 +28,7 @@ export async function* watchRexEvents(cli: RexCli, opts: WatchOptions): AsyncGen
       opts.log(`rex events 异常: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (opts.signal.aborted) return;
+    yield { type: "disconnected" };
     if (Date.now() - started > STABLE_AFTER_MS) attempt = 0;
     const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]!;
     attempt++;

@@ -1,6 +1,8 @@
 import { createLineSplitter } from "../src/bridge/rex-cli.ts";
 import { describe, expect, test } from "bun:test";
 import { parseEventLine } from "../src/bridge/rex-events.ts";
+import { watchRexEvents } from "../src/bridge/rex-watcher.ts";
+import type { RexCli } from "../src/bridge/rex-cli.ts";
 
 const lines = (await Bun.file(new URL("./fixtures/rex-events.jsonl", import.meta.url)).text()).split("\n").filter((l) => l.trim());
 
@@ -69,4 +71,28 @@ describe("createLineSplitter", () => {
     expect(ls.push("y\nnext\n")).toEqual(["next"]); // the tail before the newline is dropped
     expect(ls.end()).toBe("");
   });
+});
+
+describe("watchRexEvents", () => {
+  test("it announces the stream coming up, passes status events through, and announces the stream going down before it looks for it again", async () => {
+    let rounds = 0;
+    const cli = {
+      events: async function* () {
+        rounds++;
+        yield lines[0]!;
+        yield lines[1]!;
+      },
+    } as unknown as RexCli;
+    const logs: string[] = [];
+    const controller = new AbortController();
+    const watch = watchRexEvents(cli, { log: (m) => void logs.push(m), signal: controller.signal });
+    expect((await watch.next()).value).toEqual({ type: "connected" });
+    expect((await watch.next()).value).toMatchObject({ type: "status" });
+    expect((await watch.next()).value).toMatchObject({ type: "status" });
+    expect((await watch.next()).value).toEqual({ type: "disconnected" });
+    controller.abort(); // rather than wait out the second pause before it looks for the stream again
+    expect((await watch.next()).done).toBe(true);
+    expect(logs).toEqual(["rex events 流结束", "rex events 断开，1000ms 后重连"]);
+    expect(rounds).toBe(1);
+  }, 10_000);
 });

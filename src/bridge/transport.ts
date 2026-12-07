@@ -20,6 +20,16 @@ export interface InboundMessage {
 export type InboundHandler = (msg: InboundMessage) => Promise<void>;
 
 /** What the bridge needs from a chat platform; implemented by the Lark transport and the dry-run console. */
+/** What a transport knows of its own connection: for the watchdog and `rex-lark status`. */
+export interface TransportHealth {
+  connected: boolean;
+  /** When Feishu last spoke on the connection: an event arrived, or the connection came up. */
+  lastActivityAt?: number;
+  /** Connections made again after the first one. */
+  reconnects: number;
+  lastError?: string;
+}
+
 export interface Transport {
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -35,6 +45,7 @@ export interface Transport {
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */
   fetchResources?(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
   /** `rex-lark reply --file`: upload a local file and post it as an image / file message. */
+  health?(): TransportHealth;
   postFile?(chatId: string, path: string, meta?: UploadMeta): Promise<{ kind: "image" | "file"; name: string }>;
   /** Bot name as Feishu shows it; absent on transports that cannot look it up. */
   botName?(): Promise<string | undefined>;

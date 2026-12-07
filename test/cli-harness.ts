@@ -7,9 +7,12 @@ import { DEFAULT_CONFIG, sockPath, type Config } from "../src/config.ts";
 import { serveBridge } from "../src/serve.ts";
 import type { Bridge } from "../src/bridge/bridge.ts";
 import { BLOCK, BLOCK2, CLOCK0, fakeCli, recordingTransport, type Harness, seed } from "./harness.ts";
+import type { TransportHealth } from "../src/bridge/transport.ts";
 
 export interface HarnessOptions {
   profiles?: string[];
+  /** The connection each recording transport reports; changed per profile afterwards to move the watchdog. */
+  health?: Record<string, TransportHealth>;
   bindings?: (InjectBindingInput | StreamBindingInput)[];
   config?: Partial<Config>;
 }
@@ -52,6 +55,7 @@ export async function startHarness(opts: HarnessOptions = {}) {
     chatLabels: {},
     labelLookups: [],
     botIds: {},
+    health: opts.health,
     emit: async () => undefined,
     emitAs: async () => undefined,
   };

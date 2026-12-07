@@ -227,6 +227,15 @@ describe("listen's end semantics", () => {
     }
   });
 
+  test("status says what the bridge knows of itself: each Feishu connection, the Rex event stream, its memory", async () => {
+    running = await startHarness({ bindings: [], health: { rex: { connected: true, reconnects: 0 } } });
+    const first = (await cli(["status"])).out.join("\n");
+    expect(first).toContain("连接：rex ✓ · rex 事件流 ✗ · 内存 ");
+    expect(first).toMatch(/内存 \d+ MiB/);
+    running.h.health!.rex = { connected: false, reconnects: 2, lastError: "boom" };
+    expect((await cli(["status"])).out.join("\n")).toContain("连接：rex ✗（重连 2）（boom） · rex 事件流 ✗ · 内存 ");
+  });
+
   test("status shows a chat's name as soon as the bridge has learned it; a chat Feishu does not name stays an id", async () => {
     running = await startHarness({ bindings: [tab("oc_named", BLOCK, "research"), tab("oc_unnamed", BLOCK2, "other")] });
     running.h.chatLabels.oc_named = "Research";
