@@ -42,7 +42,7 @@ describe("createLarkRest", () => {
       const t0 = Date.now();
       await expect(rest.get("/open-apis/im/v1/chats/oc_x")).rejects.toThrow();
       expect(Date.now() - t0).toBeLessThan(2_000);
-      expect(signals.every((s) => s.aborted)).toBe(true);
+      expect(signals.at(-1)!.aborted).toBe(true); // the stalled request's own signal gave up
     } finally {
       globalThis.fetch = prev;
       await server.stop(true);

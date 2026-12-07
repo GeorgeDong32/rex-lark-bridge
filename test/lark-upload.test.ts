@@ -50,6 +50,9 @@ describe("createUploader", () => {
       get: async () => {
         throw new Error("unused");
       },
+      delete: async () => {
+        throw new Error("unused");
+      },
       botName: async () => undefined,
     };
     try {

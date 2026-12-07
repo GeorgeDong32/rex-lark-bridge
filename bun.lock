@@ -8,6 +8,7 @@
         "@chat-adapter/state-memory": "4.45.0",
         "@larksuite/channel": "0.7.1",
         "@larksuite/vercel-chat-adapter": "0.3.0",
+        "@larksuiteoapi/node-sdk": "1.77.0",
         "chat": "4.45.0",
         "qrcode-terminal": "0.12.0",
       },

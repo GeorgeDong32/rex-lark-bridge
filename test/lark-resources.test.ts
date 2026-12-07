@@ -17,6 +17,9 @@ function fakeRest(byKey: Record<string, () => Response>): LarkRest & { calls: st
     },
     postForm: async () => new Response(null, { status: 500 }),
     postJson: async () => new Response(null, { status: 500 }),
+    delete: async () => {
+      throw new Error("unused");
+    },
     botName: async () => "Rex",
   };
 }

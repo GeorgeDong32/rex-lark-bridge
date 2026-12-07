@@ -11,6 +11,7 @@ export interface LarkRest {
   get(path: string): Promise<Response>;
   postForm(path: string, form: FormData): Promise<Response>;
   postJson(path: string, body: unknown): Promise<Response>;
+  delete(path: string): Promise<Response>;
   /** The bot as Feishu shows it (the app name), so `rex-lark bind` can name it. */
   botName(): Promise<string | undefined>;
 }
@@ -22,7 +23,7 @@ export function createLarkRest(
   opts: { appId: string; appSecret: string; domain: LarkDomain },
   timeouts: { requestMs?: number; uploadMs?: number } = {},
 ): LarkRest {
-  const base = opts.domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
+  const base = /^https?:\/\//.test(opts.domain) ? opts.domain : opts.domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
   const requestMs = timeouts.requestMs ?? REST_TIMEOUT_MS.request;
   const uploadMs = timeouts.uploadMs ?? REST_TIMEOUT_MS.upload;
   let token: { value: string; expiresAt: number } | null = null;
@@ -47,6 +48,7 @@ export function createLarkRest(
     get: (path) => send(path, {}, requestMs),
     postForm: (path, form) => send(path, { method: "POST", body: form }, uploadMs),
     postJson: (path, body) => send(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, requestMs),
+    delete: (path) => send(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" }, requestMs),
     async botName() {
       const body = (await (await rest.get("/open-apis/bot/v3/info")).json()) as { bot?: { app_name?: string } };
       return body.bot?.app_name || undefined;

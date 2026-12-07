@@ -119,7 +119,8 @@ rex-lark bind --profile assistant                                     # 在要�
 | `notifyBlockClosed`                   | `true`                                         | 终端关闭时发「👋 终端已退出，绑定已解除」                                                 |
 | `debounceMs`                          | `800`                                          | 同一终端新状态替换待发旧状态的窗口                                                        |
 | `tailLines` / `maxLines` / `maxChars` | `30` / `40` / `1200`                           | blocked 卡片截屏尾部的行数与字数上限                                                      |
-| `domain`                              | `feishu`                                       | adapter 品牌；Lark 品牌改 `lark`                                                          |
+| `domain`                              | `feishu`                                       | 飞书品牌；Lark 品牌改 `lark`                                                              |
+| `larkTransport`                       | `sdk`                                          | 飞书接入实现：`direct`（官方长连接 + 自带 REST）或 `sdk`（Chat SDK，回退用）              |
 
 ## 开发
 

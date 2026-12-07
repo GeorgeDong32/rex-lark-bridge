@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newBindCode, normalizeCode, normalizeInboundText, parseCommand } from "../src/bridge/commands.ts";
 import { workspaceRoot } from "../src/bridge/rex-terminal.ts";
-import { stripResourcePlaceholders } from "../src/bridge/lark.ts";
+import { stripResourcePlaceholders } from "../src/bridge/lark-events.ts";
 
 describe("workspaceRoot", () => {
   test("walks up to .git, else the cwd itself", () => {

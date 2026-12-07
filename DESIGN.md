@@ -12,7 +12,7 @@
 2. **状态通知**：被绑定终端进入 `blocked` 并持续一阵后群里收到一张卡片（标题、`record.msg`、截屏尾部）；一轮正常结束（`done`）发一行 `✅ Done`——飞书发起的轮次必发，本地发起的轮次仅本机 `monitor on` 时发；`error` 可配。
 3. **手机 → 终端**：群里任意一条消息（不需要 @）注入被绑定终端，文字带 `【rex-lark 飞书投递】` 来源模板，成功后贴 OK 反应（agent 回复后撤掉）。
 4. **终端 → 手机**：agent 用 `rex-lark reply` 把回答发回该群（经本机 Unix socket 交给 bridge）。
-5. **一机一 bot 为默认，多身份可选**：默认身份 `rex` 用 `rex-lark init` 扫码创建的飞书应用；其他 profile 各有自己的飞书应用，bridge 为每个 profile 开一条 websocket。所有飞书交互经 Vercel Chat SDK 的 `@larksuite/vercel-chat-adapter`，不调飞书原生 API；所有 Rex 操作经 `rex` CLI。
+5. **一机一 bot 为默认，多身份可选**：默认身份 `rex` 用 `rex-lark init` 扫码创建的飞书应用；其他 profile 各有自己的飞书应用，bridge 为每个 profile 开一条 websocket。飞书入站走官方长连接（`@larksuiteoapi/node-sdk` 的 `WSClient`），出站走自带的 REST adapter；被替换的 Chat SDK transport 以 `larkTransport: "sdk"` 保留为回退，`test/lark-differential.test.ts` 在同一个假飞书上证明两者逐事件、逐请求一致；所有 Rex 操作经 `rex` CLI。
 6. **可单测、可 dry-run**：纯函数与编排有 `bun test`；`start --dry-run` 不连飞书也能跑通出站流水线。
 
 ### 手动验收（代码测不到的部分）
@@ -55,23 +55,23 @@ rex-lark reply/notify ──(unix sock)──► serveBridge ──► bridge �
 rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge ◄── stream 绑定的入站
 ```
 
-| 文件（`src/`）                                                                             | 职责                                                                                                                                                                       |
-| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cli.ts`                                                                                   | 子命令的参数解析、组装依赖和打印；`serveBridge` 是 socket ↔ bridge 的唯一 adapter（`cmdStart` 与测试 harness 共用）；入口在 `import.meta.main` 下，测试直接调 `main(argv)` |
-| `config.ts`                                                                                | `~/.config/rex-lark/config.json` 读写、默认值、校验；凭据只从 env 读                                                                                                       |
-| `db.ts`                                                                                    | `bun:sqlite` 打开、建表与迁移链；`Bindings.bind` 是绑定产生的唯一入口；pending_binds / block_state / settings 的 CRUD                                                      |
-| `bridge/protocol.ts`                                                                       | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处）；`SendRequest` 是互斥的判别联合，`parseSendRequest` 是唯一检查请求形状的地方                          |
-| `bridge/local-server.ts`                                                                   | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`、`GET /v1/inbound`（流）、`POST /v1/unbind`；启动前探测 socket 防多实例                          |
-| `bridge/bridge.ts`                                                                         | 编排：watcher 事件 → 绑定过滤 → 队列 → Turn 判决 → 渲染 → 发送；入站 → 命令或经 RexTerminal 注入；agent 消息；monitor 开关与广播；stream 监听者                            |
-| `bridge/turn.ts`                                                                           | 谁发起了这一轮、轮次结束要不要发 Done——规则只在这里                                                                                                                        |
-| `bridge/notify-queue.ts`                                                                   | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked；blocked 要持续一阵才发                                                                               |
-| `bridge/stream.ts`                                                                         | stream 绑定的注册表：监听者槽位、离线缓存、帧编码                                                                                                                          |
-| `bridge/rex-watcher.ts` / `rex-events.ts`                                                  | `rex events --all --json` 的拉起、重连、解包                                                                                                                               |
-| `bridge/rex-terminal.ts` / `rex-cli.ts`                                                    | Rex CLI 的唯一 spawn 点：注入配方、存活与归属校验、工作区判定                                                                                                              |
-| `bridge/lark.ts` / `lark-rest.ts` / `lark-upload.ts` / `lark-resources.ts`                 | 飞书 transport：adapter 装配、REST（唯一出口，按 profile 缓存 tenant token）、上传、附件下载                                                                               |
-| `bridge/cards.ts` / `capture-clean.ts`                                                     | 卡片渲染与截屏尾部清洗                                                                                                                                                     |
-| `bridge/commands.ts` / `bind.ts` / `channels.ts` / `inbox.ts` / `status.ts` / `console.ts` | 聊天命令、bind 码、渠道寻址与群名、附件目录、status 输出、dry-run transport                                                                                                |
-| `skill/SKILL.md`                                                                           | 给 agent 的约定：前缀的含义、状态卡自动、绑定/离开/汇报怎么做；flag 以 `--help` 为准                                                                                       |
+| 文件（`src/`）                                                                                                                                                    | 职责                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cli.ts`                                                                                                                                                          | 子命令的参数解析、组装依赖和打印；`serveBridge` 是 socket ↔ bridge 的唯一 adapter（`cmdStart` 与测试 harness 共用）；入口在 `import.meta.main` 下，测试直接调 `main(argv)` |
+| `config.ts`                                                                                                                                                       | `~/.config/rex-lark/config.json` 读写、默认值、校验；凭据只从 env 读                                                                                                       |
+| `db.ts`                                                                                                                                                           | `bun:sqlite` 打开、建表与迁移链；`Bindings.bind` 是绑定产生的唯一入口；pending_binds / block_state / settings 的 CRUD                                                      |
+| `bridge/protocol.ts`                                                                                                                                              | 本地 socket 的路由与请求/响应类型（server 与 client 共用的唯一出处）；`SendRequest` 是互斥的判别联合，`parseSendRequest` 是唯一检查请求形状的地方                          |
+| `bridge/local-server.ts`                                                                                                                                          | Unix socket server：`GET /v1/status`、`POST /v1/send`、`POST /v1/monitor`、`GET /v1/inbound`（流）、`POST /v1/unbind`；启动前探测 socket 防多实例                          |
+| `bridge/bridge.ts`                                                                                                                                                | 编排：watcher 事件 → 绑定过滤 → 队列 → Turn 判决 → 渲染 → 发送；入站 → 命令或经 RexTerminal 注入；agent 消息；monitor 开关与广播；stream 监听者                            |
+| `bridge/turn.ts`                                                                                                                                                  | 谁发起了这一轮、轮次结束要不要发 Done——规则只在这里                                                                                                                        |
+| `bridge/notify-queue.ts`                                                                                                                                          | 防抖：同一终端的新状态替换待发的旧状态；`working` 取消待发的 blocked；blocked 要持续一阵才发                                                                               |
+| `bridge/stream.ts`                                                                                                                                                | stream 绑定的注册表：监听者槽位、离线缓存、帧编码                                                                                                                          |
+| `bridge/rex-watcher.ts` / `rex-events.ts`                                                                                                                         | `rex events --all --json` 的拉起、重连、解包                                                                                                                               |
+| `bridge/rex-terminal.ts` / `rex-cli.ts`                                                                                                                           | Rex CLI 的唯一 spawn 点：注入配方、存活与归属校验、工作区判定                                                                                                              |
+| `bridge/lark-direct.ts` / `lark-events.ts` / `lark-emoji.ts` / `lark-rest.ts` / `lark-upload.ts` / `lark-resources.ts`（`lark.ts` 是回退用的 Chat SDK transport） | 飞书 transport：长连接与 REST 的装配、事件到消息的转换（原 `@larksuite/channel` 的 normalize 逐条移植）、REST（唯一出口，按 profile 缓存 tenant token）、上传、附件下载    |
+| `bridge/cards.ts` / `capture-clean.ts`                                                                                                                            | 卡片渲染与截屏尾部清洗                                                                                                                                                     |
+| `bridge/commands.ts` / `bind.ts` / `channels.ts` / `inbox.ts` / `status.ts` / `console.ts`                                                                        | 聊天命令、bind 码、渠道寻址与群名、附件目录、status 输出、dry-run transport                                                                                                |
+| `skill/SKILL.md`                                                                                                                                                  | 给 agent 的约定：前缀的含义、状态卡自动、绑定/离开/汇报怎么做；flag 以 `--help` 为准                                                                                       |
 
 ## 4. 为什么这样设计
 
@@ -135,7 +135,14 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 - 客户端中断与流的 `cancel()` 都会触发（SIGKILL 也能感知）；`fetch(url, { unix: sockPath })` 可直连 Unix socket。
 - 测试进程里运行时 `set` 的 `process.env.X`，默认的 `Bun.spawn` 子进程没有继承——要传就显式 `env: { ...process.env, X }`。
 
-### Chat SDK / adapter（chat 4.45.0、@larksuite/vercel-chat-adapter 0.3.0，读源码核实）
+### 飞书长连接（@larksuiteoapi/node-sdk 1.77.0，读源码核实）
+
+- 握手：`POST {domain}/callback/ws/endpoint`，体 `{AppID, AppSecret}`，答 `{URL, ClientConfig{PingInterval, ReconnectCount, …}}`；URL 是明文 `ws://` / `wss://`。帧是 protobuf `pbbp2.Frame`（SeqID、LogID、service、method、headers、payload）：客户端每 PingInterval 秒发 ping（method 0，header `type: ping`），服务端回 pong；事件是 method 1、header `type: event`，按 `sum` / `seq` 分片合并后交给 `EventDispatcher`。
+- `EventDispatcher` 把 schema 2.0 的事件**拍平**再交给 handler（header 的字段与 event 的内容同级），`toInboundMessage` 两种形状都认。appId 必须形如 `cli_[0-9a-fA-F]{16}`，否则 `WSClient.start()` 记一条日志就返回，既不连也不报错。
+- 旧栈对同一 message_id 只投递一次，direct 用 5000 条的有界集合做同样的事；sender open_id 等于 bot open_id 的消息丢弃。mention 的替换规则（bot 的占位符连同两侧各一个空白换成空格、`@_all` 不进 mentions 列表）、富文本到 markdown 的每种元素、各类消息的占位符，都照 `@larksuite/channel` 的 normalize 移植，差分测试是证据。
+- 出站 wire：顶层 `POST /im/v1/messages?receive_id_type=chat_id`，回复 `POST /im/v1/messages/{id}/reply`；文字是 `post`（一个 `md` 元素），卡片是 `interactive` + 卡片 JSON 2.0（无正文时退化成一行 `*标题*` 的文字）；移除 reaction 先 `GET …/reactions?reaction_type=…` 找 `operator_type: "app"` 的那条再 DELETE。`emoji_type` 必须在飞书的枚举里（`lark-emoji.ts`），否则本地拒绝。
+
+### Chat SDK / adapter（仅 `larkTransport: "sdk"`；chat 4.45.0、@larksuite/vercel-chat-adapter 0.3.0，读源码核实）
 
 - `createLarkAdapter({ appId, appSecret, domain })`；`new Chat({ userName, adapters: { lark }, state: createMemoryState(), concurrency: "concurrent" })`，其中 `createMemoryState` 来自 `@chat-adapter/state-memory`（`chat` 不导出它，`state` 为必填）；`chat.initialize()` 打开 WS 并常驻。
 - 卡片组件是 `Card` / `CardText` / `codeBlock(value, lang?)`；`chat/jsx-runtime` 提供 JSX runtime，渲染为卡片 JSON 2.0。

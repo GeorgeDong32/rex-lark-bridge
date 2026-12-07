@@ -12,6 +12,7 @@ import { createRexTerminal } from "./bridge/rex-terminal.ts";
 import { SocketInUseError, startLocalServer } from "./bridge/local-server.ts";
 import { createBridgeClient } from "./bridge/bridge-client.ts";
 import { createConsoleTransport } from "./bridge/console.ts";
+import { createLarkDirectTransport } from "./bridge/lark-direct.ts";
 import { createLarkTransport } from "./bridge/lark.ts";
 import { createLarkRest } from "./bridge/lark-rest.ts";
 import { Home, chatLabelFrom, withinMs } from "./bridge/channels.ts";
@@ -416,7 +417,7 @@ async function cmdStart(dryRun: boolean): Promise<number> {
       connected.push({ name: profile });
       continue;
     }
-    const transport = createLarkTransport({
+    const transport = (config.larkTransport === "direct" ? createLarkDirectTransport : createLarkTransport)({
       ...profiles.get(profile)!,
       domain: config.domain,
       userName: profile === DEFAULT_PROFILE ? (process.env.LARK_BOT_USERNAME ?? "rex-lark") : profile,

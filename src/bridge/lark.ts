@@ -7,6 +7,9 @@ import { createResourceFetcher, type ResourceRef } from "./lark-resources.ts";
 import { createUploader } from "./lark-upload.ts";
 import { createLarkRest } from "./lark-rest.ts";
 import { chatLabelFrom, createChatLabels } from "./channels.ts";
+import { stripResourcePlaceholders } from "./lark-events.ts";
+
+export { stripResourcePlaceholders };
 import type { InboundHandler, InboundMessage, Transport } from "./transport.ts";
 
 /** The SDK's thread grammar: `lark:{chatId}:{rootIdOrMessageId}`, an empty root meaning a top-level post. */
@@ -18,15 +21,6 @@ function parseThreadId(id: string): { chatId: string; rootId: string } | null {
   const parts = id.split(":");
   if (parts.length !== 3 || parts[0] !== "lark" || !parts[1]) return null;
   return { chatId: parts[1]!, rootId: parts[2]! };
-}
-
-/** Strip the channel's placeholders for resources (`![image](key)`, `<file key=… name=…/>`) from the text. */
-export function stripResourcePlaceholders(text: string): string {
-  return text
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/<(?:file|audio|video|img|media)[^>]*\/>/g, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
 }
 
 export interface LarkTransportOptions {
