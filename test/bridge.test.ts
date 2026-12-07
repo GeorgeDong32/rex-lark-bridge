@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { openDb, Bindings, BlockState, Monitor, PendingBinds } from "../src/db.ts";
+import { openDb, Bindings, BlockState, Monitor, Outbox, OUTBOX_LIFETIME_MS, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { Bridge, type BridgeDeps } from "../src/bridge/bridge.ts";
 import { requestBind } from "../src/bridge/bind.ts";
@@ -752,6 +752,32 @@ describe("Bridge channels (one tab, several chats: home is the default, --to nam
   });
 });
 
+/** Timers a test fires by hand; each is cleared by its own handle, as a real one is. Firing moves the clock to the timer's time. */
+function handTimers(clock: { now: number }) {
+  const queue: { id: number; fn: () => void; at: number }[] = [];
+  let next = 1;
+  const timers = {
+    set: (fn: () => void, ms: number) => {
+      const id = next++;
+      queue.push({ id, fn, at: clock.now + ms });
+      return id;
+    },
+    clear: (handle: unknown) =>
+      void queue.splice(
+        queue.findIndex((t) => t.id === handle),
+        1,
+      ),
+  };
+  /** Fire the timer at index `i`, optionally `lateBy` milliseconds: as when the machine slept through it. */
+  const fire = async (i = 0, lateBy = 0) => {
+    const timer = queue.splice(i, 1)[0]!;
+    clock.now = timer.at + lateBy;
+    timer.fn();
+    for (let k = 0; k < 5; k++) await Promise.resolve();
+  };
+  return { timers, queue, fire };
+}
+
 describe("Bridge channels: a tab with one channel behaves exactly as before", () => {
   test("inbound, reply, notify and status cards make no label lookup and keep the plain prefix", async () => {
     const { h, bridge, db } = await setup();
@@ -1043,32 +1069,6 @@ describe("one tab, several chats", () => {
 });
 
 describe("Bridge watchdog", () => {
-  /** Timers a test fires by hand; each is cleared by its own handle, as a real one is. Firing moves the clock to the timer's time. */
-  function handTimers(clock: { now: number }) {
-    const queue: { id: number; fn: () => void; at: number }[] = [];
-    let next = 1;
-    const timers = {
-      set: (fn: () => void, ms: number) => {
-        const id = next++;
-        queue.push({ id, fn, at: clock.now + ms });
-        return id;
-      },
-      clear: (handle: unknown) =>
-        void queue.splice(
-          queue.findIndex((t) => t.id === handle),
-          1,
-        ),
-    };
-    /** Fire the timer at index `i`, optionally `lateBy` milliseconds: as when the machine slept through it. */
-    const fire = async (i = 0, lateBy = 0) => {
-      const timer = queue.splice(i, 1)[0]!;
-      clock.now = timer.at + lateBy;
-      timer.fn();
-      for (let k = 0; k < 5; k++) await Promise.resolve();
-    };
-    return { timers, queue, fire };
-  }
-
   test("a minute between looks: three looks in a row without a connection stop the bridge, one with a connection starts the count over", async () => {
     const clock = { now: CLOCK0 };
     const { timers, queue, fire } = handTimers(clock);
@@ -1148,5 +1148,133 @@ describe("Bridge watchdog", () => {
     await bridge.handle({ type: "disconnected" });
     expect(bridge.rexEventsConnected()).toBe(false);
     await bridge.stop();
+  });
+});
+
+describe("Bridge outbox", () => {
+  test("a blocked card Feishu could not take is kept and sent on the next round, and the state is marked notified only then", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, queue, fire } = handTimers(clock);
+    let refuseNext = true;
+    const { h, bridge, db } = await setup(
+      {},
+      {},
+      true,
+      false,
+      [DEFAULT_PROFILE],
+      clock,
+      (t) => ({
+        ...t,
+        postCard: async (...args: Parameters<Transport["postCard"]>) => {
+          if (refuseNext) {
+            refuseNext = false;
+            throw new Error("发消息：503 system busy");
+          }
+          return t.postCard(...args);
+        },
+      }),
+      { timers },
+    );
+    await bridge.handle(status("blocked", "2026-11-25T10:00:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toEqual([]);
+    expect(h.logs.join("\n")).toContain("blocked 卡片未发出，已排队补发：发消息：503 system busy");
+    const kept = Outbox.due(db, clock.now);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ profile: DEFAULT_PROFILE, chatId: CHAT, blockId: BLOCK, updatedAt: "2026-11-25T10:00:00.000000+08:00" });
+    expect(kept[0]!.spec.title).toContain("⛔ blocked");
+    expect(BlockState.get(db, BLOCK)?.last_notified_at).toBeNull();
+    expect(queue).toHaveLength(2); // the watchdog's look, and the round that will try the card again
+    await fire(1); // fifteen seconds later
+    expect(h.posted.cards).toHaveLength(1);
+    expect(h.posted.cards[0]!.spec.title).toContain("⛔ blocked");
+    expect(h.logs.at(-1)).toMatch(/^已发送 blocked → .*（补发）/);
+    expect(Outbox.pending(db)).toBe(0);
+    expect(BlockState.get(db, BLOCK)?.last_notified_at).toBe("2026-11-25T10:00:00.000000+08:00");
+    expect(queue).toHaveLength(1); // nothing left to try: no round is armed
+    await bridge.stop();
+    expect(queue).toHaveLength(0);
+  });
+
+  test("cards kept by an earlier run get their round on the next start: one Feishu refuses again waits for the round after; one that outlived its half hour is given up with a log line", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, queue, fire } = handTimers(clock);
+    const { h, bridge, db } = await setup({}, {}, true, false, [DEFAULT_PROFILE], clock, undefined, { timers });
+    await bridge.stop(); // the earlier run
+    queue.length = 0;
+    const kept = (paragraphs: string[], log: string, at: number) =>
+      void Outbox.add(
+        db,
+        { profile: DEFAULT_PROFILE, chatId: CHAT, spec: { paragraphs }, log, blockId: BLOCK, updatedAt: "2026-11-25T10:00:00.000000+08:00" },
+        at,
+      );
+    kept(["kept first"], "已发送 blocked → first", clock.now);
+    kept(["kept second"], "已发送 blocked → second", clock.now);
+    kept(["too old"], "已发送 blocked → old", clock.now - OUTBOX_LIFETIME_MS - 1);
+    const t = recordingTransport(h, DEFAULT_PROFILE);
+    let refuseNext = true;
+    const again = new Bridge({
+      db,
+      config: { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host" },
+      cli: fakeCli(),
+      transports: new Map([
+        [
+          DEFAULT_PROFILE,
+          {
+            ...t,
+            postCard: async (...args: Parameters<Transport["postCard"]>) => {
+              if (refuseNext) {
+                refuseNext = false;
+                throw new Error("still down");
+              }
+              return t.postCard(...args);
+            },
+          },
+        ],
+      ]),
+      log: (m) => void h.logs.push(m),
+      now: () => clock.now,
+      timers,
+    });
+    expect(queue).toHaveLength(2); // the watchdog's look, and the round the cards kept by the earlier run asked for
+    await fire(1);
+    expect(h.posted.cards.map((c) => c.spec.paragraphs)).toEqual([["kept second"]]); // the round's very first try is the one Feishu refuses
+    expect(h.logs.join("\n")).toContain("已发送 blocked → second（补发）");
+    expect(h.logs.join("\n")).toContain("补发未成功（第 1 次）：still down");
+    expect(h.logs.join("\n")).toContain("已放弃补发：超过 30 分钟的卡片 1 张");
+    expect(Outbox.pending(db)).toBe(1);
+    expect(Outbox.due(db, clock.now + 1)).toEqual([]); // the refused one is not due again before its quarter of an hour
+    expect(queue).toHaveLength(2);
+    await fire(1);
+    expect(h.posted.cards.map((c) => c.spec.paragraphs)).toEqual([["kept second"], ["kept first"]]);
+    expect(Outbox.pending(db)).toBe(0);
+    expect(queue).toHaveLength(1);
+    await again.stop();
+    expect(queue).toHaveLength(0);
+  });
+
+  test("a Done card Feishu could not take is not kept: a Done arriving an hour late is noise", async () => {
+    const { h, bridge, db } = await setup({}, {}, true, true, [DEFAULT_PROFILE], { now: CLOCK0 }, (t) => ({
+      ...t,
+      postCard: async () => Promise.reject(new Error("Feishu is down")),
+    }));
+    await bridge.handle(status("done", "2026-11-25T10:04:00.000000+08:00"));
+    await sleep(90);
+    expect(h.posted.cards).toEqual([]);
+    expect(h.logs.join("\n")).toContain("Feishu is down");
+    expect(Outbox.pending(db)).toBe(0);
+    await bridge.stop();
+  });
+
+  test("stopping the bridge cancels the round that was waiting; the cards stay for the next start", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, queue } = handTimers(clock);
+    const { bridge, db } = await setup({}, {}, true, false, [DEFAULT_PROFILE], clock, undefined, { timers });
+    Outbox.add(db, { profile: DEFAULT_PROFILE, chatId: CHAT, spec: { paragraphs: ["waiting"] }, log: "已发送 blocked → waiting" }, clock.now);
+    bridge.armOutbox();
+    expect(queue).toHaveLength(2);
+    await bridge.stop();
+    expect(queue).toHaveLength(0);
+    expect(Outbox.pending(db)).toBe(1);
   });
 });

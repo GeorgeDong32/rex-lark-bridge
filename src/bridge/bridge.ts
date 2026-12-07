@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Config } from "../config.ts";
 import type { ProgramState } from "../types.ts";
-import { Bindings, BlockState, Monitor, PendingBinds } from "../db.ts";
+import { Bindings, BlockState, Monitor, Outbox, OUTBOX_LIFETIME_MS, PendingBinds } from "../db.ts";
 import type { Binding, InjectBinding, StreamBinding } from "../types.ts";
 import { shortId } from "../rex-bin.ts";
 import { cleanCapture, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, truncateTail } from "./capture-clean.ts";
@@ -46,6 +46,8 @@ export const WATCHDOG_INTERVAL_MS = 60_000;
 export const SLEEP_JUMP_MS = 120_000;
 /** Looks in a row without a connection before the watchdog gives up on it. */
 export const WATCHDOG_FATAL_CHECKS = 3;
+/** How often a card Feishu could not take is tried again, while there is one. */
+export const OUTBOX_RETRY_MS = 15_000;
 
 export type { InjectResult } from "./rex-terminal.ts";
 
@@ -68,6 +70,7 @@ export class Bridge {
   private lastLookAt: number | null = null;
   private rexEventsUp = false;
   private watchdog: unknown;
+  private outboxTimer: unknown | undefined;
   /** open id → profile of every bot this bridge serves, so a message naming another of them can be left to it. */
   private bots = new Map<string, string>();
 
@@ -78,6 +81,7 @@ export class Bridge {
     this.now = deps.now ?? (() => Date.now());
     const timers = deps.timers ?? backgroundTimers;
     this.watchdog = timers.set(() => void this.look(), WATCHDOG_INTERVAL_MS);
+    if (Outbox.pending(deps.db) > 0) this.armOutbox(); // cards kept by an earlier run
   }
 
   /** Wire every transport's inbound handler and learn each bot's open id. Call once before `start`. */
@@ -308,9 +312,50 @@ export class Bridge {
     };
     const outcome = await card();
     if ("verdict" in outcome) return log(`[${shortId(ev.blockId)}] ${outcome.verdict.reason}`);
-    await transport.postCard(target.chatId, outcome.spec);
+    try {
+      await transport.postCard(target.chatId, outcome.spec);
+    } catch (err) {
+      if (ev.state === "done") throw err; // a Done arriving late is noise, not news
+      Outbox.add(
+        db,
+        { profile: binding.profile, chatId: target.chatId, spec: outcome.spec, log: outcome.log, blockId: ev.blockId, updatedAt: ev.updatedAt },
+        this.now(),
+      );
+      this.armOutbox();
+      log(`[${shortId(ev.blockId)}] ${ev.state} 卡片未发出，已排队补发：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
     log(outcome.log);
     BlockState.markNotified(db, ev.blockId, ev.updatedAt);
+  }
+
+  /** Try what Feishu could not take a round from now; only while something waits. */
+  armOutbox(): void {
+    if (this.outboxTimer !== undefined) return;
+    this.outboxTimer = (this.deps.timers ?? backgroundTimers).set(() => void this.flushOutbox(), OUTBOX_RETRY_MS);
+  }
+
+  private async flushOutbox(): Promise<void> {
+    this.outboxTimer = undefined;
+    const { db, log } = this.deps;
+    const now = this.now();
+    const dropped = Outbox.dropExpired(db, now);
+    if (dropped > 0) log(`已放弃补发：超过 ${Math.round(OUTBOX_LIFETIME_MS / 60_000)} 分钟的卡片 ${dropped} 张`);
+    for (const item of Outbox.due(db, now)) {
+      const transport = this.deps.transports.get(item.profile);
+      try {
+        if (!transport) throw new Error(`profile ${item.profile} 未连接`);
+        await transport.postCard(item.chatId, item.spec);
+      } catch (err) {
+        Outbox.failed(db, item.id, this.now() + OUTBOX_RETRY_MS);
+        log(`补发未成功（第 ${item.attempts + 1} 次）：${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+      Outbox.remove(db, item.id);
+      if (item.blockId && item.updatedAt) BlockState.markNotified(db, item.blockId, item.updatedAt);
+      log(`${item.log}（补发）`);
+    }
+    if (Outbox.pending(db) > 0) this.armOutbox();
   }
 
   /**
@@ -731,6 +776,8 @@ export class Bridge {
   async stop(): Promise<void> {
     if (this.watchdog !== undefined) (this.deps.timers ?? backgroundTimers).clear(this.watchdog);
     this.watchdog = undefined;
+    if (this.outboxTimer !== undefined) (this.deps.timers ?? backgroundTimers).clear(this.outboxTimer);
+    this.outboxTimer = undefined;
     this.deps.inbox?.stop();
     this.streams.endAll("bridge 停止");
     await this.queue.dispose();

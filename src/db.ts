@@ -3,13 +3,15 @@ import { dirname, isAbsolute } from "node:path";
 import { Database } from "bun:sqlite";
 import type { Binding, BlockStateRow, InjectBinding, PendingBind } from "./types.ts";
 import { Home } from "./bridge/channels.ts";
+import type { CardSpec } from "./bridge/cards.ts";
 
 /**
  * Schema history: v1 is every database written before profiles existed (one identity, keyed by chat_id);
  * v2 keys bindings by (profile, chat_id) and stamps pending binds with their profile, every existing row
- * becoming `rex`; v3 adds the delivery mode, so a binding may point at no tab at all (a stream).
+ * becoming `rex`; v3 adds the delivery mode, so a binding may point at no tab at all (a stream); v4 adds the
+ * outbox, where a card Feishu could not take waits for a later round.
  */
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const CURRENT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS bindings (
@@ -46,6 +48,18 @@ const CURRENT_SCHEMA = `
     last_status_at   TEXT,
     last_notified_at TEXT,
     updated_at       INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS outbox (
+    id            INTEGER PRIMARY KEY,
+    profile       TEXT NOT NULL,
+    chat_id       TEXT NOT NULL,
+    payload_json  TEXT NOT NULL,
+    log           TEXT NOT NULL,
+    block_id      TEXT,
+    updated_at    TEXT,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    next_retry_at INTEGER NOT NULL,
+    created_at    INTEGER NOT NULL
   );
 `;
 
@@ -326,5 +340,71 @@ export const BlockState = {
   },
   delete(db: Database, blockId: string): void {
     db.query("DELETE FROM block_state WHERE block_id = ?").run(blockId);
+  },
+};
+
+/** How long a card Feishu could not take is still worth sending: after that the state it described is history. */
+export const OUTBOX_LIFETIME_MS = 30 * 60_000;
+
+export interface OutboxItem {
+  id: number;
+  profile: string;
+  chatId: string;
+  spec: CardSpec;
+  /** The line the bridge logs once the card is out. */
+  log: string;
+  blockId: string | null;
+  updatedAt: string | null;
+  attempts: number;
+  nextRetryAt: number;
+  createdAt: number;
+}
+
+const rowToItem = (row: Record<string, unknown>): OutboxItem =>
+  ({
+    id: row.id as number,
+    profile: row.profile as string,
+    chatId: row.chat_id as string,
+    spec: JSON.parse(row.payload_json as string) as CardSpec,
+    log: row.log as string,
+    blockId: (row.block_id as string | null) ?? null,
+    updatedAt: (row.updated_at as string | null) ?? null,
+    attempts: row.attempts as number,
+    nextRetryAt: row.next_retry_at as number,
+    createdAt: row.created_at as number,
+  }) as OutboxItem;
+
+/** Cards Feishu could not take, in the order they were kept. */
+export const Outbox = {
+  add(
+    db: Database,
+    item: { profile: string; chatId: string; spec: CardSpec; log: string; blockId?: string | null; updatedAt?: string | null },
+    now = Date.now(),
+  ): number {
+    const result = db
+      .query(
+        "INSERT INTO outbox (profile, chat_id, payload_json, log, block_id, updated_at, attempts, next_retry_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+      )
+      .run(item.profile, item.chatId, JSON.stringify(item.spec), item.log, item.blockId ?? null, item.updatedAt ?? null, now, now);
+    return Number(result.lastInsertRowid);
+  },
+  /** What is to be sent now, oldest first. */
+  due(db: Database, now = Date.now()): OutboxItem[] {
+    return (
+      db.query("SELECT * FROM outbox WHERE next_retry_at <= ? AND created_at >= ? ORDER BY id").all(now, now - OUTBOX_LIFETIME_MS) as Record<string, unknown>[]
+    ).map(rowToItem);
+  },
+  pending(db: Database): number {
+    return (db.query("SELECT COUNT(*) AS n FROM outbox").get() as { n: number }).n;
+  },
+  failed(db: Database, id: number, nextRetryAt: number): void {
+    db.query("UPDATE outbox SET attempts = attempts + 1, next_retry_at = ? WHERE id = ?").run(nextRetryAt, id);
+  },
+  remove(db: Database, id: number): void {
+    db.query("DELETE FROM outbox WHERE id = ?").run(id);
+  },
+  /** Forget what outlived its life; returns how many went. */
+  dropExpired(db: Database, now = Date.now()): number {
+    return Number(db.query("DELETE FROM outbox WHERE created_at < ?").run(now - OUTBOX_LIFETIME_MS).changes);
   },
 };

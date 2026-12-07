@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Bindings, BlockState, Monitor, PendingBinds, Settings, openDb } from "../src/db.ts";
+import { Bindings, BlockState, Monitor, Outbox, OUTBOX_LIFETIME_MS, PendingBinds, Settings, openDb } from "../src/db.ts";
 import { Home } from "../src/bridge/channels.ts";
 
 /** The schema every database written before profiles had, verbatim from a production backup. */
@@ -69,7 +69,7 @@ const userVersion = (path: string) => (new Database(path).query("PRAGMA user_ver
 const tables = (path: string) =>
   (new Database(path).query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
 
-describe("schema migration (v1 → v3: profiles, then the delivery mode)", () => {
+describe("schema migration (v1 → v4: profiles, then the delivery mode, then the outbox)", () => {
   test("a v1 database migrates in place: every binding and pending bind becomes profile rex, nothing else changes", () => {
     const path = tmpDb();
     v1Db(path);
@@ -87,8 +87,8 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
     expect(Monitor.get(db)).toBe(false);
     expect(Settings.get(db, "something.else")).toBe("kept");
     expect(BlockState.get(db, "block:aaa")?.last_state).toBe("blocked");
-    expect(userVersion(path)).toBe(3);
-    expect(tables(path)).toEqual(["bindings", "block_state", "pending_binds", "settings"]);
+    expect(userVersion(path)).toBe(4);
+    expect(tables(path)).toEqual(["bindings", "block_state", "outbox", "pending_binds", "settings"]);
     const pk = (db.query("SELECT sql FROM sqlite_master WHERE name = 'bindings'").get() as { sql: string }).sql;
     expect(pk).toContain("PRIMARY KEY (profile, chat_id)");
     expect(bindings.every((b) => b.mode === "inject")).toBe(true);
@@ -131,12 +131,12 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
     openDb(path).close();
     const db = openDb(path);
     expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_a", "oc_b", "oc_c"]);
-    expect(userVersion(path)).toBe(3);
+    expect(userVersion(path)).toBe(4);
     db.close();
     const fresh = tmpDb();
     const f = openDb(fresh);
-    expect(userVersion(fresh)).toBe(3);
-    expect(tables(fresh)).toEqual(["bindings", "block_state", "pending_binds", "settings"]);
+    expect(userVersion(fresh)).toBe(4);
+    expect(tables(fresh)).toEqual(["bindings", "block_state", "outbox", "pending_binds", "settings"]);
     expect(Bindings.list(f)).toEqual([]);
     f.close();
   });
@@ -144,9 +144,9 @@ describe("schema migration (v1 → v3: profiles, then the delivery mode)", () =>
   test("a database from a newer rex-lark is refused, not downgraded", () => {
     const path = tmpDb();
     v1Db(path);
-    new Database(path).exec("PRAGMA user_version = 4");
-    expect(() => openDb(path)).toThrow(/schema v4/);
-    expect(userVersion(path)).toBe(4);
+    new Database(path).exec("PRAGMA user_version = 5");
+    expect(() => openDb(path)).toThrow(/schema v5/);
+    expect(userVersion(path)).toBe(5);
   });
 });
 
@@ -167,8 +167,8 @@ function v2Db(path: string) {
   db.close();
 }
 
-describe("schema migration (v2 → v3: the delivery mode)", () => {
-  test("every v2 row becomes an inject binding; home settings and the index survive; the version is 3", () => {
+describe("schema migration (v2 → v4: the delivery mode, then the outbox)", () => {
+  test("every v2 row becomes an inject binding; home settings and the index survive; the version is 4", () => {
     const path = tmpDb();
     v2Db(path);
     const db = openDb(path);
@@ -182,7 +182,7 @@ describe("schema migration (v2 → v3: the delivery mode)", () => {
     expect(Bindings.listByBlock(db, "block:aaa").map((b) => b.profile)).toEqual(["rex", "alt"]);
     expect(Home.get(db, "alt", "block:aaa")).toBe("oc_a");
     expect(PendingBinds.list(db).map((p) => [p.mode, p.code, p.block_id])).toEqual([["inject", "K7Q2XF", "block:ddd"]]);
-    expect(userVersion(path)).toBe(3);
+    expect(userVersion(path)).toBe(4);
     expect((db.query("SELECT sql FROM sqlite_master WHERE name = 'idx_bindings_block'").get() as { sql: string }).sql).toContain("WHERE block_id IS NOT NULL");
     db.close();
   });
@@ -264,5 +264,75 @@ describe("PendingBinds.remove", () => {
     expect(PendingBinds.remove(db, "AB2345")).toBe(true);
     expect(PendingBinds.get(db, "AB2345")).toBeNull();
     expect(Settings.get(db, "bind-home:AB2345")).toBeNull();
+  });
+});
+
+describe("schema migration (v3 → v4: the outbox)", () => {
+  test("a v3 database gains an empty outbox, keeps every binding and state row, and is at version 4", () => {
+    const path = tmpDb();
+    const v3 = openDb(path);
+    expect(Bindings.bind(v3, { profile: "rex", chat_id: "oc_a", block_id: "block:aaa", session_id: "session:aaa", path: "/tmp/a", label: "a" }).ok).toBe(true);
+    BlockState.upsert(v3, { blockId: "block:aaa", sessionId: "session:aaa", lastState: "blocked", lastStatusAt: "2026-11-25T10:00:00.000000+08:00" });
+    v3.exec("DROP TABLE outbox; PRAGMA user_version = 3;");
+    v3.close();
+    const db = openDb(path);
+    expect(Outbox.due(db, Date.now())).toEqual([]);
+    expect(Bindings.list(db).map((b) => b.chat_id)).toEqual(["oc_a"]);
+    expect(BlockState.get(db, "block:aaa")?.last_state).toBe("blocked");
+    expect(userVersion(path)).toBe(4);
+    db.close();
+  });
+});
+
+describe("Outbox", () => {
+  test("an item is due at once, later after a failed try, gone once sent; one that outlived its half hour is not due and is swept", () => {
+    const db = openDb(":memory:");
+    const id = Outbox.add(
+      db,
+      {
+        profile: "rex",
+        chatId: "oc_a",
+        spec: { title: "⛔ blocked · permission", paragraphs: ["apply?"] },
+        log: "已发送 blocked → oc_a",
+        blockId: "block:aaa",
+        updatedAt: "2026-11-25T10:00:00.000000+08:00",
+      },
+      1_000,
+    );
+    expect(Outbox.due(db, 1_000)).toMatchObject([
+      {
+        id,
+        profile: "rex",
+        chatId: "oc_a",
+        attempts: 0,
+        spec: { title: "⛔ blocked · permission" },
+        log: "已发送 blocked → oc_a",
+        blockId: "block:aaa",
+        updatedAt: "2026-11-25T10:00:00.000000+08:00",
+      },
+    ]);
+    Outbox.failed(db, id, 16_000);
+    expect(Outbox.due(db, 15_999)).toEqual([]);
+    expect(Outbox.due(db, 16_000)).toMatchObject([{ id, attempts: 1 }]);
+    Outbox.remove(db, id);
+    expect(Outbox.due(db, 1e12)).toEqual([]);
+    const old = Outbox.add(db, { profile: "rex", chatId: "oc_a", spec: { paragraphs: ["late"] }, log: "l" }, 1_000);
+    expect(Outbox.due(db, 1_000 + OUTBOX_LIFETIME_MS - 1)).toMatchObject([{ id: old }]);
+    expect(Outbox.due(db, 1_000 + OUTBOX_LIFETIME_MS)).toMatchObject([{ id: old }]); // alive to the last millisecond
+    expect(Outbox.due(db, 1_001 + OUTBOX_LIFETIME_MS)).toEqual([]);
+    expect(Outbox.dropExpired(db, 1_001 + OUTBOX_LIFETIME_MS)).toBe(1);
+    expect(Outbox.pending(db)).toBe(0);
+    expect(Outbox.dropExpired(db, 1_001 + OUTBOX_LIFETIME_MS)).toBe(0);
+    db.close();
+  });
+
+  test("an item survives the database being closed and opened again", () => {
+    const path = tmpDb();
+    const first = openDb(path);
+    Outbox.add(first, { profile: "alt", chatId: "oc_b", spec: { title: "T", paragraphs: [] }, log: "l" });
+    first.close();
+    const again = openDb(path);
+    expect(Outbox.due(again, Date.now())).toMatchObject([{ profile: "alt", chatId: "oc_b", spec: { title: "T", paragraphs: [] } }]);
+    again.close();
   });
 });
