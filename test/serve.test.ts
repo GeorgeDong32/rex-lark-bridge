@@ -47,7 +47,7 @@ describe("serveBridge", () => {
       unbind: unused,
     });
     const db = openDb(":memory:");
-    const { timers, queue } = handTimers({ now: 0 });
+    const { timers } = handTimers({ now: 0 });
     let armed = 0;
     let disarmed = 0;
     const counted = { set: (fn: () => void, ms: number) => (armed++, timers.set(fn, ms)), clear: (h: unknown) => (disarmed++, timers.clear(h)) };
