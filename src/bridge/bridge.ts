@@ -48,6 +48,8 @@ export const WATCHDOG_INTERVAL_MS = 60_000;
 export const SLEEP_JUMP_MS = 120_000;
 /** Looks in a row without a connection before the watchdog gives up on it. */
 export const WATCHDOG_FATAL_CHECKS = 3;
+/** After the third look, a connection still missing is spoken of every this many looks. */
+export const WATCHDOG_REPEAT_EVERY = 15;
 /** How often a card Feishu could not take is tried again, while there is one. */
 export const OUTBOX_RETRY_MS = 15_000;
 /** How long a tab's name as Rex showed it is trusted: it is on every card, and Rex is asked once. */
@@ -71,6 +73,7 @@ export class Bridge {
   private streams: StreamRegistry = createStreamRegistry();
   private now: () => number;
   private downChecks = new Map<string, number>();
+  private givenUp = new Set<string>();
   private lastLookAt: number | null = null;
   private rexEventsUp = false;
   private tabNames = new Map<string, { label: string; at: number }>();
@@ -215,8 +218,9 @@ export class Bridge {
   /**
    * One look, every minute. A clock that jumped means the machine slept: the bound tabs are reconciled, and the
    * long connection finds its own way back (the official client notices its pings going unanswered). A connection
-   * that is still missing after `WATCHDOG_FATAL_CHECKS` looks is one nobody is reconnecting: the bridge is told to
-   * exit, and launchd starts it again.
+   * still missing after `WATCHDOG_FATAL_CHECKS` looks is one nobody is reconnecting. The default identity's is the
+   * bridge's end; a secondary identity's only when every connection is missing, as at start a secondary identity
+   * that fails to connect is served without. The bridge is told to exit, and launchd starts it again.
    */
   private async look(): Promise<void> {
     if (this.watchdog === undefined) return;
@@ -227,14 +231,25 @@ export class Bridge {
         void this.resync();
       }
       this.lastLookAt = now;
+      const reporting = [...this.deps.transports].filter(([, transport]) => transport.health).map(([profile]) => profile);
       for (const [profile, transport] of this.deps.transports) {
         if (!transport.health) continue;
-        if (!transport.health().connected) {
-          const checks = (this.downChecks.get(profile) ?? 0) + 1;
-          this.downChecks.set(profile, checks);
+        if (transport.health().connected) {
+          this.downChecks.delete(profile);
+          continue;
+        }
+        const checks = (this.downChecks.get(profile) ?? 0) + 1;
+        this.downChecks.set(profile, checks);
+        if (checks <= WATCHDOG_FATAL_CHECKS || (checks - WATCHDOG_FATAL_CHECKS) % WATCHDOG_REPEAT_EVERY === 0) {
           this.deps.log(`飞书连接（${profile}）未就绪，第 ${checks} 次检查`);
-          if (checks >= WATCHDOG_FATAL_CHECKS) this.deps.onFatal?.(`飞书连接（${profile}）连续 ${checks} 次检查未就绪，退出交由 launchd 拉起`);
-        } else this.downChecks.delete(profile);
+        }
+      }
+      // The default identity is the bridge; a secondary one is given up on only when nothing is left connected.
+      const allDown = reporting.length > 0 && reporting.every((profile) => this.downChecks.has(profile));
+      for (const [profile, checks] of this.downChecks) {
+        if (checks < WATCHDOG_FATAL_CHECKS || this.givenUp.has(profile) || (profile !== DEFAULT_PROFILE && !allDown)) continue;
+        this.givenUp.add(profile);
+        this.deps.onFatal?.(`飞书连接（${profile}）连续 ${checks} 次检查未就绪，退出交由 launchd 拉起`);
       }
     } catch (err) {
       this.deps.log(`看门狗检查失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -633,6 +648,7 @@ export class Bridge {
     const { db } = this.deps;
     const blockId = binding.block_id;
     Bindings.remove(db, binding.profile, binding.chat_id);
+    this.lastInbound.delete(`${binding.profile}:${binding.chat_id}`);
     if (Home.get(db, binding.profile, blockId) === binding.chat_id) Home.clear(db, binding.profile, blockId);
     if (!Bindings.listByBlock(db, blockId).length) {
       this.queue.drop(blockId);

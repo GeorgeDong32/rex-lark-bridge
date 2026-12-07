@@ -1092,8 +1092,23 @@ describe("Bridge injection and the event stream", () => {
   });
 });
 
+describe("Bridge: a released binding is forgotten", () => {
+  test("releasing a binding forgets the message a reply would have nested under", async () => {
+    const { h, bridge, db } = await setup();
+    await h.emit(inbound("hello", { messageId: "om_old" }));
+    await sleep(20);
+    await bridge.sendFromAgent(BLOCK, "unanswered so far", "notify"); // a notice does not consume the reply target
+    expect(h.posted.cards.at(-1)?.replyTo).toBeUndefined();
+    await bridge.releaseChat(DEFAULT_PROFILE, CHAT);
+    seed(db, { profile: DEFAULT_PROFILE, chat_id: CHAT, block_id: BLOCK, session_id: SESSION, path: CWD, label: "tab" });
+    await bridge.sendFromAgent(BLOCK, "later", "reply");
+    expect(h.posted.cards.at(-1)?.replyTo).toBeUndefined(); // the binding that would have answered that message is gone
+    await bridge.stop();
+  });
+});
+
 describe("Bridge watchdog", () => {
-  test("a minute between looks: three looks in a row without a connection stop the bridge, one with a connection starts the count over", async () => {
+  test("three looks in a row without the default identity's connection stop the bridge; a secondary identity alone never does; a good look starts the count over", async () => {
     const clock = { now: CLOCK0 };
     const { timers, queue, fire } = handTimers(clock);
     const fatal: string[] = [];
@@ -1107,14 +1122,17 @@ describe("Bridge watchdog", () => {
       [DEFAULT_PROFILE, "alt", "plain"],
       clock,
       (t, profile) => (profile === "plain" ? t : { ...t, health: () => health(profile) }),
-      {
-        timers,
-        onFatal: (reason) => void fatal.push(reason),
-      },
+      { timers, onFatal: (reason) => void fatal.push(reason) },
     );
     expect(queue).toHaveLength(1);
     await fire();
     expect(fatal).toEqual([]);
+    down.add("alt");
+    for (let i = 0; i < 5; i++) await fire();
+    expect(fatal).toEqual([]); // rex is up: the bridge stays
+    expect(h.logs.filter((l) => l.startsWith(`飞书连接（alt）`))).toHaveLength(3); // said on each of the first three looks, then not on every one
+    down.delete("alt");
+    await fire(); // a good look starts the count over
     down.add(DEFAULT_PROFILE);
     await fire();
     await fire();
@@ -1122,21 +1140,56 @@ describe("Bridge watchdog", () => {
     expect(h.logs.at(-1)).toBe(`飞书连接（${DEFAULT_PROFILE}）未就绪，第 2 次检查`);
     await fire();
     expect(fatal).toEqual([`飞书连接（${DEFAULT_PROFILE}）连续 3 次检查未就绪，退出交由 launchd 拉起`]);
-    expect(fatal).toHaveLength(1);
-    down.delete(DEFAULT_PROFILE);
-    down.add("alt");
     await fire();
-    down.delete("alt");
-    await fire(); // a good look starts the count over
-    down.add("alt");
-    await fire();
-    await fire();
-    await fire();
-    expect(fatal).toHaveLength(2);
-    expect(bridge.transportHealth()).toEqual({ rex: { connected: true, reconnects: 0 }, alt: { connected: false, reconnects: 0 } }); // plain has no connection of its own
+    expect(fatal).toHaveLength(1); // said once, not on every look after
+    expect(bridge.transportHealth()).toEqual({ rex: { connected: false, reconnects: 0 }, alt: { connected: true, reconnects: 0 } }); // plain has no connection of its own
     expect(h.logs.join("\n")).not.toContain("看门狗检查失败");
     await bridge.stop();
     expect(queue).toHaveLength(0);
+  });
+
+  test("a connection still missing is spoken of every quarter of an hour after the third look", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, fire } = handTimers(clock);
+    const { h, bridge } = await setup(
+      {},
+      {},
+      true,
+      false,
+      [DEFAULT_PROFILE, "alt"],
+      clock,
+      (t, profile) => (profile === "alt" ? { ...t, health: () => ({ connected: false, reconnects: 0 }) } : t),
+      { timers },
+    );
+    for (let i = 0; i < 17; i++) await fire();
+    expect(h.logs.filter((l) => l.startsWith("飞书连接（alt）")).map((l) => l.slice(-7))).toEqual(["第 1 次检查", "第 2 次检查", "第 3 次检查"]);
+    await fire();
+    expect(h.logs.filter((l) => l.startsWith("飞书连接（alt）")).at(-1)).toMatch(/第 18 次检查/);
+    await bridge.stop();
+  });
+
+  test("without a default identity to vouch for the bridge, every connection that is reported missing for three looks is the bridge's end", async () => {
+    const clock = { now: CLOCK0 };
+    const { timers, fire } = handTimers(clock);
+    const fatal: string[] = [];
+    await setup(
+      {},
+      {},
+      true,
+      false,
+      [DEFAULT_PROFILE, "alt"],
+      clock,
+      (t, profile) => (profile === "alt" ? { ...t, health: () => ({ connected: false, reconnects: 0 }) } : t),
+      {
+        timers,
+        onFatal: (reason) => void fatal.push(reason),
+      },
+    );
+    await fire();
+    await fire();
+    expect(fatal).toEqual([]);
+    await fire();
+    expect(fatal).toEqual(["飞书连接（alt）连续 3 次检查未就绪，退出交由 launchd 拉起"]);
   });
 
   test("a look that comes back more than two minutes late means the Mac slept: the bound tabs are reconciled", async () => {
