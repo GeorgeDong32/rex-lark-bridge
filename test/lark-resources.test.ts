@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResourceFetcher, MAX_RESOURCE_BYTES, type ResourceRef } from "../src/bridge/lark-resources.ts";
@@ -59,5 +59,75 @@ describe("resource fetcher", () => {
     expect(errors[1]).toContain("超过");
     expect(errors[2]).toContain("403");
     expect(errors[2]).toContain("forbidden");
+    expect(readdirSync(dir)).toEqual([]); // nothing half-written is left behind
+  });
+
+  test("a body goes to disk as it arrives: while the source stalls, what has arrived is already in the file's temporary name", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const mib = new Uint8Array(1024 * 1024).fill(7);
+    const rest = fakeRest({
+      slow: () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue(mib);
+              controller.enqueue(mib);
+              await gate;
+              controller.enqueue(mib);
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "image/png" } },
+        ),
+    });
+    const dir = join(mkdtempSync(join(tmpdir(), "rlb-fetch-")), "inbox");
+    const fetching = createResourceFetcher({ rest, dir }).fetch("om_1", [ref("slow")]);
+    await Bun.sleep(150);
+    expect(existsSync(join(dir, "om_1-1-slow.png"))).toBe(false);
+    expect(statSync(join(dir, "om_1-1-slow.png.tmp")).size).toBe(2 * mib.byteLength);
+    release();
+    const out = await fetching;
+    expect(out[0]!.path).toBe(join(dir, "om_1-1-slow.png"));
+    expect(statSync(out[0]!.path).size).toBe(3 * mib.byteLength);
+    expect(statSync(out[0]!.path).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir)).toEqual(["om_1-1-slow.png"]);
+  });
+
+  test("a body that turns out over the cap is thrown away whole, and so is its temporary file", async () => {
+    const mib = new Uint8Array(1024 * 1024).fill(7);
+    let pulled = 0;
+    const rest = fakeRest({
+      flood: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              pulled++;
+              if (pulled <= MAX_RESOURCE_BYTES / mib.byteLength + 5) controller.enqueue(mib);
+              else controller.close();
+            },
+          }),
+          { headers: { "content-type": "image/png" } },
+        ),
+    });
+    const dir = join(mkdtempSync(join(tmpdir(), "rlb-fetch-")), "inbox");
+    const errors: string[] = [];
+    const out = await createResourceFetcher({ rest, dir, onError: (m) => void errors.push(m) }).fetch("om_1", [ref("flood")]);
+    expect(out).toEqual([]);
+    expect(errors[0]).toContain("超过");
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test("a download gets the upload's minute, not a request's fifteen seconds", async () => {
+    const timeouts: (number | undefined)[] = [];
+    const rest = fakeRest({ k: () => new Response("x", { headers: { "content-type": "image/png" } }) });
+    const plain = rest.get;
+    rest.get = (path, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      return plain(path);
+    };
+    const dir = join(mkdtempSync(join(tmpdir(), "rlb-fetch-")), "inbox");
+    await createResourceFetcher({ rest, dir }).fetch("om_1", [ref("k")]);
+    expect(timeouts).toEqual([60_000]);
   });
 });

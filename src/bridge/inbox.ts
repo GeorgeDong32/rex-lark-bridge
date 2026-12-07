@@ -3,7 +3,7 @@
  * how long files stay. Pure policy with injectable timers, so the budget and the schedule are tested
  * directly instead of through a Feishu download.
  */
-import { readdirSync, statSync, unlinkSync } from "node:fs";
+import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { ResourceRef } from "./lark-resources.ts";
 
@@ -24,7 +24,15 @@ export interface Timers {
   clear(handle: unknown): void;
 }
 
-const defaultTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
+/** A sweep never keeps the process alive on its own. */
+const defaultTimers: Timers = {
+  set: (fn, ms) => {
+    const handle = setTimeout(fn, ms);
+    handle.unref?.();
+    return handle;
+  },
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
 
 /** Run `task` every day at local HH:00. Returns a stop handle. */
 export function scheduleDaily(hour: number, task: () => void, timers: Timers = defaultTimers, now: () => Date = () => new Date()): { stop(): void } {
@@ -49,18 +57,18 @@ export function scheduleDaily(hour: number, task: () => void, timers: Timers = d
  * Enforce the inbox retention and, when given, the total size budget (oldest files first).
  * Returns how many files each rule removed.
  */
-export function pruneInbox(dir: string, now: number = Date.now(), maxBytes?: number): { expired: number; evicted: number } {
+export async function pruneInbox(dir: string, now: number = Date.now(), maxBytes?: number): Promise<{ expired: number; evicted: number }> {
   const out = { expired: 0, evicted: 0 };
   const cutoff = now - INBOX_RETENTION_MS;
   const kept: { path: string; mtimeMs: number; size: number }[] = [];
   try {
-    for (const name of readdirSync(dir)) {
+    for (const name of await readdir(dir)) {
       const p = join(dir, name);
       try {
-        const st = statSync(p);
+        const st = await stat(p);
         if (!st.isFile()) continue;
         if (st.mtimeMs < cutoff) {
-          unlinkSync(p);
+          await unlink(p);
           out.expired++;
         } else {
           kept.push({ path: p, mtimeMs: st.mtimeMs, size: st.size });
@@ -77,7 +85,7 @@ export function pruneInbox(dir: string, now: number = Date.now(), maxBytes?: num
     for (const f of kept.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
       if (total <= maxBytes) break;
       try {
-        unlinkSync(f.path);
+        await unlink(f.path);
         total -= f.size;
         out.evicted++;
       } catch {
@@ -86,6 +94,66 @@ export function pruneInbox(dir: string, now: number = Date.now(), maxBytes?: num
     }
   }
   return out;
+}
+
+export interface InboxSweeper {
+  /** A download finished: sweep soon, once, however many downloads finish together. */
+  trigger(): void;
+  /** Sweep now; a sweep already running is joined, not duplicated. */
+  sweep(): Promise<{ expired: number; evicted: number }>;
+  stop(): void;
+}
+
+/** How long after a download the sweep waits for the others of the same burst. */
+export const INBOX_SWEEP_DEBOUNCE_MS = 5_000;
+
+/**
+ * The one sweeper of a bridge, whatever the number of profiles: after downloads (debounced) and once a night.
+ * The directory is only ever read between downloads, never on their path.
+ */
+export function createInboxSweeper(opts: {
+  dir: string;
+  maxBytes?: number;
+  debounceMs?: number;
+  prune?: typeof pruneInbox;
+  timers?: Timers;
+  now?: () => Date;
+  onLog?: (message: string) => void;
+}): InboxSweeper {
+  const timers = opts.timers ?? defaultTimers;
+  const prune = opts.prune ?? pruneInbox;
+  const now = opts.now ?? (() => new Date());
+  const debounceMs = opts.debounceMs ?? INBOX_SWEEP_DEBOUNCE_MS;
+  let running: Promise<{ expired: number; evicted: number }> | null = null;
+  let pending: unknown;
+  const sweep = (): Promise<{ expired: number; evicted: number }> => {
+    running ??= prune(opts.dir, now().getTime(), opts.maxBytes)
+      .then(({ expired, evicted }) => {
+        if (expired > 0) opts.onLog?.(`inbox 清理：删除 ${expired} 个超过 7 天的附件`);
+        if (evicted > 0) opts.onLog?.(`inbox 清理：超出 ${Math.round((opts.maxBytes ?? 0) / 1048576)} MiB 上限，从最旧的删了 ${evicted} 个`);
+        return { expired, evicted };
+      })
+      .finally(() => {
+        running = null;
+      });
+    return running;
+  };
+  const daily = scheduleDaily(INBOX_SWEEP_HOUR, () => void sweep(), timers, now);
+  return {
+    sweep,
+    trigger() {
+      if (pending !== undefined) return;
+      pending = timers.set(() => {
+        pending = undefined;
+        void sweep();
+      }, debounceMs);
+    },
+    stop() {
+      daily.stop();
+      if (pending !== undefined) timers.clear(pending);
+      pending = undefined;
+    },
+  };
 }
 
 const EXT_BY_TYPE: Record<string, string> = {

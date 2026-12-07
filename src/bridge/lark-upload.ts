@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, extname, isAbsolute } from "node:path";
 import type { LarkRest } from "./lark-rest.ts";
 
@@ -23,8 +23,9 @@ export const MAX_FILE_BYTES = 30 * 1024 * 1024;
 /** What a path will be sent as; throws a user-readable reason when it cannot be sent. */
 export function classifyUpload(path: string, size: number | null = null): UploadMeta {
   if (!isAbsolute(path)) throw new Error("路径必须是绝对路径");
-  if (!existsSync(path) || !statSync(path).isFile()) throw new Error("文件不存在");
-  const bytes = size ?? statSync(path).size;
+  const st = statSync(path, { throwIfNoEntry: false });
+  if (!st?.isFile()) throw new Error("文件不存在");
+  const bytes = size ?? st.size;
   const ext = extname(path).slice(1).toLowerCase();
   const name = basename(path);
   if (IMAGE_EXTS.has(ext)) {
@@ -36,8 +37,8 @@ export function classifyUpload(path: string, size: number | null = null): Upload
 }
 
 export interface Uploader {
-  /** Upload `path` and post it to the chat as an image / file message. */
-  send(chatId: string, path: string): Promise<UploadMeta>;
+  /** Upload `path` and post it to the chat as an image / file message; `meta` is the caller's classification when it has one. */
+  send(chatId: string, path: string, meta?: UploadMeta): Promise<UploadMeta>;
 }
 
 export function createUploader(opts: { rest: LarkRest }): Uploader {
@@ -63,8 +64,7 @@ export function createUploader(opts: { rest: LarkRest }): Uploader {
   }
 
   return {
-    async send(chatId, path) {
-      const meta = classifyUpload(path);
+    async send(chatId, path, meta = classifyUpload(path)) {
       const key = await upload(path, meta);
       const content = meta.kind === "image" ? { image_key: key } : { file_key: key };
       const body = (await (

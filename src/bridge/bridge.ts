@@ -9,7 +9,7 @@ import { cleanCapture, escapeLarkMarkdown, formatTime, redactCodes, rootRecord, 
 import { agentMessageCard, noticeCard, statusCard, type CardSpec } from "./cards.ts";
 import { normalizeCode, normalizeInboundText, parseCommand, stripControlChars, stripLeadingMention, type CommandName } from "./commands.ts";
 import { createStreamRegistry, type InboundFrame, type StreamRegistry, type StreamResource } from "./stream.ts";
-import { classifyUpload } from "./lark-upload.ts";
+import { classifyUpload, type UploadMeta } from "./lark-upload.ts";
 import { createNotifyQueue, type NotifyQueue, type StatusEvent } from "./notify-queue.ts";
 import { MAX_AGENT_FILES, type SendResponse } from "./protocol.ts";
 import { createRexTerminal, type InjectResult, type RexTerminal } from "./rex-terminal.ts";
@@ -20,6 +20,7 @@ import type { WatchEvent } from "./rex-events.ts";
 import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
 import { chatStatus } from "./status.ts";
 import { Home, LABEL_TIMEOUT_MS, pickChannel, withinMs, type Channel } from "./channels.ts";
+import type { InboxSweeper } from "./inbox.ts";
 import type { InboundMessage, Transport } from "./transport.ts";
 import { DEFAULT_PROFILE } from "../profiles.ts";
 import type { StreamStatus } from "./protocol.ts";
@@ -31,6 +32,8 @@ export interface BridgeDeps {
   /** One transport per profile (bot identity). Inbound arrives tagged with its profile; outbound goes out through the binding's profile. */
   transports: Map<string, Transport>;
   log: (msg: string) => void;
+  /** The inbox's one sweeper, told after each download and stopped with the bridge. */
+  inbox?: InboxSweeper;
   now?: () => number;
 }
 
@@ -285,11 +288,10 @@ export class Bridge {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return { ok: false, reason: "文本为空（或用 --file <路径>）" };
     const result = { sent: [] as string[], failed: [] as string[] };
-    const valid: string[] = [];
+    const valid: { path: string; meta: UploadMeta }[] = [];
     for (const f of files.slice(0, MAX_AGENT_FILES)) {
       try {
-        classifyUpload(f);
-        valid.push(f);
+        valid.push({ path: f, meta: classifyUpload(f) });
       } catch (err) {
         result.failed.push(`${f}：${err instanceof Error ? err.message : String(err)}`);
       }
@@ -324,10 +326,10 @@ export class Bridge {
       } else {
         for (const f of valid) {
           try {
-            const meta = await transport.postFile(chatId, f);
+            const meta = await transport.postFile(chatId, f.path, f.meta);
             result.sent.push(meta.name);
           } catch (err) {
-            result.failed.push(`${f}：${err instanceof Error ? err.message : String(err)}`);
+            result.failed.push(`${f.path}：${err instanceof Error ? err.message : String(err)}`);
           }
         }
         if (binding.mode === "inject") this.turns.agentPosted(blockId);
@@ -418,6 +420,8 @@ export class Bridge {
     } catch (err) {
       this.deps.log(`附件下载失败: ${err instanceof Error ? err.message : String(err)}`);
       return [];
+    } finally {
+      this.deps.inbox?.trigger();
     }
   }
 
@@ -663,6 +667,7 @@ export class Bridge {
   }
 
   async stop(): Promise<void> {
+    this.deps.inbox?.stop();
     this.streams.endAll("bridge 停止");
     await this.queue.dispose();
   }

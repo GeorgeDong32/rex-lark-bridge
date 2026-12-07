@@ -64,4 +64,37 @@ describe("createUploader", () => {
       await server.stop(true);
     }
   });
+
+  test("a caller that has already classified the file hands its answer over, and the file is not looked at again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rlb-upload-send-"));
+    const path = join(dir, "report.pdf");
+    writeFileSync(path, "%PDF-1.4");
+    let received: { fileType: string; name: string; text: string } | null = null;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const form = await req.formData();
+        received = { fileType: form.get("file_type") as string, name: form.get("file_name") as string, text: await (form.get("file") as File).text() };
+        return Response.json({ code: 0, data: { file_key: "file_k" } });
+      },
+    });
+    const rest = {
+      postForm: (p: string, form: FormData) => fetch(`http://127.0.0.1:${server.port}${p}`, { method: "POST", body: form }),
+      postJson: async () => Response.json({ code: 0 }),
+      get: async () => {
+        throw new Error("unused");
+      },
+      delete: async () => {
+        throw new Error("unused");
+      },
+      botName: async () => undefined,
+    };
+    try {
+      const meta = await createUploader({ rest }).send("oc_x", path, { kind: "file", fileType: "pdf", name: "renamed.pdf" });
+      expect(meta).toEqual({ kind: "file", fileType: "pdf", name: "renamed.pdf" });
+      expect(received!).toEqual({ fileType: "pdf", name: "renamed.pdf", text: "%PDF-1.4" });
+    } finally {
+      await server.stop(true);
+    }
+  });
 });

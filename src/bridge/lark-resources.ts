@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { INBOX_SWEEP_HOUR, inboxFileName, pruneInbox, scheduleDaily } from "./inbox.ts";
-import type { LarkRest } from "./lark-rest.ts";
+import { inboxFileName } from "./inbox.ts";
+import { REST_TIMEOUT_MS, type LarkRest } from "./lark-rest.ts";
 
 /** An image or file a message carries, as Feishu reports it. */
 export interface ResourceRef {
@@ -19,8 +19,6 @@ export interface FetchedResource {
 }
 
 export interface ResourceFetcher {
-  /** Stop the daily retention sweep (on shutdown). */
-  stop(): void;
   fetch(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
 }
 
@@ -36,33 +34,19 @@ export interface ResourceFetcherOptions {
 const MAX_RESOURCES_PER_MESSAGE = 10;
 export const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 
-/** Read a body up to `max` bytes; null when it would exceed it. */
-async function readCapped(res: Response, max: number): Promise<Buffer | null> {
-  if (!res.body) return Buffer.alloc(0);
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks);
-}
-
 /**
  * Download a message's resources to local files so the agent can open them with its read tool.
- * Limits: per message and per file, and a stream that stops at the cap instead of materialising it.
- * The inbox is swept before and after every fetch and once a day at 03:00.
+ * Limits: per message and per file. A body is written to disk as it arrives, under a temporary name it takes
+ * for good once it is complete; the file is owner-only from its first byte. Feishu caps attachments well above
+ * this bridge's cap, so a body that turns out too large is thrown away whole rather than counted on its way:
+ * counting means handing every chunk to JavaScript, and that costs more memory than the file itself.
  */
 export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFetcher {
   async function download(messageId: string, ref: ResourceRef, index: number): Promise<FetchedResource> {
-    const res = await opts.rest.get(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(ref.fileKey)}?type=${ref.type}`);
+    const res = await opts.rest.get(
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(ref.fileKey)}?type=${ref.type}`,
+      REST_TIMEOUT_MS.upload,
+    );
     const contentType = res.headers.get("content-type") ?? "";
     if (!res.ok || contentType.startsWith("application/json")) {
       const text = await res.text();
@@ -73,27 +57,24 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
       await res.body?.cancel();
       throw new Error(`${ref.fileKey} 太大（${declared} 字节），跳过`);
     }
-    const bytes = await readCapped(res, MAX_RESOURCE_BYTES);
-    if (bytes === null) throw new Error(`${ref.fileKey} 超过 ${MAX_RESOURCE_BYTES} 字节，跳过`);
-    mkdirSync(opts.dir, { recursive: true });
+    await mkdir(opts.dir, { recursive: true });
     const path = join(opts.dir, inboxFileName(messageId, index, ref, contentType));
-    writeFileSync(path, bytes, { mode: 0o600 });
+    const tmp = `${path}.tmp`;
+    try {
+      await writeFile(tmp, "", { mode: 0o600 });
+      await Bun.write(tmp, res.body ?? new Uint8Array());
+      const size = (await stat(tmp)).size;
+      if (size > MAX_RESOURCE_BYTES) throw new Error(`${ref.fileKey} 超过 ${MAX_RESOURCE_BYTES} 字节，跳过`);
+      await rename(tmp, path);
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
     return { path, kind: ref.type, fileKey: ref.fileKey, fileName: ref.fileName };
   }
 
-  const sweep = (): void => {
-    const { expired, evicted } = pruneInbox(opts.dir, Date.now(), opts.maxBytes);
-    if (expired > 0) opts.onLog?.(`inbox 清理：删除 ${expired} 个超过 7 天的附件`);
-    if (evicted > 0) opts.onLog?.(`inbox 清理：超出 ${Math.round((opts.maxBytes ?? 0) / 1048576)} MiB 上限，从最旧的删了 ${evicted} 个`);
-  };
-  const sweeper = scheduleDaily(INBOX_SWEEP_HOUR, sweep);
-
   return {
-    stop() {
-      sweeper.stop();
-    },
     async fetch(messageId, resources) {
-      sweep();
       const out: FetchedResource[] = [];
       if (resources.length > MAX_RESOURCES_PER_MESSAGE) opts.onError?.(`一条消息带了 ${resources.length} 个附件，只取前 ${MAX_RESOURCES_PER_MESSAGE} 个`);
       for (const [i, ref] of resources.slice(0, MAX_RESOURCES_PER_MESSAGE).entries()) {
@@ -103,7 +84,6 @@ export function createResourceFetcher(opts: ResourceFetcherOptions): ResourceFet
           opts.onError?.(err instanceof Error ? err.message : String(err));
         }
       }
-      sweep();
       return out;
     },
   };

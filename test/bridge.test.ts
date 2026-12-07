@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { openDb, Bindings, BlockState, Monitor, PendingBinds } from "../src/db.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
-import { Bridge } from "../src/bridge/bridge.ts";
+import { Bridge, type BridgeDeps } from "../src/bridge/bridge.ts";
 import { requestBind } from "../src/bridge/bind.ts";
 import { createRexTerminal } from "../src/bridge/rex-terminal.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -26,6 +26,7 @@ async function setup(
   profiles: string[] = [DEFAULT_PROFILE],
   clock: { now: number } = { now: CLOCK0 },
   wrap?: (t: Transport) => Transport,
+  extra: Partial<BridgeDeps> = {},
 ) {
   const h: Harness = {
     posted: { cards: [], texts: [], reactions: [], unreacts: [], files: [] },
@@ -56,7 +57,7 @@ async function setup(
   h.posted = h.byProfile[DEFAULT_PROFILE]!;
   h.emit = (msg) => h.emitAs(DEFAULT_PROFILE, msg);
   const config = { ...DEFAULT_CONFIG, hostLabel: "rlb-test-host", debounceMs: 30, blockedHoldMs: 40, submitDelayMs: 5, submitVerifyMs: 60, ...configOver };
-  const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m), now: () => clock.now });
+  const bridge = new Bridge({ db, config, cli, transports, log: (m) => h.logs.push(m), now: () => clock.now, ...extra });
   await bridge.bindInbound();
   return { h, bridge, db, terminal: createRexTerminal(cli, { ...config, log: () => {} }) };
 }
@@ -1019,5 +1020,24 @@ describe("one tab, several chats", () => {
     await h.emit(inbound("@rex-mini bind AB2345"));
     expect(h.posted.texts[0]).toContain("已绑定 a&#42;b&#95;c（终端 dd86d2）→ 本群");
     await bridge.stop();
+  });
+
+  test("a finished download asks for a sweep, and stopping the bridge stops the sweeper", async () => {
+    const calls: string[] = [];
+    const inbox = {
+      trigger: () => void calls.push("trigger"),
+      sweep: async () => {
+        calls.push("sweep");
+        return { expired: 0, evicted: 0 };
+      },
+      stop: () => void calls.push("stop"),
+    };
+    const { h, bridge } = await setup({}, {}, true, false, [DEFAULT_PROFILE], { now: CLOCK0 }, undefined, { inbox });
+    h.fetchResources = async () => [{ path: "/tmp/inbox/om_a-1-a.png", kind: "image", fileKey: "img_a" }];
+    await h.emit(inbound("see the picture", { messageId: "om_a", resources: [{ type: "image", fileKey: "img_a" }] }));
+    await sleep(60);
+    expect(calls).toEqual(["trigger"]);
+    await bridge.stop();
+    expect(calls).toEqual(["trigger", "stop"]);
   });
 });

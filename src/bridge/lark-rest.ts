@@ -8,7 +8,7 @@ export type LarkDomain = "feishu" | "lark";
 
 export interface LarkRest {
   /** `path` starts with "/open-apis/". The base and the bearer are the adapter's, so a token can only ever be sent to Feishu. */
-  get(path: string): Promise<Response>;
+  get(path: string, timeoutMs?: number): Promise<Response>;
   postForm(path: string, form: FormData): Promise<Response>;
   postJson(path: string, body: unknown): Promise<Response>;
   delete(path: string): Promise<Response>;
@@ -97,7 +97,7 @@ export function createLarkRest(
   }
 
   const rest: LarkRest = {
-    get: (path) => send(path, {}, requestMs, true),
+    get: (path, timeoutMs = requestMs) => send(path, {}, timeoutMs, true),
     postForm: (path, form) => send(path, { method: "POST", body: form }, uploadMs, false),
     postJson: (path, body) => send(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, requestMs, true),
     delete: (path) => send(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" }, requestMs, true),

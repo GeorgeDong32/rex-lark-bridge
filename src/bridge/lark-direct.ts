@@ -36,13 +36,7 @@ const SEEN_MAX = 5000;
 export function createLarkDirectTransport(opts: LarkTransportOptions): Transport {
   const rest = createLarkRest(opts);
   const uploader = createUploader({ rest });
-  const resources = createResourceFetcher({
-    rest,
-    dir: opts.inboxDir,
-    maxBytes: opts.inboxMaxBytes,
-    onError: (m) => opts.log(`附件下载失败: ${m}`),
-    onLog: (m) => opts.log(m),
-  });
+  const resources = createResourceFetcher({ rest, dir: opts.inboxDir, onError: (m) => opts.log(`附件下载失败: ${m}`) });
   let onMessage: InboundHandler = async () => {};
   const seen = new Set<string>();
   type BotInfo = { open_id?: string; app_name?: string };
@@ -117,7 +111,6 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
     },
     async stop() {
       ws?.close({ force: true });
-      resources.stop();
     },
     async postCard(chatId, spec, replyTo) {
       const { msg_type, content } = cardMessage(spec);
@@ -143,8 +136,8 @@ export function createLarkDirectTransport(opts: LarkTransportOptions): Transport
       onMessage = handler;
     },
     fetchResources: (messageId, refs) => resources.fetch(messageId, refs),
-    postFile: (chatId, path) =>
-      uploader.send(chatId, path).catch((err) => {
+    postFile: (chatId, path, meta) =>
+      uploader.send(chatId, path, meta).catch((err) => {
         throw new Error(err instanceof Error ? err.message : String(err));
       }),
     botName: async () => (await botInfo()).app_name || undefined,

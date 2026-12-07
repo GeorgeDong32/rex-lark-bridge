@@ -1,4 +1,5 @@
 import type { CardSpec } from "./cards.ts";
+import type { UploadMeta } from "./lark-upload.ts";
 import type { FetchedResource, ResourceRef } from "./lark-resources.ts";
 
 /** A message that arrived from the chat platform. Platform-neutral: no thread-id grammar, no placeholder syntax. */
@@ -34,7 +35,7 @@ export interface Transport {
   /** Download a message's resources to local files; absent when the transport cannot (dry-run). */
   fetchResources?(messageId: string, resources: ResourceRef[]): Promise<FetchedResource[]>;
   /** `rex-lark reply --file`: upload a local file and post it as an image / file message. */
-  postFile?(chatId: string, path: string): Promise<{ kind: "image" | "file"; name: string }>;
+  postFile?(chatId: string, path: string, meta?: UploadMeta): Promise<{ kind: "image" | "file"; name: string }>;
   /** Bot name as Feishu shows it; absent on transports that cannot look it up. */
   botName?(): Promise<string | undefined>;
   /** What to call a chat in agent-facing text: the group's name, or 私聊 for a direct message. */
