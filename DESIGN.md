@@ -41,7 +41,7 @@
 - **终端（block）**：Rex 的一个 tab，事件里带 `session_id`；`REX_BLOCK` 环境变量在每个 tab 里自动存在。
 - **绑定（binding）与投递方式（mode）**：`inject` 指向一个 Rex tab（入站敲进终端）；`stream` 不指向任何终端（入站进桥内队列，由跑 `rex-lark listen` 的进程读取）。不变量由 `Bindings.bind` 独家执行并有测试：同一 profile 下一个群恰好一个绑定，再 bind 就是切换；跨模式切换要先 `unbind`；一个终端只能属于一个 profile。**绑定即准入**：只有被绑定终端的状态会发卡、只有被绑定终端会收到注入；stream 绑定没有状态卡、blocked、Done 和 monitor。
 - **bind id**：`rex-lark bind` 在目标终端里生成的一次性码，群里 `bind <id>` 兑换成绑定——发起 bind 的终端就是被绑定的终端，所以不需要按目录猜；`--mode stream` 的码在任何目录都能跑，兑换成 stream 绑定，不涉及终端。
-- **监听者（listener）**：一个 stream 绑定同一时刻只允许一个 `listen` 连接。监听者不在线时入站在桥内缓存，上线先补发再实时；客户端断开靠 `req.signal` 与流的 `cancel()` 感知。协议是 Unix socket 上的长连接，一行一个 JSON（`hello` / `message` / `end`）；`listen` 只在 `end` 的原因是 `unbind` 时退出。
+- **监听者（listener）**：一个 stream 绑定同一时刻只允许一个 `listen` 连接。监听者不在线时入站在桥内缓存，上线先补发再实时；客户端断开靠 `req.signal` 与流的 `cancel()` 感知。协议是 Unix socket 上的长连接，一行一个 JSON（`hello` / `message` / `end`）；`listen` 只在 `end` 的原因是 `unbind` 时退出。撑过 10 秒的流断了立刻重连，10 秒内就断的按 1 s→30 s 退避再连，等待可被 Ctrl-C 打断。
 - **卡片平铺**：状态卡片、`notify`、终端退出通知是群里的顶层消息；`reply` 与命令确认、"注入失败"作为对你那条消息的回复贴在下面。
 
 ## 3. 架构
@@ -105,8 +105,8 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 
 - watcher 断线按退避重启，每次重连后对账（一次问 5 个终端），bridge 不在线期间发生的 blocked 不会丢。
 - blocked / error 卡发不出去（REST 自己的重试之后仍失败）时进 `outbox` 表（schema v4），每 15 秒一轮补发，半小时后放弃并记日志；Done 卡不补。终端名记 10 分钟（`tabName`），终端关闭即忘。
-- 看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒对账；某条飞书连接连续 3 次未就绪，bridge 以退出码 1 退出，由 launchd 拉起。
-- 飞书侧输入不可信：命令先于绑定检查解析；聊天里的 `status` 只显示本群绑定与待确认 bind 的个数；blocked 卡发出前把屏幕尾部与 msg 里残留的活 bind 码打码；注入文字剥掉控制字符；附件名与扩展名不由飞书决定，有条数与大小上限；socket 请求体有上限；`monitor` 广播有上限。密钥不写文件、不打日志；进程 `umask 077`，配置目录、`state.db`（含未过期 bind 码）、socket、附件仅本用户可读写。
+- 看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒对账；默认 profile 的飞书连接连续 3 次未就绪，或所有上报状态的连接都未就绪，bridge 以退出码 1 退出，由 launchd 拉起。次要 profile 单独断连不算，与启动时「次要 profile 连不上照常服务」一致；第 3 次之后每 15 次检查才记一行日志。
+- 飞书侧输入不可信：命令先于绑定检查解析；聊天里的 `status` 只显示本群绑定与待确认 bind 的个数；blocked 卡发出前把屏幕尾部与 msg 里残留的活 bind 码打码；注入文字剥掉控制字符；附件名与扩展名不由飞书决定，有条数与大小上限（没报 Content-Length 的响应边落盘边看临时文件大小，越界即断开请求，不在 JS 里数字节）；socket 请求体有上限；`monitor` 广播有上限。密钥不写文件、不打日志；进程 `umask 077`，配置目录、`state.db`（含未过期 bind 码）、socket、附件仅本用户可读写。
 - 桥自己拼的卡片文本经 `escapeLarkMarkdown`（飞书卡片 Markdown 认 HTML 实体、不认反斜杠转义）；agent `reply` 的文本原样透传。
 - 接受的风险：注入前 owner 检查的 TOCTOU；同用户本机进程可经 socket 代发卡片（单用户机上无边界）；解绑瞬间已排队的消息仍会注入。（2026-11 两轮源码审计，0 确认漏洞。）
 
@@ -142,7 +142,7 @@ rex-lark listen ◄──(unix sock, ndjson)── serveBridge ◄── bridge 
 - `EventDispatcher` 把 schema 2.0 的事件**拍平**再交给 handler（header 的字段与 event 的内容同级），`toInboundMessage` 两种形状都认。appId 必须形如 `cli_[0-9a-fA-F]{16}`，否则 `WSClient.start()` 记一条日志就返回，既不连也不报错。
 - 同一 message_id 只投递一次（5000 条的有界集合）；sender open_id 等于 bot open_id 的消息丢弃。mention 的替换规则（bot 的占位符连同两侧各一个空白换成空格、`@_all` 不进 mentions 列表）、富文本到 markdown 的每种元素、各类消息的占位符，都在 `lark-events.ts`；正文带 `@_all` 的消息照常投递（被替换的 Chat SDK 栈会丢掉它）。
 - 出站 wire：顶层 `POST /im/v1/messages?receive_id_type=chat_id`，回复 `POST /im/v1/messages/{id}/reply`；文字是 `post`（一个 `md` 元素），卡片是 `interactive` + 卡片 JSON 2.0（无正文时退化成一行 `*标题*` 的文字）；移除 reaction 先 `GET …/reactions?reaction_type=…` 找 `operator_type: "app"` 的那条再 DELETE。`emoji_type` 必须在飞书的枚举里（`lark-emoji.ts`），否则本地拒绝。
-- `ClientConfig` 里的时间都是**秒**（`PingInterval`、`ReconnectInterval`、`ReconnectNonce`；假飞书照此填，填成毫秒会让重连等上几十秒）。断开后客户端自己重连：`onReconnecting` → `onReconnected`，次数不限；只有不可恢复的错误才 `onError`，此后不再重连。bridge 的看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒处理，对账绑定终端；某条连接连续 3 次未就绪就以退出码 1 退出，交给 launchd 拉起。`rex-lark status` 的「连接：」一行是它看到的：每条飞书连接、Rex 事件流、内存。
+- `ClientConfig` 里的时间都是**秒**（`PingInterval`、`ReconnectInterval`、`ReconnectNonce`；假飞书照此填，填成毫秒会让重连等上几十秒）。断开后客户端自己重连：`onReconnecting` → `onReconnected`，次数不限；只有不可恢复的错误才 `onError`，此后不再重连。bridge 的看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒处理，对账绑定终端；默认 profile 的连接（或全部连接）连续 3 次未就绪就以退出码 1 退出，交给 launchd 拉起，次要 profile 单独断连不算。`rex-lark status` 的「连接：」一行是它看到的：每条飞书连接、Rex 事件流、内存。
 
 - `registerApp`（`rex-lark init` 的扫码流程）固定走 `accounts.feishu.cn`；若以后用 Lark 品牌，长连接和 REST 都要 `domain: "lark"`，因此 `domain` 进 config。
 - 飞书 `POST /im/v1/chats` 只能建普通群 → 群由用户在客户端手建并拉入 bot。
