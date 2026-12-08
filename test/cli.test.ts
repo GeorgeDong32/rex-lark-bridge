@@ -8,7 +8,7 @@ import { PendingBinds } from "../src/db.ts";
 import { Home } from "../src/bridge/channels.ts";
 import type { InboundMessage } from "../src/bridge/transport.ts";
 import { startLocalServer } from "../src/bridge/local-server.ts";
-import { listenPause } from "../src/cli.ts";
+import { listenPause, waitForFreshBridge } from "../src/cli.ts";
 import { sockPath } from "../src/config.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 
@@ -185,6 +185,35 @@ describe("rex-lark through its command line, against a real bridge", () => {
     expect(bad.code).toBe(1);
     expect(bad.err.join()).toContain("找不到窗格");
     expect(bad.err.join()).not.toContain("    at ");
+  });
+});
+
+describe("rex-lark launchd restart", () => {
+  test("reports the bridge it just started: not the one being replaced, nor the moment with none; one that never comes back is given up on", async () => {
+    const askedAt = Date.parse("2026-12-08T15:00:00.000Z");
+    const answers: unknown[] = [
+      { startedAt: new Date(askedAt - 60_000).toISOString() }, // the old bridge, still answering
+      undefined, // neither
+      undefined,
+      { startedAt: new Date(askedAt + 400).toISOString() },
+    ];
+    const pauses: number[] = [];
+    await waitForFreshBridge(
+      async () => answers.shift() as never,
+      askedAt,
+      10,
+      async () => void pauses.push(1),
+    );
+    expect([answers.length, pauses.length]).toEqual([0, 3]); // asked until the new one answered, waiting between asks
+    const old = { startedAt: new Date(askedAt - 60_000).toISOString() };
+    let asks = 0;
+    await waitForFreshBridge(
+      async () => (asks++, old),
+      askedAt,
+      5,
+      async () => {},
+    );
+    expect(asks).toBe(5); // the caller then reports what is there
   });
 });
 

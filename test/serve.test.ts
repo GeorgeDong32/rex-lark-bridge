@@ -25,7 +25,7 @@ describe("runUntilStopped", () => {
     const bySignal = fakeServed();
     const signalled = runUntilStopped(bySignal, () => {});
     await Bun.sleep(1);
-    process.emit("SIGTERM"); // what launchd sends on `rex-lark launchd restart`
+    process.emit("SIGTERM", "SIGTERM"); // as launchd's `rex-lark launchd restart` delivers it: with the signal's name
     expect(await signalled).toBe(0);
     expect(bySignal.stops).toEqual([1, 1]); // the one that was asked for, and the one after the event loop ended
     const givenUp = fakeServed();

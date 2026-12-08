@@ -500,6 +500,23 @@ async function botNameFromBridge(profile = DEFAULT_PROFILE): Promise<string | un
   return s?.profiles?.find((p) => p.name === profile)?.botName ?? (profile === DEFAULT_PROFILE ? s?.botName : undefined);
 }
 
+/**
+ * Wait for the bridge launchd was just told to start: the one it replaces may still answer for a moment, and
+ * then for a moment nothing does. Gives up after `tries` asks, and the caller reports what is there.
+ */
+export async function waitForFreshBridge(
+  status: () => Promise<{ startedAt: string } | null | undefined>,
+  askedAt: number,
+  tries = 150,
+  pause: () => Promise<void> = () => Bun.sleep(100),
+): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    const s = await status().catch(() => undefined);
+    if (s && Date.parse(s.startedAt) >= askedAt) return;
+    await pause();
+  }
+}
+
 /** Ask whoever owns the Unix socket; a refused connection means no bridge is running. */
 type LiveStatus = Awaited<ReturnType<ReturnType<typeof createBridgeClient>["status"]>>;
 async function bridgeStatus(s?: LiveStatus): Promise<string> {
@@ -548,12 +565,14 @@ async function cmdLaunchd(sub: string): Promise<number> {
   }
   if (sub === "status" || sub === "restart") {
     if (sub === "restart") {
+      const askedAt = Date.now();
       const r = sh(["launchctl", "kickstart", "-k", `${domain}/${LAUNCHD_LABEL}`]);
       if (r.code !== 0) {
         console.error(`重启失败：${r.out}`);
         return 1;
       }
       console.log("已重启 launchd 代理");
+      await waitForFreshBridge(() => createBridgeClient(sockPath()).status(), askedAt);
     }
     console.log(await bridgeStatus());
     console.log(existsSync(launchdPlist()) ? `launchd：已安装（${launchdPlist()}）\n日志：${logPath()}` : "launchd：未安装");

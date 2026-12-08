@@ -191,15 +191,17 @@ export async function runUntilStopped(
     exitCode = code;
     void served.stop();
   };
+  // A signal handler is called with the signal's name, which is not an exit code.
+  const onSignal = () => stop();
   registerGiveUp(stop);
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   try {
     await served.done;
     await served.stop();
   } finally {
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
   }
   return exitCode;
 }
