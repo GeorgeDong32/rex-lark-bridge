@@ -5,9 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/GeorgeDong32/rex-lark-bridge/internal/config"
 )
 
 func root() string {
@@ -170,4 +174,52 @@ func TestDocsDeferToTheCode(t *testing.T) {
 			t.Fatal("skill/SKILL.md must point at --help")
 		}
 	})
+}
+
+// README's config table carries every default, and no other value; the fields it leaves to --help are named here.
+func TestREADMECarriesEveryDefault(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(), "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(l, "| `") {
+			rows = append(rows, l)
+		}
+	}
+	undocumented := map[string]bool{"hostLabel": true, "rexBin": true, "inboundPrefix": true, "monitorAwayText": true}
+	def := config.Defaults()
+	v := reflect.ValueOf(def)
+	for i := 0; i < v.NumField(); i++ {
+		key := v.Type().Field(i).Tag.Get("json")
+		if undocumented[key] {
+			continue
+		}
+		var want string
+		switch f := v.Field(i); f.Kind() {
+		case reflect.String:
+			want = f.String()
+		case reflect.Bool:
+			want = strconv.FormatBool(f.Bool())
+		case reflect.Int64:
+			want = strconv.FormatInt(f.Int(), 10)
+		case reflect.Slice:
+			var parts []string
+			for k := 0; k < f.Len(); k++ {
+				parts = append(parts, `"`+f.Index(k).String()+`"`)
+			}
+			want = "[" + strings.Join(parts, ", ") + "]"
+		}
+		var row string
+		for _, r := range rows {
+			if strings.Contains(r, "`"+key+"`") {
+				row = r
+			}
+		}
+		cols := strings.Split(row, "|")
+		if row == "" || len(cols) < 3 || !strings.Contains(cols[2], "`"+want+"`") {
+			t.Errorf("README: no row gives %s its default `%s`", key, want)
+		}
+	}
 }

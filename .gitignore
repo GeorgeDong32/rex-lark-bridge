@@ -1,3 +1,5 @@
 node_modules/
+# the pi harness state: session files with private paths
+.pi/
 # the built binary
 bin/
