@@ -1,2 +1,3 @@
+node_modules/
 # the built binary
 bin/
