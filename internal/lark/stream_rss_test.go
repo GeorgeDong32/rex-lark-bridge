@@ -10,7 +10,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -117,4 +120,86 @@ func TestStreamingMemory(t *testing.T) {
 			t.Fatalf("allocated %d, peak RSS grew %d: over the 5 MiB budget", allocated, rssGrew)
 		}
 	})
+}
+
+// currentRSS is what the kernel keeps resident of this process right now, in bytes, as `ps` counts it.
+func currentRSS() int64 {
+	out, err := os.ReadFile("/proc/self/statm")
+	if err == nil {
+		var pages [8]int64
+		if _, err := fmt.Sscanf(string(out), "%d %d", &pages[0], &pages[1]); err == nil {
+			return pages[1] * int64(os.Getpagesize())
+		}
+	}
+	var ru syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+	if runtime.GOOS == "darwin" {
+		// ru_maxrss is the peak; the current figure is what `ps` prints for rss.
+		out, _ := exec.Command("ps", "o", "rss=", "-p", strconv.Itoa(os.Getpid())).Output()
+		kb, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+		return kb * 1024
+	}
+	return ru.Maxrss * 1024
+}
+
+func TestConnectedRSS(t *testing.T) {
+	t.Run("Given the SDK's long connection up to a Feishu that answers / When a few cards are posted / Then the connection's share of resident memory is measured", func(t *testing.T) {
+		if os.Getenv("REX_LARK_RSS") != "1" {
+			t.Skip("a measurement, not a check: set REX_LARK_RSS=1")
+		}
+		before := currentRSS()
+		f := startFakeFeishu(t)
+		f.pingMS = 120_000 // Feishu's own interval; the fake's zero would have the SDK ping without pause
+		step := func(what string) {
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			t.Logf("  after %-34s RSS %6.2f MiB   heapSys %5.2f MiB   heapInuse %5.2f MiB   sys %5.2f MiB   goroutines %d", what, float64(currentRSS())/1048576, float64(m.HeapSys)/1048576, float64(m.HeapInuse)/1048576, float64(m.Sys)/1048576, runtime.NumGoroutine())
+		}
+		step("start")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, UserName: "fake-bot", InboxDir: t.TempDir()})
+		step("NewDirect")
+		if _, err := d.rest.tenantToken(ctx); err != nil {
+			t.Fatal(err)
+		}
+		step("first REST call (token)")
+		if err := d.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		step("Start (long connection up)")
+		deadline := time.Now().Add(5 * time.Second)
+		for !d.Health().Connected && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		for i := 0; i < 5; i++ {
+			if err := d.PostCard(ctx, "oc_chat", CardSpec{Title: "t"}, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+		after := currentRSS()
+		t.Logf("connected over the long connection, five cards posted: RSS %d → %d (+%d bytes = %.2f MiB)", before, after, after-before, float64(after-before)/1048576)
+		d.Stop()
+	})
+}
+
+// TestFakeFeishuServe keeps a fake Feishu up for a real `rex-lark` process to connect to, and writes its
+// address to the file REX_LARK_FAKE_ADDR names; it ends when that file is removed.
+func TestFakeFeishuServe(t *testing.T) {
+	addrFile := os.Getenv("REX_LARK_FAKE_ADDR")
+	if addrFile == "" {
+		t.Skip("only for measuring the daemon: set REX_LARK_FAKE_ADDR")
+	}
+	f := startFakeFeishu(t)
+	f.pingMS = 120_000 // Feishu's own interval; the fake's zero would have the SDK ping without pause
+	if err := os.WriteFile(addrFile, []byte(f.domain), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(addrFile); err != nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }

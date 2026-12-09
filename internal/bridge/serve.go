@@ -257,7 +257,7 @@ func StartBridge(dryRun bool, log func(string)) int {
 				userName = "rex-lark"
 			}
 		}
-		transport := lark.NewDirect(lark.Options{AppID: c.AppID, AppSecret: c.AppSecret, Domain: string(cfg.Domain), UserName: userName, InboxDir: config.InboxDir(), InboxMaxBytes: cfg.InboxMaxBytes, Log: log})
+		transport := lark.NewDirect(lark.Options{AppID: c.AppID, AppSecret: c.AppSecret, Domain: apiBase(cfg), UserName: userName, InboxDir: config.InboxDir(), InboxMaxBytes: cfg.InboxMaxBytes, Log: log})
 		if err := transport.Start(ctx); err != nil {
 			if profile == profiles.DefaultProfile {
 				store.Close()
@@ -292,6 +292,15 @@ func StartBridge(dryRun bool, log func(string)) int {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
 	return runUntilStopped(served, sig)
+}
+
+// apiBase is whose Feishu the bridge talks to, or the fake one REX_LARK_API_BASE names: the only way to
+// run the real binary against a stand-in (measurements, end-to-end runs).
+func apiBase(cfg config.Config) string {
+	if base := os.Getenv("REX_LARK_API_BASE"); base != "" {
+		return base
+	}
+	return string(cfg.Domain)
 }
 
 func resolveCLI(cfg config.Config) (*rex.Cli, error) {
