@@ -280,8 +280,10 @@ func (r *Rest) peekCode(res *http.Response) (int64, bool) {
 	if ok {
 		code = *body.Code
 	}
+	// The prefix reader is no io.Closer: closing it must still close the body it peeked from, which is what
+	// releases the connection and the request's deadline.
 	rest := res.Body
-	res.Body = &bodyWithCancel{Reader: io.MultiReader(bytes.NewReader(prefix), rest), cancel: func() {}}
+	res.Body = &bodyWithCancel{Reader: io.MultiReader(bytes.NewReader(prefix), rest), cancel: func() { _ = rest.Close() }}
 	return code, ok
 }
 
@@ -305,7 +307,13 @@ func (r *Rest) PostForm(ctx context.Context, path string, form func(w *multipart
 	build := func() (io.Reader, string, error) {
 		pr, pw := io.Pipe()
 		w := multipart.NewWriter(pw)
-		go func() { pw.CloseWithError(form(w)) }()
+		go func() {
+			err := form(w)
+			if err == nil {
+				err = w.Close() // the ending boundary: without it Feishu reads a body that stops short
+			}
+			pw.CloseWithError(err)
+		}()
 		return pr, w.FormDataContentType(), nil
 	}
 	return r.send(ctx, http.MethodPost, path, build, r.uploadMS, false, false)

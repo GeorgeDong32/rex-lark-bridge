@@ -91,12 +91,13 @@ func contentType(name string) string {
 }
 
 func (u *Uploader) upload(ctx context.Context, path string, meta UploadMeta) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
 	res, err := u.rest.PostForm(ctx, "/open-apis/im/v1/"+meta.Kind+"s", func(w *multipart.Writer) error {
+		// Opened per attempt: a token Feishu rejects means the body is built again, from the file's start.
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
 		if meta.Kind != "image" {
 			if err := w.WriteField("file_type", meta.FileType); err != nil {
 				return err

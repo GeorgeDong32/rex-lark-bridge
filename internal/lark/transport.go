@@ -285,6 +285,7 @@ func (d *Direct) Start(ctx context.Context) error {
 		return readyErr
 	case <-ctx.Done():
 		cancel()
+		client.Close()
 		return ctx.Err()
 	}
 }

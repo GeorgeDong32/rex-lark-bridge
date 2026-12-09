@@ -7,6 +7,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -472,4 +474,62 @@ func (endlessReader) Read(p []byte) (int, error) {
 		p[i] = byte(i)
 	}
 	return len(p), nil
+}
+
+func TestRestBodyClose(t *testing.T) {
+	t.Run("Given a JSON answer longer than its code is peeked from / When the caller closes the body without reading the rest / Then Feishu watches that connection close at once, not when the call's time is up", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		long := `{"code":0,"pad":"` + strings.Repeat("x", 200<<10) + `"}`
+		var remote string
+		f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != "GET" || r.URL.Path != chatPath {
+				return false
+			}
+			remote = r.RemoteAddr
+			w.Header().Set("content-type", "application/json; charset=utf-8")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(long))
+			return true
+		}
+		r, _ := newRest(f, func(o *RestOptions) { o.RequestMS = 10_000 }) // as long as the connection would be held
+		res, err := r.Get(context.Background(), chatPath, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := make([]byte, len(`{"code":0`))
+		if _, err := io.ReadFull(res.Body, head); err != nil || string(head) != `{"code":0` {
+			t.Fatalf("%q %v", head, err)
+		}
+		if err := res.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for !f.sawClose(remote) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !f.sawClose(remote) {
+			t.Fatalf("the connection %s is still Feishu's to hold %s after the body was closed", remote, r.requestMS)
+		}
+	})
+	t.Run("Given JSON answers read to their end / When the next call is made / Then it rides the connection the last one left", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		var reused []bool
+		r, _ := newRest(f, nil)
+		for i := 0; i < 3; i++ {
+			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = append(reused, info.Reused) }}
+			res, err := r.Get(httptrace.WithClientTrace(context.Background(), trace), chatPath, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := bodyCode(t, res); code != 0 {
+				t.Fatalf("call %d: code %d", i, code)
+			}
+		}
+		if len(reused) != 4 || reused[0] || !reused[1] || !reused[2] || !reused[3] { // the first connection is the token's own
+			t.Fatalf("connections reused: %v", reused)
+		}
+		if reqs := f.take(); count(reqs, "POST", tokenPath) != 1 || count(reqs, "GET", chatPath) != 3 {
+			t.Fatalf("%s", describe(reqs))
+		}
+	})
 }

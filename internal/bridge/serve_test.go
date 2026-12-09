@@ -913,3 +913,48 @@ func TestParseSendRequest(t *testing.T) {
 }
 
 var _ = signal.Notify
+
+func TestAPIBase(t *testing.T) {
+	t.Run("Given nothing in REX_LARK_API_BASE / When the bridge picks whose Feishu to talk to / Then it is the config's", func(t *testing.T) {
+		t.Setenv("REX_LARK_API_BASE", "")
+		cfg := config.Defaults()
+		cfg.Domain = config.Lark
+		var logs []string
+		if got := apiBase(cfg, func(m string) { logs = append(logs, m) }); got != "lark" || len(logs) != 0 {
+			t.Fatalf("%q %q", got, logs)
+		}
+	})
+	t.Run("Given a stand-in on this machine / When REX_LARK_API_BASE names it / Then the bridge talks to it, and says nothing", func(t *testing.T) {
+		for _, base := range []string{"http://127.0.0.1:57660", "http://127.0.0.1:57660/", "http://localhost", "http://localhost:8080/", "http://127.0.0.1"} {
+			t.Setenv("REX_LARK_API_BASE", base)
+			var logs []string
+			if got := apiBase(config.Defaults(), func(m string) { logs = append(logs, m) }); got != strings.TrimRight(base, "/") || len(logs) != 0 {
+				t.Fatalf("%s: %q %q", base, got, logs)
+			}
+		}
+	})
+	t.Run("Given anything but a stand-in on this machine / When REX_LARK_API_BASE names it / Then it is ignored with a log line and the config's is used: the bridge's credentials never follow an environment variable off this machine", func(t *testing.T) {
+		for _, base := range []string{
+			"https://127.0.0.1",
+			"http://127.0.0.1.evil.example",
+			"http://localhost.evil.example",
+			"http://127.0.0.1:8080@evil.example",
+			"http://evil.example/#http://127.0.0.1",
+			"http://[::1]:8080",
+			"http://0.0.0.0:8080",
+			"127.0.0.1:8080",
+			"feishu",
+			"http://127.0.0.1:8080/open-apis",
+			"http://127.0.0.1:8080?x=1",
+			"http://127.0.0.1:8080#x",
+		} {
+			t.Setenv("REX_LARK_API_BASE", base)
+			cfg := config.Defaults()
+			cfg.Domain = config.Lark
+			var logs []string
+			if got := apiBase(cfg, func(m string) { logs = append(logs, m) }); got != "lark" || len(logs) != 1 || !strings.Contains(logs[0], "只接受 http://127.0.0.1 或 http://localhost") || !strings.HasSuffix(logs[0], base) {
+				t.Fatalf("%s: %q %q", base, got, logs)
+			}
+		}
+	})
+}

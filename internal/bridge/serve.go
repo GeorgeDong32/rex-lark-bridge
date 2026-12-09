@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -229,6 +231,7 @@ func StartBridge(dryRun bool, log func(string)) int {
 		log("已有 bridge 在运行（socket 有响应）；两个实例会分摊飞书事件并重复注入，先停掉它")
 		return 1
 	}
+	domain := apiBase(cfg, log)
 	transports := map[string]Transport{}
 	var connected []ProfileIdentity
 	names := creds.Names
@@ -257,7 +260,7 @@ func StartBridge(dryRun bool, log func(string)) int {
 				userName = "rex-lark"
 			}
 		}
-		transport := lark.NewDirect(lark.Options{AppID: c.AppID, AppSecret: c.AppSecret, Domain: apiBase(cfg), UserName: userName, InboxDir: config.InboxDir(), InboxMaxBytes: cfg.InboxMaxBytes, Log: log})
+		transport := lark.NewDirect(lark.Options{AppID: c.AppID, AppSecret: c.AppSecret, Domain: domain, UserName: userName, InboxDir: config.InboxDir(), InboxMaxBytes: cfg.InboxMaxBytes, Log: log})
 		if err := transport.Start(ctx); err != nil {
 			if profile == profiles.DefaultProfile {
 				store.Close()
@@ -294,14 +297,23 @@ func StartBridge(dryRun bool, log func(string)) int {
 	return runUntilStopped(served, sig)
 }
 
-// apiBase is whose Feishu the bridge talks to, or the fake one REX_LARK_API_BASE names: the only way to
-// run the real binary against a stand-in (measurements, end-to-end runs).
-func apiBase(cfg config.Config) string {
-	if base := os.Getenv("REX_LARK_API_BASE"); base != "" {
-		return base
+// apiBase is whose Feishu the bridge talks to, or the stand-in on this machine REX_LARK_API_BASE names
+// (`http://127.0.0.1[:port]` or `http://localhost[:port]`): the only way to run the real binary against a
+// fake. Nothing else is taken, so no environment variable can send the bridge's credentials off this machine.
+func apiBase(cfg config.Config, log func(string)) string {
+	base := os.Getenv("REX_LARK_API_BASE")
+	if base == "" {
+		return string(cfg.Domain)
 	}
+	if u, err := url.Parse(base); err == nil && u.Scheme == "http" && loopbackHost(u.Hostname()) &&
+		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == "" && u.User == nil {
+		return strings.TrimRight(base, "/")
+	}
+	log("REX_LARK_API_BASE 只接受 http://127.0.0.1 或 http://localhost（可带端口），已忽略：" + base)
 	return string(cfg.Domain)
 }
+
+func loopbackHost(host string) bool { return host == "127.0.0.1" || host == "localhost" }
 
 func resolveCLI(cfg config.Config) (*rex.Cli, error) {
 	bin, err := rex.ResolveRexBin(cfg.RexBin, os.Getenv, exec.LookPath, homeDir())

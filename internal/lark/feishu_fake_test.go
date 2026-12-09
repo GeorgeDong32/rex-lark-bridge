@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -58,6 +59,9 @@ type fakeFeishu struct {
 	outID     int
 	conns     map[*fakeWsConn]struct{}
 	pings     int
+	// closedFrom: the client addresses whose TCP connections Feishu has watched close.
+	closedFrom []string
+	openConns  atomic.Int64
 	// answer, when set, replaces the standard answer: false falls through to the standard one.
 	answer func(r *recordedRequest) (status int, body any, handled bool)
 	// handle, when set, sees the raw request before anything is read or recorded: for answers that stream,
@@ -82,13 +86,37 @@ func startFakeFeishu(t *testing.T) *fakeFeishu {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", f.serveWs)
 	mux.HandleFunc("/", f.serveRest)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ConnState: func(c net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			f.openConns.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			if state == http.StateClosed {
+				f.mu.Lock()
+				f.closedFrom = append(f.closedFrom, c.RemoteAddr().String())
+				f.mu.Unlock()
+			}
+			f.openConns.Add(-1)
+		}
+	}}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return f
 }
 
 func (f *fakeFeishu) port() string { _, p, _ := net.SplitHostPort(f.ln.Addr().String()); return p }
+
+// sawClose: whether Feishu has watched the connection from this client address close.
+func (f *fakeFeishu) sawClose(remote string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.closedFrom {
+		if r == remote {
+			return true
+		}
+	}
+	return false
+}
 
 func (f *fakeFeishu) record(r *http.Request) recordedRequest {
 	u := r.URL

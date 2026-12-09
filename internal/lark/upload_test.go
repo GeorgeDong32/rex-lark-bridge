@@ -4,13 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 )
 
@@ -172,6 +176,130 @@ func TestUpload(t *testing.T) {
 		}
 		if body := Stringify(reqs[1].Body); body != `{"receive_id":"oc_chat","msg_type":"file","content":"{\"file_key\":\"file_key_1\"}"}` {
 			t.Fatalf("%s", body)
+		}
+	})
+
+	t.Run("Given a file / When posted / Then Feishu receives a well-formed multipart body, ending boundary included", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		path := makeFile(t, t.TempDir(), "blob.bin", 3<<20, true)
+		size, sum := fileSum(t, path)
+		var gotSize int64
+		var gotSum string
+		var partType, partName string
+		var parseErr error
+		f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/open-apis/im/v1/files" {
+				return false
+			}
+			// ParseMultipartForm is strict: a body that stops without its closing boundary, or with a part cut short, is an error.
+			if parseErr = r.ParseMultipartForm(64 << 20); parseErr != nil {
+				http.Error(w, parseErr.Error(), http.StatusBadRequest)
+				return true
+			}
+			value := func(key string) string {
+				if v := r.MultipartForm.Value[key]; len(v) > 0 {
+					return v[0]
+				}
+				return ""
+			}
+			if value("file_type") != "stream" || value("file_name") != "blob.bin" || len(r.MultipartForm.Value) != 2 {
+				parseErr = fmt.Errorf("fields %v", r.MultipartForm.Value)
+			}
+			files := r.MultipartForm.File["file"]
+			if len(files) != 1 {
+				parseErr = fmt.Errorf("%d file parts", len(files))
+			} else {
+				partName, partType = files[0].Filename, files[0].Header.Get("content-type")
+				part, err := files[0].Open()
+				if err != nil {
+					parseErr = err
+				} else {
+					h := sha256.New()
+					gotSize, _ = io.Copy(h, part)
+					gotSum = hex.EncodeToString(h.Sum(nil))
+				}
+			}
+			writeJSON(w, 200, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"file_key": "file_key_1"}})
+			return true
+		}
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, UserName: "fake-bot", InboxDir: t.TempDir()})
+		if _, err := d.PostFile(context.Background(), "oc_chat", path, nil); err != nil {
+			t.Fatal(err)
+		}
+		if parseErr != nil {
+			t.Fatalf("Feishu could not read the body: %v", parseErr)
+		}
+		if gotSize != size || gotSum != sum {
+			t.Fatalf("Feishu received %d bytes %s, the file is %d bytes %s", gotSize, gotSum, size, sum)
+		}
+		if partName != "blob.bin" || partType != "application/octet-stream" {
+			t.Fatalf("part %q type %q", partName, partType)
+		}
+	})
+
+	t.Run("Given a token Feishu no longer accepts when the upload arrives / When the upload is made once more / Then the file is read from its start again", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		path := makeFile(t, t.TempDir(), "blob.bin", 1<<20, true)
+		size, sum := fileSum(t, path)
+		var tokens atomic.Int64
+		f.answer = func(r *recordedRequest) (int, any, bool) {
+			if r.Path == tokenPath {
+				return 200, map[string]any{"code": 0, "msg": "ok", "tenant_access_token": fmt.Sprintf("t-%d", tokens.Add(1)), "expire": 7200}, true
+			}
+			return 0, nil, false
+		}
+		type upload struct {
+			size int64
+			sum  string
+		}
+		var uploads []upload
+		var parseErr error
+		f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/open-apis/im/v1/files" {
+				return false
+			}
+			if parseErr = r.ParseMultipartForm(64 << 20); parseErr != nil {
+				http.Error(w, parseErr.Error(), http.StatusBadRequest)
+				return true
+			}
+			part, _ := r.MultipartForm.File["file"][0].Open()
+			h := sha256.New()
+			n, _ := io.Copy(h, part)
+			uploads = append(uploads, upload{n, hex.EncodeToString(h.Sum(nil))})
+			if len(uploads) == 1 {
+				w.WriteHeader(http.StatusUnauthorized) // the first token has died
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"file_key": "file_key_1"}})
+			return true
+		}
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, UserName: "fake-bot", InboxDir: t.TempDir()})
+		meta, err := d.PostFile(context.Background(), "oc_chat", path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parseErr != nil {
+			t.Fatalf("Feishu could not read a body: %v", parseErr)
+		}
+		want := upload{size, sum}
+		if len(uploads) != 2 || uploads[0] != want || uploads[1] != want {
+			t.Fatalf("uploads %v, the file is %+v", uploads, want)
+		}
+		if tokens.Load() != 2 || meta.Name != "blob.bin" {
+			t.Fatalf("%d tokens, meta %+v", tokens.Load(), meta)
+		}
+	})
+
+	t.Run("Given a file that cannot be opened / When posted / Then the failure names it, and Feishu is asked for nothing but the token", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, UserName: "fake-bot", InboxDir: t.TempDir()})
+		gone := filepath.Join(t.TempDir(), "gone.bin")
+		_, err := d.PostFile(context.Background(), "oc_chat", gone, &UploadMeta{Kind: "file", FileType: "stream", Name: "gone.bin"})
+		if err == nil || !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%v", err)
+		}
+		if reqs := f.take(); len(reqs) != 1 || reqs[0].Path != tokenPath {
+			t.Fatalf("%s", describe(reqs))
 		}
 	})
 

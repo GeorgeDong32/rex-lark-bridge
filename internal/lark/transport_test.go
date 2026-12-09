@@ -2,8 +2,12 @@ package lark
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -194,6 +198,51 @@ func TestDirect(t *testing.T) {
 		}
 		if took := time.Since(started); took > 5*time.Second {
 			t.Fatalf("start took %v to fail", took)
+		}
+	})
+
+	t.Run("Given a start abandoned before the long connection is up / When Start returns / Then its ask for a connection is given up at once and not renewed, and a later Stop is harmless", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		f.pingMS = 120_000
+		var asks atomic.Int64
+		var remoteMu sync.Mutex
+		remote := ""
+		release := make(chan struct{})
+		defer close(release)
+		f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/callback/ws/endpoint" {
+				return false
+			}
+			asks.Add(1)
+			remoteMu.Lock()
+			remote = r.RemoteAddr
+			remoteMu.Unlock()
+			_, _ = io.Copy(io.Discard, r.Body)
+			select { // Feishu takes its time: no connection ever comes up
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return true
+		}
+		c := &collector{}
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, UserName: "fake-bot", InboxDir: t.TempDir(), Log: c.log})
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		if err := d.Start(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%v", err)
+		}
+		eventually(t, "Feishu to watch the abandoned ask's connection close", func() bool {
+			remoteMu.Lock()
+			defer remoteMu.Unlock()
+			return f.sawClose(remote)
+		})
+		time.Sleep(1300 * time.Millisecond) // past the interval at which the SDK would ask again
+		if asks.Load() != 1 {
+			t.Fatalf("Feishu was asked %d times for the connection", asks.Load())
+		}
+		d.Stop()
+		if h := d.Health(); h.Connected {
+			t.Fatalf("%+v", h)
 		}
 	})
 
