@@ -337,7 +337,7 @@ func TestChatLabelFrom(t *testing.T) {
 		{map[string]any{"msg": "no"}, ""},
 		{nil, ""},
 	} {
-		got, ok := chatLabelFrom(c.body, "oc_x")
+		got, ok := ChatLabelFrom(c.body, "oc_x")
 		if got != c.want || ok == (c.want == "") {
 			t.Errorf("%v: %q %v", c.body, got, ok)
 		}

@@ -5,6 +5,8 @@ package lark
 import (
 	"context"
 	"fmt"
+
+	"github.com/GeorgeDong32/rex-lark-bridge/internal/jstext"
 	"math"
 	"regexp"
 	"slices"
@@ -30,6 +32,7 @@ type InboundMessage struct {
 	ReplyTo    string     `json:"replyTo"`
 	Text       string     `json:"text"`
 	AuthorIsMe bool       `json:"authorIsMe"`
+	AuthorName string     `json:"authorName,omitempty"`
 	Resources  []Resource `json:"resources,omitempty"`
 	Mentions   []any      `json:"mentions"`
 }
@@ -43,9 +46,6 @@ type InboundOptions struct {
 }
 
 // ---- mentions: Feishu puts a placeholder key in the text and describes it in `mentions` ----
-
-// jsSpace is what JavaScript's `\s` matches: ECMAScript's WhiteSpace and LineTerminator, not only ASCII's.
-const jsSpace = `[\t\n\v\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]`
 
 type mention struct {
 	key    string
@@ -120,7 +120,7 @@ func resolveMentions(content string, m *mentions) string {
 	for _, key := range m.order {
 		info := m.byKey[key]
 		if info.isBot {
-			out = regexp.MustCompile(jsSpace+`?`+regexp.QuoteMeta(key)+jsSpace+`?`).ReplaceAllString(out, " ")
+			out = regexp.MustCompile(jstext.SpaceClass+`?`+regexp.QuoteMeta(key)+jstext.SpaceClass+`?`).ReplaceAllString(out, " ")
 			continue
 		}
 		if truthy(info.name) {
@@ -1036,7 +1036,7 @@ func jsString(v any) string {
 var (
 	imagePlaceholder = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
 	tagPlaceholder   = regexp.MustCompile(`<(?:file|audio|video|img|media)[^>]*/>`)
-	multiSpace       = regexp.MustCompile(jsSpace + `{2,}`)
+	multiSpace       = regexp.MustCompile(jstext.SpaceClass + `{2,}`)
 )
 
 // StripResourcePlaceholders: the placeholders for resources (`![image](key)`, `<file key=… name=…/>`) go.

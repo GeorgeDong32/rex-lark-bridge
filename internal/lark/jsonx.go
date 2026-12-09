@@ -17,12 +17,24 @@ type Obj struct {
 
 func newObj() *Obj { return &Obj{m: map[string]any{}} }
 
+// NewObj is an ordered object of the given key/value pairs, for callers outside this package.
+func NewObj(kv ...any) *Obj {
+	o := newObj()
+	for i := 0; i+1 < len(kv); i += 2 {
+		o.set(kv[i].(string), kv[i+1])
+	}
+	return o
+}
+
 func (o *Obj) set(k string, v any) {
 	if _, seen := o.m[k]; !seen {
 		o.keys = append(o.keys, k)
 	}
 	o.m[k] = v
 }
+
+// Get answers for a nil object too, so a missing member is simply nothing.
+func (o *Obj) Get(k string) any { return o.get(k) }
 
 // Every method answers for a nil object too, so a missing member is simply nothing.
 func (o *Obj) get(k string) any {

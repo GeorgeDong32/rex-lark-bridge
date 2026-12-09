@@ -118,7 +118,7 @@ func codeText(body *Obj, status int) string {
 }
 
 func messagePath(messageID string) string {
-	return "/open-apis/im/v1/messages/" + encodeURIComponent(messageID)
+	return "/open-apis/im/v1/messages/" + EncodeURIComponent(messageID)
 }
 
 func (d *Direct) loadBot(ctx context.Context) error {
@@ -349,7 +349,7 @@ func (d *Direct) RemoveReact(ctx context.Context, _ string, messageID, emoji str
 	if err != nil {
 		return err
 	}
-	res, err := d.rest.Get(ctx, messagePath(messageID)+"/reactions?reaction_type="+encodeURIComponent(emojiType)+"&page_size=50", 0)
+	res, err := d.rest.Get(ctx, messagePath(messageID)+"/reactions?reaction_type="+EncodeURIComponent(emojiType)+"&page_size=50", 0)
 	if err != nil {
 		return err
 	}
@@ -369,7 +369,7 @@ func (d *Direct) RemoveReact(ctx context.Context, _ string, messageID, emoji str
 	if mine == "" {
 		return fmt.Errorf("No reaction of type %q added by this bot on message %s", emojiType, messageID)
 	}
-	res, err = d.rest.Delete(ctx, messagePath(messageID)+"/reactions/"+encodeURIComponent(mine))
+	res, err = d.rest.Delete(ctx, messagePath(messageID)+"/reactions/"+EncodeURIComponent(mine))
 	if err != nil {
 		return err
 	}
@@ -413,7 +413,7 @@ func (d *Direct) BotOpenID(ctx context.Context) (string, error) {
 }
 
 func (d *Direct) lookupChatLabel(ctx context.Context, chatID string) (string, bool, error) {
-	res, err := d.rest.Get(ctx, "/open-apis/im/v1/chats/"+encodeURIComponent(chatID), 0)
+	res, err := d.rest.Get(ctx, "/open-apis/im/v1/chats/"+EncodeURIComponent(chatID), 0)
 	if err != nil {
 		return "", false, err
 	}
@@ -421,7 +421,7 @@ func (d *Direct) lookupChatLabel(ctx context.Context, chatID string) (string, bo
 	data, _ := io.ReadAll(res.Body)
 	var body map[string]any
 	_ = json.Unmarshal(data, &body)
-	label, ok := chatLabelFrom(body, chatID)
+	label, ok := ChatLabelFrom(body, chatID)
 	return label, ok, nil
 }
 
@@ -431,8 +431,8 @@ func (d *Direct) ChatLabel(ctx context.Context, chatID string) string {
 	return d.labels.get(ctx, chatID)
 }
 
-// encodeURIComponent is JavaScript's: everything but `A-Za-z0-9-_.!~*'()` as percent escapes.
-func encodeURIComponent(s string) string {
+// EncodeURIComponent is JavaScript's `encodeURIComponent`: everything but `A-Za-z0-9-_.!~*'()` as percent escapes.
+func EncodeURIComponent(s string) string {
 	const safe = "-_.!~*'()"
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -446,9 +446,9 @@ func encodeURIComponent(s string) string {
 	return b.String()
 }
 
-// chatLabelFrom: what the chats API says a chat is called; false when it did not answer, so that a refusal or a
+// ChatLabelFrom: what the chats API says a chat is called; false when it did not answer, so that a refusal or a
 // limit is never remembered as a name.
-func chatLabelFrom(body map[string]any, chatID string) (string, bool) {
+func ChatLabelFrom(body map[string]any, chatID string) (string, bool) {
 	data, _ := body["data"].(map[string]any)
 	if data == nil {
 		return "", false

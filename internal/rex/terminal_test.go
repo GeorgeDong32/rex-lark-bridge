@@ -1,0 +1,404 @@
+package rex
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	fakeSession = "session:01a1976e-ae2a-7660-8d9a-ddfe14f8f04d"
+	fakeBlock   = "block:01a1976e-ae2a-776a-8396-019bd8dd86d2"
+	fakeBlock2  = "block:01a1976e-0ddc-0ddc-8396-019bd8dd86d2"
+	fakeCWD     = "/tmp/rlb-rex-terminal/repo"
+)
+
+// Three behaviours matter to injection: is the tab there, who owns the prompt, what is on screen.
+type fakeRexAPI struct {
+	mu       sync.Mutex
+	alive    bool
+	ownerPID *int
+	screen   func() string
+	sent     []string
+	keys     []string
+	onSend   func(string)
+	onKey    func(blockID, key string)
+	status   func(blockID string) *ProgramStatus
+	capture  func(blockID string) (string, error)
+	process  func() *ProcessInfo
+}
+
+func newFakeRexAPI() *fakeRexAPI {
+	owner := 4242
+	return &fakeRexAPI{alive: true, ownerPID: &owner, screen: func() string { return "" }, process: func() *ProcessInfo {
+		return &ProcessInfo{Foreground: &ProcInfo{PID: 4242, Name: "node", Argv0: "pi", Cwd: fakeCWD}}
+	}}
+}
+
+func (f *fakeRexAPI) InspectBlock(context.Context, string, string) (*InspectResult, error) {
+	if !f.alive {
+		return nil, nil
+	}
+	return &InspectResult{SessionID: fakeSession, Block: BlockInfo{BlockID: fakeBlock, Label: "shell", Flavor: "t", WindowID: "w"}}, nil
+}
+
+func (f *fakeRexAPI) ProgramStatus(_ context.Context, blockID, _ string) (*ProgramStatus, error) {
+	if f.status != nil {
+		return f.status(blockID), nil
+	}
+	var owner *struct {
+		PID  int    `json:"pid"`
+		Name string `json:"name"`
+	}
+	if f.ownerPID != nil {
+		owner = &struct {
+			PID  int    `json:"pid"`
+			Name string `json:"name"`
+		}{PID: *f.ownerPID}
+	}
+	return &ProgramStatus{Records: []StatusRecord{{State: "idle", UpdatedAt: "2026-11-25T10:00:00.000000+08:00", Owner: owner}}}, nil
+}
+
+func (f *fakeRexAPI) BlockProcess(context.Context, string, string) (*ProcessInfo, error) {
+	return f.process(), nil
+}
+
+func (f *fakeRexAPI) Capture(_ context.Context, blockID, _ string) (string, error) {
+	if f.capture != nil {
+		return f.capture(blockID)
+	}
+	return f.screen(), nil
+}
+
+func (f *fakeRexAPI) Send(_ context.Context, _, _, text string) error {
+	f.mu.Lock()
+	f.sent = append(f.sent, text)
+	f.mu.Unlock()
+	if f.onSend != nil {
+		f.onSend(text)
+	}
+	return nil
+}
+
+func (f *fakeRexAPI) SendKey(_ context.Context, blockID, _, key string) error {
+	f.mu.Lock()
+	f.keys = append(f.keys, key)
+	f.mu.Unlock()
+	if f.onKey != nil {
+		f.onKey(blockID, key)
+	}
+	return nil
+}
+
+func (f *fakeRexAPI) sentTexts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.sent...)
+}
+func (f *fakeRexAPI) pressed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.keys...)
+}
+
+// plain: the idle record with the tab's owner, without going through the stub that counts.
+func plain(f *fakeRexAPI) *ProgramStatus {
+	s, _ := (&fakeRexAPI{ownerPID: f.ownerPID}).ProgramStatus(context.Background(), "", "")
+	return s
+}
+
+func newTestTerminal(api RexAPI, verifyMS int64) *Terminal {
+	return NewTerminal(api, TerminalOptions{SubmitDelayMS: 1, SubmitVerifyMS: verifyMS, Log: func(string) {}})
+}
+
+func joinItems(items []string) string {
+	out := ""
+	for i, s := range items {
+		if i > 0 {
+			out += ", "
+		}
+		out += s
+	}
+	return out
+}
+
+func TestTerminalInject(t *testing.T) {
+	t.Run("Given text with newlines, tabs, control characters / When injected / Then one line of printable text is typed: the rest never lands", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.screen = func() string { return "❯ " }
+		term := newTestTerminal(f, 30)
+		ctx := context.Background()
+		if r, _ := term.Inject(ctx, fakeBlock, fakeSession, "a\nb"); !r.OK || joinItems(f.sentTexts()) != "a b" {
+			t.Fatalf("%+v %v", r, f.sentTexts())
+		}
+		term.Inject(ctx, fakeBlock, fakeSession, "a\tb")
+		if sent := f.sentTexts(); len(sent) != 2 || sent[1] != "a b" {
+			t.Fatalf("%v", sent)
+		}
+		if r, _ := term.Inject(ctx, fakeBlock, fakeSession, "\x03\x1b\n\t"); r.OK || r.Reason != "没有可注入的文字" {
+			t.Fatalf("%+v", r)
+		}
+		if len(f.sentTexts()) != 2 {
+			t.Fatal("nothing printable was typed anyway")
+		}
+	})
+	t.Run("Given a draft still in the input box after Enter / When injected / Then Enter is pressed once more", func(t *testing.T) {
+		f := newFakeRexAPI()
+		screen := "❯ hello stuck"
+		f.screen = func() string { return screen }
+		enters := 0
+		f.onKey = func(_, key string) {
+			if key == "enter" {
+				enters++
+				if enters == 2 {
+					screen = "done"
+				}
+			}
+		}
+		if r, _ := newTestTerminal(f, 5000).Inject(context.Background(), fakeBlock, fakeSession, "hello stuck"); !r.OK {
+			t.Fatalf("%+v", r)
+		}
+		if keys := f.pressed(); joinItems(keys) != "enter, enter" {
+			t.Fatalf("%v", keys)
+		}
+	})
+	t.Run("Given a draft that survives two Enters / When injected / Then it gives up with a clear reason", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.screen = func() string { return "❯ hello stuck" }
+		r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hello stuck")
+		if r.OK || r.Reason != "按了两次回车，输入框里仍有文字（可能未提交），请到终端看一眼" {
+			t.Fatalf("%+v", r)
+		}
+		if keys := f.pressed(); joinItems(keys) != "enter, enter" {
+			t.Fatalf("%v", keys)
+		}
+	})
+	t.Run("Given a 7501 owner that is no longer the foreground process / When injected / Then it refuses: a reply never lands in a bare shell", func(t *testing.T) {
+		f := newFakeRexAPI()
+		other := 999
+		f.ownerPID = &other
+		r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "rm -rf /")
+		if r.OK || r.Reason != "agent 已退出，未注入" || len(f.sentTexts()) != 0 {
+			t.Fatalf("%+v %v", r, f.sentTexts())
+		}
+	})
+	t.Run("Given a record with no owner / When injected / Then it refuses the same way", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.ownerPID = nil
+		if r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi"); r.OK || r.Reason != "agent 已退出，未注入" {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("Given a tab that is gone / When injected / Then it is reported as such", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.alive = false
+		r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi")
+		if r.OK || !r.Gone || r.Reason != "终端已退出" {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("Given two injections into one tab at once / When they run / Then the second is typed only after the first was submitted", func(t *testing.T) {
+		f := newFakeRexAPI()
+		var mu sync.Mutex
+		var order []string
+		f.onSend = func(text string) { mu.Lock(); order = append(order, "send "+text); mu.Unlock() }
+		f.onKey = func(_, _ string) { mu.Lock(); order = append(order, "enter"); mu.Unlock() }
+		term := newTestTerminal(f, 30)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if r, _ := term.Inject(context.Background(), fakeBlock, fakeSession, "first"); !r.OK {
+				t.Errorf("%+v", r)
+			}
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for term.Queued() != 1 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		go func() {
+			defer wg.Done()
+			if r, _ := term.Inject(context.Background(), fakeBlock, fakeSession, "second"); !r.OK {
+				t.Errorf("%+v", r)
+			}
+		}()
+		wg.Wait()
+		if joinItems(order) != "send first, enter, send second, enter" {
+			t.Fatalf("%v", order)
+		}
+		if term.Queued() != 0 {
+			t.Fatalf("%d tabs still queued", term.Queued())
+		}
+	})
+	t.Run("Given a tab whose screen cannot be read after Enter / When injected / Then the tab is reported gone", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.capture = func(string) (string, error) { return "", errors.New("block not found") }
+		r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi")
+		if r.OK || !r.Gone {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestTerminalWorkspace(t *testing.T) {
+	t.Run("Given a tab / When asked for its workspace / Then the nearest directory with .git, labelled by its basename", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "repo")
+		if err := os.MkdirAll(filepath.Join(root, "packages", "a"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f := newFakeRexAPI()
+		f.process = func() *ProcessInfo {
+			return &ProcessInfo{Foreground: &ProcInfo{PID: 1, Name: "zsh", Cwd: filepath.Join(root, "packages", "a")}}
+		}
+		ws, err := newTestTerminal(f, 30).Workspace(context.Background(), fakeBlock, fakeSession)
+		if err != nil || ws != (Workspace{root, "repo"}) {
+			t.Fatalf("%+v %v", ws, err)
+		}
+		tmp := t.TempDir()
+		if WorkspaceRoot(tmp, nil) != tmp { // no .git anywhere above: the cwd itself
+			t.Fatal(WorkspaceRoot(tmp, nil))
+		}
+	})
+	t.Run("Given a tab that is gone / When asked for its workspace / Then it is an error naming the tab", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.alive = false
+		if _, err := newTestTerminal(f, 30).Workspace(context.Background(), fakeBlock, fakeSession); err == nil || err.Error() != "窗格 "+fakeBlock+" 不存在" {
+			t.Fatalf("%v", err)
+		}
+	})
+}
+
+func TestTerminalSubmitVerification(t *testing.T) {
+	t.Run("Given the state moving on the event stream / When Enter is pressed / Then that confirms the submission: nothing is spawned beyond the Enter", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.screen = func() string { return "❯ hello" }
+		statuses, captures := 0, 0
+		f.status = func(string) *ProgramStatus { statuses++; return plain(f) }
+		f.capture = func(string) (string, error) { captures++; return f.screen(), nil }
+		term := newTestTerminal(f, 5000)
+		f.onKey = func(blockID, _ string) {
+			if blockID == fakeBlock {
+				go func() { time.Sleep(2 * time.Millisecond); term.NotifyState(fakeBlock, "working") }()
+			}
+		}
+		if r, _ := term.Inject(context.Background(), fakeBlock, fakeSession, "hello"); !r.OK {
+			t.Fatalf("%+v", r)
+		}
+		if statuses != 1 || captures != 0 { // the check before typing
+			t.Fatalf("%d statuses, %d captures", statuses, captures)
+		}
+	})
+	t.Run("Given no word from the stream / When the poll runs / Then it asks the light question first, and reads the screen only while the state stands still", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.screen = func() string { return "❯ hello" } // the draft never leaves the box
+		statuses, captures := 0, 0
+		f.status = func(string) *ProgramStatus {
+			statuses++
+			owner := 4242
+			state := "idle"
+			if statuses >= 3 {
+				state = "working"
+			}
+			return &ProgramStatus{Records: []StatusRecord{{State: state, UpdatedAt: "2026-11-25T10:00:00.000000+08:00", Owner: &struct {
+				PID  int    `json:"pid"`
+				Name string `json:"name"`
+			}{PID: owner}}}}
+		}
+		f.capture = func(string) (string, error) { captures++; return f.screen(), nil }
+		if r, _ := newTestTerminal(f, 5000).Inject(context.Background(), fakeBlock, fakeSession, "hello"); !r.OK {
+			t.Fatalf("%+v", r)
+		}
+		if statuses != 3 || captures != 1 { // before typing, on the first poll, on the second; the second poll never got as far as the screen
+			t.Fatalf("%d statuses, %d captures", statuses, captures)
+		}
+		if keys := f.pressed(); joinItems(keys) != "enter" {
+			t.Fatalf("%v", keys)
+		}
+	})
+	t.Run("Given another tab's state, or the same state again / When reported / Then it is not the answer", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.screen = func() string { return "done" }
+		statuses := 0
+		f.status = func(string) *ProgramStatus { statuses++; return plain(f) }
+		term := newTestTerminal(f, 5000)
+		f.onKey = func(_, _ string) {
+			term.NotifyState("block:somewhere-else", "working")
+			term.NotifyState(fakeBlock, "idle")
+		}
+		if r, _ := term.Inject(context.Background(), fakeBlock, fakeSession, "hello"); !r.OK { // the poll found the draft gone
+			t.Fatalf("%+v", r)
+		}
+		if statuses != 2 {
+			t.Fatalf("%d statuses", statuses)
+		}
+	})
+	t.Run("Given two tabs injected at once / When each waits for its own state / Then neither polls, whichever is answered first", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.screen = func() string { return "❯ hello" }
+		var mu sync.Mutex
+		statuses := map[string]int{}
+		f.status = func(blockID string) *ProgramStatus {
+			mu.Lock()
+			statuses[blockID]++
+			mu.Unlock()
+			return plain(f)
+		}
+		f.capture = func(string) (string, error) {
+			return "", errors.New("the screen must not be read when the stream answers")
+		}
+		term := newTestTerminal(f, 5000)
+		f.onKey = func(blockID, _ string) {
+			go func() {
+				time.Sleep(5 * time.Millisecond) // both tabs are waiting by now
+				if blockID == fakeBlock2 {
+					term.NotifyState(fakeBlock2, "working")
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+				term.NotifyState(fakeBlock, "working")
+			}()
+		}
+		if term.Queued() != 0 {
+			t.Fatal("something is queued on a fresh terminal")
+		}
+		type outcome struct {
+			r   InjectResult
+			err error
+		}
+		done := make(chan outcome, 2)
+		for _, block := range []string{fakeBlock, fakeBlock2} {
+			go func() {
+				r, err := term.Inject(context.Background(), block, fakeSession, "to "+block)
+				done <- outcome{r, err}
+			}()
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for term.Queued() != 2 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if term.Queued() != 2 {
+			t.Fatalf("%d tabs queued", term.Queued())
+		}
+		for i := 0; i < 2; i++ {
+			o := <-done
+			if o.err != nil || !o.r.OK {
+				t.Fatalf("%+v %v", o.r, o.err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if statuses[fakeBlock] != 1 || statuses[fakeBlock2] != 1 { // each asked once, before typing: the stream did the rest
+			t.Fatalf("%v", statuses)
+		}
+		if term.Queued() != 0 {
+			t.Fatalf("%d tabs still queued", term.Queued())
+		}
+	})
+}

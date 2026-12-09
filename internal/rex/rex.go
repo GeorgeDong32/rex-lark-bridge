@@ -388,7 +388,7 @@ type WatchOptions struct {
 
 // Watch yields `connected` on every (re)connect so the bridge can resync, and `disconnected` when the stream
 // is lost; it reconnects for ever until `ctx` is done.
-func Watch(ctx context.Context, cli *Cli, opts WatchOptions) func(yield func(Event) bool) {
+func Watch(ctx context.Context, cli EventSource, opts WatchOptions) func(yield func(Event) bool) {
 	sleep := opts.Sleep
 	if sleep == nil {
 		sleep = func(d time.Duration) {
@@ -465,7 +465,7 @@ type Observe struct {
 
 // ResyncBound: `rex events` is a live stream with no replay, so each bound block's root record is snapshotted
 // and a blocked state that happened while the bridge was down still reaches Feishu. Dedupe happens downstream.
-func ResyncBound(ctx context.Context, cli *Cli, targets []Target, log func(string), observe Observe) ([]Snapshot, error) {
+func ResyncBound(ctx context.Context, cli RexAPI, targets []Target, log func(string), observe Observe) ([]Snapshot, error) {
 	snaps, err := MapLimit(targets, REXConcurrency, func(t Target, _ int) (*Snapshot, error) {
 		if observe.Start != nil {
 			observe.Start()
