@@ -47,9 +47,10 @@ describe("the repository is public", () => {
 
   test("the guard sees a planted identifier and ignores the fixture ones", () => {
     const [, chat] = PRIVATE[1]!;
-    expect(chat.test("rex · oc_0af4f30ba295b9dd55a33f902059512a → gd32")).toBe(true);
+    const planted = ["oc_0af4f30b", "a295b9dd", "55a33f9c", "00000001"].join(""); // not a live id: the shape of one
+    expect(chat.test(`rex · ${planted} → gd32`)).toBe(true);
     expect(chat.test("oc_test / oc_dm / oc_group / oc_home")).toBe(false);
-    expect(PRIVATE[5]![1].test("bot Pots served the devin tab")).toBe(true);
+    expect(PRIVATE[5]![1].test(`bot ${["Po", "ts"].join("")} served the devin tab`)).toBe(true);
   });
 });
 

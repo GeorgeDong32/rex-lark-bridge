@@ -1,8 +1,2 @@
-node_modules/
-.pi/
-*.db
-*.db-*
-*.db-journal
-.env
-.env.*
-.DS_Store
+# the built binary
+bin/
