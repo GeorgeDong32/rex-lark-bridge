@@ -811,7 +811,7 @@ func bridgeStatus(s *bridge.StatusResponse) string {
 	}
 	startedAt := s.StartedAt
 	if t, err := time.Parse(time.RFC3339Nano, s.StartedAt); err == nil {
-		startedAt = t.Format("15:04:05")
+		startedAt = t.Local().Format("15:04:05") // the bridge stamps UTC; the clock on the wall is not
 	}
 	running := fmt.Sprintf("bridge：运行中（pid %d，启动于 %s", s.PID, startedAt)
 	if bots != "" {

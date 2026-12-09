@@ -397,3 +397,16 @@ func TestSkillProfileAndLocalCommands(t *testing.T) {
 		}
 	})
 }
+
+func TestBridgeStatus(t *testing.T) {
+	t.Run("Given a bridge that stamps its start in UTC / When its line is written on a machine eight hours ahead / Then the start is that machine's clock, as the Bun version's was", func(t *testing.T) {
+		previous := time.Local
+		time.Local = time.FixedZone("eight ahead", 8*3600)
+		defer func() { time.Local = previous }()
+		bot := "Rex"
+		line := bridgeStatus(&bridge.StatusResponse{PID: 7, StartedAt: "2026-12-10T03:45:37Z", BotName: &bot})
+		if line != "bridge：运行中（pid 7，启动于 11:45:37，bot Rex）" {
+			t.Fatalf("%q", line)
+		}
+	})
+}
