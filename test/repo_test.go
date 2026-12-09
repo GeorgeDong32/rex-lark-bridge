@@ -30,11 +30,13 @@ func trackedFiles(t *testing.T) []string {
 	if out, err := cmd.Output(); err == nil {
 		var names []string
 		for _, f := range strings.Fields(string(out)) {
-			names = append(names, filepath.Join(root(), f))
+			if !strings.HasPrefix(f, ".pi/") { // the coding agent's own state for this checkout, tracked or not
+				names = append(names, filepath.Join(root(), f))
+			}
 		}
 		return names
 	}
-	skip := map[string]bool{"node_modules": true, ".git": true, ".jj": true, "coverage": true, "bin": true}
+	skip := map[string]bool{"node_modules": true, ".git": true, ".jj": true, ".pi": true, "coverage": true, "bin": true}
 	var names []string
 	err := filepath.WalkDir(root(), func(path string, d os.DirEntry, err error) error {
 		if err != nil {
