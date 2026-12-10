@@ -1,6 +1,6 @@
 # rex-lark-bridge
 
-把 [Rex](https://superlogical.com/rex) 终端里的 agent 和飞书（Lark）连起来的双向桥，Bun 单进程：
+把 [Rex](https://superlogical.com/rex) 终端里的 agent 和飞书（Lark）连起来的双向桥，一个 Go 二进制、一个进程：
 
 - **终端 → 飞书**：agent 卡住（blocked，带截屏尾部）时推卡片到绑定的群或私聊；一轮正常结束发一行 `✅ Done`（从飞书发起的轮次必发，本地敲出来的轮次离开前 `rex-lark monitor on` 才发）。
 - **飞书 → 终端**：群里/私聊里不用 @，每句话都注入到绑定的终端；图片和文件下载到本地并把路径一起带过去。
@@ -11,16 +11,18 @@
 ## 前置
 
 - macOS + [Rex](https://superlogical.com/rex)（终端复用器，bridge 通过它的 CLI 读 7501 状态、打字、回车、截屏）
-- [Bun](https://bun.sh) ≥ 1.4（运行时；不依赖 Node）
+- 无需运行时：`rex-lark` 是不依赖 C 库的 Go 二进制（自己构建需要 Go ≥ 1.26）
 - 飞书账号（能自建企业自建应用）；agent 可以是 pi、Devin、Antigravity、Claude Code 等任何会发 OSC 7501 状态的 TUI
 
 ## 安装
 
 ```sh
-bun add -g rex-lark-bridge
-# 或者从源码：
-git clone https://github.com/GeorgeDong32/rex-lark-bridge && cd rex-lark-bridge && bun install && bun link
+# 从源码，构建一个不依赖任何 C 库的二进制：
+git clone https://github.com/GeorgeDong32/rex-lark-bridge && cd rex-lark-bridge
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$(go env GOPATH)/bin/rex-lark" ./cmd/rex-lark
 ```
+
+npm 包 `rex-lark-bridge`（1.1.0 及更早）是旧的 Bun 实现，不再发布。
 
 ## 5 步上手
 
@@ -30,7 +32,7 @@ rex-lark init
 export LARK_APP_ID=cli_xxx LARK_APP_SECRET=xxx     # init 会打印这两行
 
 # 2.（可选）给 agent 装 skill。不装也行：注入模板自带「默认用 rex-lark reply 回复」提示，rex-lark --help 里有全部命令
-rex-lark skill install          # 软链到 ~/.pi/agent/skills/rex-lark；其他 agent 用 --dir 指定它的 skills 目录
+rex-lark skill install          # 把内嵌的 SKILL.md 写到 ~/.pi/agent/skills/rex-lark；其他 agent 用 --dir 指定它的 skills 目录
 
 # 3. 前台跑一次看看
 rex-lark start                  # Ctrl-C 停；--dry-run 只打印卡片不连飞书
@@ -123,7 +125,11 @@ rex-lark bind --profile assistant                                     # 在要�
 
 ## 开发
 
-`bun run check` 一把跑完类型检查、lint（oxlint）和格式检查（oxfmt），然后跑测试；改完代码先 `bun run format`。
+```sh
+go vet ./... && go test -race -count=1 ./...   # 提交前的门禁；格式交给 gofmt
+```
+
+代码全在 `cmd/rex-lark` 和 `internal/`，依赖只有飞书官方的 `oapi-sdk-go`、纯 Go 的 `modernc.org/sqlite` 和 `qrterminal`，所以 `CGO_ENABLED=0` 就能构建。`internal/lark` 的测试对着一个假飞书和一份 golden（`test/fixtures/`，1.x Bun 实现的行为）跑，出站的内容与线上格式因此不会悄悄变化。
 
 ## 权限说明
 

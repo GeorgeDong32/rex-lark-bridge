@@ -36,7 +36,7 @@ func trackedFiles(t *testing.T) []string {
 		}
 		return names
 	}
-	skip := map[string]bool{"node_modules": true, ".git": true, ".jj": true, ".pi": true, "coverage": true, "bin": true}
+	skip := map[string]bool{".git": true, ".jj": true, ".pi": true, "bin": true}
 	var names []string
 	err := filepath.WalkDir(root(), func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -57,7 +57,7 @@ func trackedFiles(t *testing.T) []string {
 }
 
 var (
-	textExt = regexp.MustCompile(`\.(go|ts|tsx|md|json|sh|plist)$`)
+	textExt = regexp.MustCompile(`\.(go|md|json|sh|plist)$`)
 	shout   = regexp.MustCompile(`IMPORTANT|别删|不要删|DO NOT (DELETE|REMOVE)|\bNOTE:`)
 	// The known live identifiers and names; the ones nobody has typed into the repo yet are what AGENTS.md is for.
 	private = []struct{ what, pattern string }{
@@ -79,9 +79,7 @@ func hits(t *testing.T, re *regexp.Regexp, only *regexp.Regexp) []string {
 			t.Fatal(err)
 		}
 		rel = filepath.ToSlash(rel)
-		// The other guard's denylist names what it guards against; it goes with the TypeScript.
-		if (only != nil && !only.MatchString(rel)) || strings.Contains(rel, "fixtures/") || !textExt.MatchString(rel) || rel == "test/repo_test.go" ||
-			rel == "test/repo.test.ts" {
+		if (only != nil && !only.MatchString(rel)) || strings.Contains(rel, "fixtures/") || !textExt.MatchString(rel) || rel == "test/repo_test.go" {
 			continue
 		}
 		data, err := os.ReadFile(f)
@@ -131,9 +129,6 @@ func TestTheRepositoryIsPublic(t *testing.T) {
 func TestComments(t *testing.T) {
 	t.Run("a comment in the source never shouts: the markers the comment policy names as a smell", func(t *testing.T) {
 		got := hits(t, shout, regexp.MustCompile(`^(cmd|internal)/.*\.go$`))
-		if duringTransition := hits(t, shout, regexp.MustCompile(`^src/.*\.(ts|tsx)$`)); len(duringTransition) != 0 {
-			got = append(got, duringTransition...)
-		}
 		if len(got) != 0 {
 			t.Fatalf("\n%s", strings.Join(got, "\n"))
 		}
@@ -161,10 +156,8 @@ func TestDocsDeferToTheCode(t *testing.T) {
 		if regexp.MustCompile("CREATE TABLE|```json|```sql|\\| `rex-lark [a-z]+ ").MatchString(design) {
 			t.Fatal("DESIGN.md repeats what the code says")
 		}
-		ts := strings.Contains(design, "`src/db.ts`、`src/config.ts`、`rex-lark --help`")
-		goPointers := strings.Contains(design, "`internal/db`、`internal/config`、`rex-lark --help`")
-		if !ts && !goPointers {
-			t.Fatal("DESIGN.md no longer points at db.ts/db, config.ts/config and --help")
+		if !strings.Contains(design, "`internal/db`、`internal/config`、`rex-lark --help`") {
+			t.Fatal("DESIGN.md no longer points at internal/db, internal/config and --help")
 		}
 	})
 	t.Run("the skill leaves the run-time messages to the run time", func(t *testing.T) {
