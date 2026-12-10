@@ -145,7 +145,7 @@ go vet ./... && go test -race -count=1 ./...   # 提交前的门禁；格式交�
 
 ## 安全
 
-经历过两轮安全审计（源码审查），加固项见 [DESIGN.md](DESIGN.md) 第 8 节：聊天里的 `status` 不显示 bind 码和其它群的拓扑、注入文字剥控制字符、附件限额与清理、socket 请求体上限、状态库和 socket 仅本用户可读写、`umask 077`。
+经历过两轮安全审计（源码审查），加固项见 [DESIGN.md](DESIGN.md) 第 4 节的「可靠性与安全」：聊天里的 `status` 不显示 bind 码和其它群的拓扑、注入文字剥控制字符、附件限额与清理、socket 请求体上限、状态库和 socket 仅本用户可读写、`umask 077`。
 
 ## License
 

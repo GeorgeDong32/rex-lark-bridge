@@ -1,4 +1,5 @@
-// Code generated from the Bun version's lark-emoji.ts. DO NOT EDIT.
+// Code generated from the Bun version's lark-emoji.ts, which lives on in this repository's history
+// (before the Go port). DO NOT EDIT.
 
 package lark
 
