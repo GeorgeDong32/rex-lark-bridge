@@ -112,10 +112,11 @@ func New(deps Deps) *Bridge {
 		deps.Now = func() int64 { return time.Now().UnixMilli() }
 	}
 	timers := deps.Timers.orBackground()
+	turns := NewTurns(TurnOptions{RemoteTurnWindowMS: deps.Config.RemoteTurnWindowMS, DoneSuppressAfterReplyMS: deps.Config.DoneSuppressAfterReplyMS, Now: deps.Now})
 	b := &Bridge{
 		deps:        deps,
-		terminal:    rex.NewTerminal(deps.CLI, rex.TerminalOptions{SubmitDelayMS: deps.Config.SubmitDelayMS, SubmitVerifyMS: deps.Config.SubmitVerifyMS, Log: deps.Log}),
-		turns:       NewTurns(TurnOptions{RemoteTurnWindowMS: deps.Config.RemoteTurnWindowMS, DoneSuppressAfterReplyMS: deps.Config.DoneSuppressAfterReplyMS, Now: deps.Now}),
+		terminal:    rex.NewTerminal(deps.CLI, rex.TerminalOptions{SubmitDelayMS: deps.Config.SubmitDelayMS, SubmitVerifyMS: deps.Config.SubmitVerifyMS, BeforeSubmit: turns.Injected, Log: deps.Log}),
+		turns:       turns,
 		streams:     NewStreamRegistry(),
 		now:         deps.Now,
 		timers:      timers,
@@ -138,11 +139,6 @@ func New(deps Deps) *Bridge {
 // BindInbound wires every transport's inbound handler and learns each bot's open id. Call once before running.
 func (b *Bridge) BindInbound(ctx context.Context) error {
 	for profile, transport := range b.deps.Transports {
-		profile, transport := profile, transport
-		transport.OnMessage(func(ctx context.Context, m *lark.InboundMessage) error {
-			b.onInbound(ctx, profile, m)
-			return nil
-		})
 		if namer, ok := transport.(Namer); ok {
 			if id, err := namer.BotOpenID(ctx); err == nil && id != "" {
 				b.mu.Lock()
@@ -150,6 +146,12 @@ func (b *Bridge) BindInbound(ctx context.Context) error {
 				b.mu.Unlock()
 			}
 		}
+	}
+	for profile, transport := range b.deps.Transports {
+		transport.OnMessage(func(ctx context.Context, m *lark.InboundMessage) error {
+			b.onInbound(ctx, profile, m)
+			return nil
+		})
 	}
 	return nil
 }
@@ -298,21 +300,21 @@ func (b *Bridge) latestInboundChannel(profile string, channels []Channel) string
 }
 
 func (b *Bridge) channelsOf(ctx context.Context, binding db.Binding) ([]Channel, string) {
-	transport := b.deps.Transports[binding.Profile]
 	home, _ := b.deps.DB.HomeGet(ctx, binding.Profile, *binding.BlockID)
 	rows, _ := b.deps.DB.ListBindingsByBlock(ctx, *binding.BlockID)
 	channels := make([]Channel, len(rows))
 	for i, bind := range rows {
-		label := bind.ChatID
-		if len(rows) > 1 {
-			if namer, ok := transport.(Namer); ok {
-				chatID := bind.ChatID
-				label = WithinMS(ctx, func(ctx context.Context) string { return namer.ChatLabel(ctx, chatID) }, LabelTimeoutMS, chatID)
-			}
-		}
-		channels[i] = Channel{ChatID: bind.ChatID, Label: label, Home: bind.ChatID == home}
+		channels[i] = Channel{ChatID: bind.ChatID, Label: bind.ChatID, Home: bind.ChatID == home, BoundAt: bind.BoundAt}
 	}
 	return channels, home
+}
+
+func chatLabel(ctx context.Context, transport Transport, chatID string) string {
+	namer, ok := transport.(Namer)
+	if !ok {
+		return chatID
+	}
+	return WithinMS(ctx, func(ctx context.Context) string { return namer.ChatLabel(ctx, chatID) }, LabelTimeoutMS, chatID)
 }
 
 // boundTabs: every bound tab once, however many chats are bound to it.
@@ -448,11 +450,20 @@ func (b *Bridge) deliver(ev StatusEvent) error {
 		log(fmt.Sprintf("[%s] profile %s 未连接，%s 未发送", rex.ShortID(ev.BlockID), binding.Profile, ev.State))
 		return nil
 	}
+	if ev.State == "done" {
+		if verdict := b.turns.Finished(ev.BlockID, monitorOn(ctx, dbst)); !verdict.Send {
+			log(fmt.Sprintf("[%s] %s", rex.ShortID(ev.BlockID), verdict.Reason))
+			return nil
+		}
+	}
 	channels, home := b.channelsOf(ctx, *binding)
+	if len(channels) == 0 {
+		return nil
+	}
 	target, errText := PickChannel(channels, "", home)
 	if errText != "" {
 		target = channels[len(channels)-1]
-		log(fmt.Sprintf("[%s] %s；%s 发到最新绑定的渠道 %s", rex.ShortID(ev.BlockID), errText, ev.State, target.Label))
+		log(fmt.Sprintf("[%s] %s；%s 发到最新绑定的渠道 %s", rex.ShortID(ev.BlockID), errText, ev.State, chatLabel(ctx, transport, target.ChatID)))
 	}
 	workspace := labelOr(binding.Label, filepath.Base(binding.Path))
 	if ev.State != "done" {
@@ -473,26 +484,24 @@ func (b *Bridge) deliver(ev StatusEvent) error {
 			Tail: tail.Lines, Omitted: tail.Omitted, HostLabel: cfg.HostLabel, Time: FormatTime(ev.UpdatedAt, ""),
 		})
 		logLine := fmt.Sprintf("已发送 %s → %s（%s，%s）", ev.State, target.ChatID, rex.ShortID(ev.BlockID), ev.Reason)
-		if err := transport.PostCard(ctx, target.ChatID, spec, ""); err != nil {
-			if ev.State == "done" {
-				return err // a Done arriving late is noise, not news
+		if postErr := transport.PostCard(ctx, target.ChatID, spec, ""); postErr != nil {
+			specJSON, err := json.Marshal(spec)
+			if err != nil {
+				return err
 			}
-			if specJSON, err := json.Marshal(spec); err == nil {
-				if _, err := dbst.OutboxAdd(ctx, db.OutboxItem{Profile: binding.Profile, ChatID: target.ChatID, Spec: specJSON, Log: logLine, BlockID: &ev.BlockID, UpdatedAt: &ev.UpdatedAt}, b.now()); err != nil {
-					return err
-				}
+			id, err := dbst.OutboxAdd(ctx, db.OutboxItem{
+				Profile: binding.Profile, ChatID: target.ChatID, Spec: specJSON, Log: logLine,
+				BlockID: &ev.BlockID, UpdatedAt: &ev.UpdatedAt, BoundAt: &target.BoundAt,
+			}, b.now())
+			if err != nil || id == 0 {
+				return err
 			}
 			b.armOutbox()
-			log(fmt.Sprintf("[%s] %s 卡片未发出，已排队补发：%v", rex.ShortID(ev.BlockID), ev.State, err))
+			log(fmt.Sprintf("[%s] %s 卡片未发出，已排队补发：%v", rex.ShortID(ev.BlockID), ev.State, postErr))
 			return nil
 		}
 		log(logLine)
 		return dbst.MarkNotified(ctx, ev.BlockID, ev.UpdatedAt)
-	}
-	verdict := b.turns.Finished(ev.BlockID, monitorOn(ctx, dbst))
-	if !verdict.Send {
-		log(fmt.Sprintf("[%s] %s", rex.ShortID(ev.BlockID), verdict.Reason))
-		return nil
 	}
 	spec := NoticeCard(NoticeCardInput{
 		Provenance: Provenance{Workspace: workspace, BlockLabel: b.tabName(ctx, ev.BlockID, ev.SessionID), BlockID: rex.ShortID(ev.BlockID), HostLabel: cfg.HostLabel, Time: FormatTime(ev.UpdatedAt, "")},
@@ -533,9 +542,18 @@ func (b *Bridge) flushOutbox() {
 	}
 	due, _ := dbst.OutboxDue(ctx, now)
 	for _, item := range due {
+		eligible, err := dbst.OutboxCanRetry(ctx, item)
+		if err != nil {
+			log(fmt.Sprintf("补发前检查绑定失败：%v", err))
+			continue
+		}
+		if !eligible {
+			_ = dbst.OutboxRemove(ctx, item)
+			continue
+		}
 		transport := b.deps.Transports[item.Profile]
 		var spec lark.CardSpec
-		err := json.Unmarshal(item.Spec, &spec)
+		err = json.Unmarshal(item.Spec, &spec)
 		if err == nil && transport == nil {
 			err = fmt.Errorf("profile %s 未连接", item.Profile)
 		}
@@ -543,11 +561,11 @@ func (b *Bridge) flushOutbox() {
 			err = transport.PostCard(ctx, item.ChatID, spec, "")
 		}
 		if err != nil {
-			_ = dbst.OutboxFailed(ctx, item.ID, b.now()+OutboxRetryMS)
+			_ = dbst.OutboxFailed(ctx, item, b.now()+OutboxRetryMS)
 			log(fmt.Sprintf("补发未成功（第 %d 次）：%v", item.Attempts+1, err))
 			continue
 		}
-		_ = dbst.OutboxRemove(ctx, item.ID)
+		_ = dbst.OutboxRemove(ctx, item)
 		if item.BlockID != nil && item.UpdatedAt != nil {
 			_ = dbst.MarkNotified(ctx, *item.BlockID, *item.UpdatedAt)
 		}
@@ -609,6 +627,9 @@ func (b *Bridge) SendFromAgent(ctx context.Context, target SendTarget, text, kin
 	if binding == nil {
 		return refuse("当前终端没有绑定飞书群，先运行 rex-lark bind 并在群里 bind <id>")
 	}
+	if target.ChatID != "" && !binding.IsStream() {
+		return refuse(fmt.Sprintf("chat %s 是终端绑定，不是 stream 绑定；在终端里直接 rex-lark reply 就行（多渠道加 --to）。", binding.ChatID))
+	}
 	transport := b.deps.Transports[binding.Profile]
 	if transport == nil {
 		return refuse(fmt.Sprintf("绑定的 profile %s 未连接（bridge 启动时该身份失败或未配置）", binding.Profile))
@@ -627,9 +648,21 @@ func (b *Bridge) SendFromAgent(ctx context.Context, target SendTarget, text, kin
 	if kind == "reply" && to == "" {
 		to = b.latestInboundChannel(binding.Profile, channels)
 	}
-	picked, pickErr := PickChannel(channels, to, home)
+	picked, pickErr := pickChannel(channels, to, home, func(channels []Channel) string {
+		if len(channels) < 2 {
+			return DescribeChannels(channels)
+		}
+		named, _ := rex.MapLimit(channels, rex.REXConcurrency, func(c Channel, _ int) (Channel, error) {
+			c.Label = chatLabel(ctx, transport, c.ChatID)
+			return c, nil
+		})
+		return DescribeChannels(named)
+	})
 	if pickErr != "" {
 		return refuse(pickErr)
+	}
+	if len(channels) > 1 {
+		picked.Label = chatLabel(ctx, transport, picked.ChatID)
 	}
 	trimmed := JSTrim(text)
 	if trimmed == "" && len(files) == 0 {
@@ -821,12 +854,7 @@ func (b *Bridge) routeInbound(ctx context.Context, profile string, msg *lark.Inb
 	siblings, _ := dbst.ListBindingsByBlock(ctx, *binding.BlockID)
 	channel := ""
 	if len(siblings) > 1 {
-		if namer, ok := transport.(Namer); ok {
-			chatID := msg.ChatID
-			channel = WithinMS(ctx, func(ctx context.Context) string { return namer.ChatLabel(ctx, chatID) }, LabelTimeoutMS, chatID)
-		} else {
-			channel = msg.ChatID
-		}
+		channel = chatLabel(ctx, transport, msg.ChatID)
 	}
 	result, err := b.InjectText(ctx, *binding.BlockID, *binding.SessionID, b.renderInbound(msg.AuthorName, body, channel))
 	if err != nil {
@@ -911,11 +939,6 @@ func downloadableRefs(resources []lark.Resource) []lark.ResourceRef {
 }
 
 func (b *Bridge) fetchFiles(ctx context.Context, profile string, msg *lark.InboundMessage, refs []lark.ResourceRef) []lark.FetchedResource {
-	defer func() {
-		if b.deps.Inbox != nil {
-			b.deps.Inbox.Trigger()
-		}
-	}()
 	if len(refs) == 0 {
 		return nil
 	}
@@ -923,7 +946,11 @@ func (b *Bridge) fetchFiles(ctx context.Context, profile string, msg *lark.Inbou
 	if !ok {
 		return nil
 	}
-	return fetcher.FetchResources(ctx, msg.MessageID, refs)
+	files := fetcher.FetchResources(ctx, msg.MessageID, refs)
+	if len(files) > 0 && b.deps.Inbox != nil {
+		b.deps.Inbox.Trigger()
+	}
+	return files
 }
 
 // renderInbound makes one line: the prefix says who/where it came from, the template tells the agent how to answer.
@@ -966,7 +993,6 @@ func (b *Bridge) runCommand(ctx context.Context, profile, name, arg string, msg 
 		if pending == nil {
 			return reply(fmt.Sprintf("bind id「%s」无效或已过期（10 分钟）。请在目标终端里重新运行 rex-lark bind。", EscapeLarkMarkdown(firstN(arg, 32))))
 		}
-		wantsHome, _ := dbst.PendingBindWantsHome(ctx, code)
 		if pending.Profile != profile {
 			return reply(fmt.Sprintf("这个 bind id 属于 profile %s，请对那个机器人发送 bind %s。", pending.Profile, code))
 		}
@@ -977,7 +1003,7 @@ func (b *Bridge) runCommand(ctx context.Context, profile, name, arg string, msg 
 				return reply("发起 bind 的终端已经退出，请换一个终端重新运行 rex-lark bind。")
 			}
 		}
-		bound, err := dbst.Bind(ctx, db.BindInput{Profile: profile, ChatID: msg.ChatID, Mode: pending.Mode, BlockID: deref(pending.BlockID), SessionID: deref(pending.SessionID), Path: pending.Path, Label: pending.Label})
+		bound, err := dbst.Bind(ctx, db.BindInput{Profile: profile, ChatID: msg.ChatID, Pending: pending, Now: b.now})
 		if err != nil {
 			return err
 		}
@@ -985,19 +1011,12 @@ func (b *Bridge) runCommand(ctx context.Context, profile, name, arg string, msg 
 			return reply(EscapeLarkMarkdown(bound.Reason))
 		}
 		if pending.Mode == "stream" {
-			_, _ = dbst.PendingBindRemove(ctx, code)
 			b.streams.Forget(profile, msg.ChatID)
 			return reply(fmt.Sprintf("✅ 已绑定 %s → 本群（stream）。\n接收：rex-lark listen --chat %s%s；回复：rex-lark reply \"…\" --chat %s%s。",
 				EscapeLarkMarkdown(labelOr(pending.Label, "stream")), msg.ChatID, ProfileArg(profile, profiles.DefaultProfile), msg.ChatID, ProfileArg(profile, profiles.DefaultProfile)))
 		}
-		if wantsHome {
-			if err := dbst.HomeSet(ctx, profile, *pending.BlockID, msg.ChatID); err != nil {
-				return err
-			}
-		}
-		_, _ = dbst.PendingBindRemove(ctx, code)
 		homeNote := ""
-		if wantsHome {
+		if bound.Home {
 			homeNote = "，并设为该终端的主渠道"
 		}
 		return reply(fmt.Sprintf("✅ 已绑定 %s（终端 %s）→ 本群%s。\n这个终端的 blocked 会发在这里，从飞书发起的轮次结束也会发 ✅ Done；在这里直接说话即可注入到它（不用 @）。离开前在任意终端里 rex-lark monitor on，本机所有终端本地轮次的 Done 也会发。",
@@ -1034,9 +1053,12 @@ func (b *Bridge) runCommand(ctx context.Context, profile, name, arg string, msg 
 		}
 		return reply(fmt.Sprintf("已把本群设为 %s（终端 %s）的主渠道：rex-lark reply / notify 不带 --to 时发到这里%s。", EscapeLarkMarkdown(labelOr(bind.Label, bind.Path)), rex.ShortID(*bind.BlockID), note))
 	case "monitor":
-		all, _ := dbst.ListBindings(ctx)
-		if len(all) == 0 {
-			return reply("本机还没有任何绑定，先 bind。")
+		binding, err := dbst.BindingByChat(ctx, profile, msg.ChatID)
+		if err != nil {
+			return err
+		}
+		if binding == nil || binding.IsStream() {
+			return reply("stream 绑定不连终端，没法在这里开关 monitor（去绑定了终端的群发，或在本机跑 rex-lark monitor on/off）。")
 		}
 		on := strings.ToLower(JSTrim(arg))
 		if on != "off" && on != "on" {
@@ -1058,7 +1080,8 @@ func (b *Bridge) runCommand(ctx context.Context, profile, name, arg string, msg 
 		if r != nil && (len(r.Delivered) > 0 || len(r.Skipped) > 0) {
 			skipped := ""
 			if len(r.Skipped) > 0 {
-				skipped = fmt.Sprintf("，跳过 %d 个：%s", len(r.Skipped), strings.Join(r.Skipped, "；"))
+				skipped = fmt.Sprintf("，跳过 %d 个（详情见本机日志）", len(r.Skipped))
+				b.deps.Log("monitor 广播跳过：" + strings.Join(r.Skipped, "；"))
 			}
 			return reply(fmt.Sprintf("已通知 %d 个终端%s。", len(r.Delivered), skipped))
 		}
@@ -1072,13 +1095,6 @@ func ProfileArg(profile, defaultProfile string) string {
 		return ""
 	}
 	return " --profile " + profile
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }
 
 func (b *Bridge) purgePending(ctx context.Context) {
@@ -1379,13 +1395,12 @@ func (b *Bridge) BroadcastMonitor(ctx context.Context) (MonitorBroadcast, error)
 		}
 		r, err := b.InjectText(ctx, blockID, sessionID, text)
 		if err != nil {
-			outcomes[i] = outcome{reason: err.Error()}
-		} else if r.OK {
-			outcomes[i] = outcome{ok: true}
-		} else {
-			b.turns.NotAcknowledged(blockID)
-			outcomes[i] = outcome{reason: r.Reason}
+			r = rex.InjectResult{Reason: err.Error()}
 		}
+		if !r.OK {
+			b.turns.NotAcknowledged(blockID)
+		}
+		outcomes[i] = outcome{ok: r.OK, reason: r.Reason}
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -1419,17 +1434,9 @@ func (b *Bridge) tabName(ctx context.Context, blockID, sessionID string) string 
 	return label
 }
 
-// InjectText puts one line into the tab. A landed injection marks the next turn as Feishu-started; a gone
-// tab is forgotten.
+// InjectText puts one line into the tab.
 func (b *Bridge) InjectText(ctx context.Context, blockID, sessionID, text string) (rex.InjectResult, error) {
-	r, err := b.terminal.Inject(ctx, blockID, sessionID, text)
-	if err != nil {
-		return r, err
-	}
-	if r.OK {
-		b.turns.Injected(blockID)
-	}
-	return r, nil
+	return b.terminal.Inject(ctx, blockID, sessionID, text)
 }
 
 // Stop ends the bridge's background work; the listeners get their end frames while the socket still serves them.

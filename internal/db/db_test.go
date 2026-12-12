@@ -703,7 +703,7 @@ func TestStateAndQueue(t *testing.T) {
 		if len(due) != 1 || due[0].ID != id || due[0].Profile != "rex" || *due[0].BlockID != "block:aaa" || *due[0].UpdatedAt != "2026-11-29T10:00:00Z" || due[0].Attempts != 0 {
 			t.Fatalf("%+v", due)
 		}
-		if err := s.OutboxFailed(ctx, id, 16000); err != nil {
+		if err := s.OutboxFailed(ctx, due[0], 16000); err != nil {
 			t.Fatal(err)
 		}
 		if due, _ = s.OutboxDue(ctx, 15000); len(due) != 0 {
@@ -712,7 +712,7 @@ func TestStateAndQueue(t *testing.T) {
 		if due, _ = s.OutboxDue(ctx, 16000); len(due) != 1 || due[0].Attempts != 1 {
 			t.Fatalf("%+v", due)
 		}
-		if err := s.OutboxRemove(ctx, id); err != nil {
+		if err := s.OutboxRemove(ctx, due[0]); err != nil {
 			t.Fatal(err)
 		}
 		if due, _ = s.OutboxDue(ctx, 16000); len(due) != 0 {

@@ -408,6 +408,8 @@ func (s *Store) ListBindingsByBlock(ctx context.Context, blockID string) ([]Bind
 type BindInput struct {
 	Profile   string
 	ChatID    string
+	Pending   *PendingBind
+	Now       func() int64
 	Mode      string
 	BlockID   string
 	SessionID string
@@ -418,6 +420,7 @@ type BindInput struct {
 type BindResult struct {
 	OK      bool
 	Binding *Binding
+	Home    bool
 	Reason  string
 }
 
@@ -425,13 +428,43 @@ type BindResult struct {
 // same rules: a chat has one binding per profile and changes delivery mode only through `unbind`; a tab has
 // one identity. Rebinding a chat to another tab takes the old tab's home mark with it.
 func (s *Store) Bind(ctx context.Context, in BindInput) (BindResult, error) {
+	if in.Now == nil {
+		in.Now = now
+	}
 	var result BindResult
 	err := s.write(ctx, func(q executor) error {
+		if expected := in.Pending; expected != nil {
+			p, err := pendingBindGet(ctx, q, expected.Code)
+			if err != nil {
+				return err
+			}
+			if p == nil || p.Profile != in.Profile || p.ExpiresAt <= in.Now() || p.CreatedAt != expected.CreatedAt ||
+				p.Mode != expected.Mode || deref(p.BlockID) != deref(expected.BlockID) || deref(p.SessionID) != deref(expected.SessionID) {
+				result.Reason = "bind id 无效或已过期，请在目标终端里重新运行 rex-lark bind。"
+				return nil
+			}
+			in.Mode, in.BlockID, in.SessionID = p.Mode, deref(p.BlockID), deref(p.SessionID)
+			in.Path, in.Label = p.Path, p.Label
+		}
 		var err error
 		result, err = bindUnlocked(ctx, q, in)
-		return err
+		if err != nil || !result.OK || in.Pending == nil {
+			return err
+		}
+		code := in.Pending.Code
+		if _, err := q.ExecContext(ctx, "DELETE FROM pending_binds WHERE code = ?", code); err != nil {
+			return err
+		}
+		result.Home, err = removed(q.ExecContext(ctx, "DELETE FROM settings WHERE key = ? AND value = '1'", "bind-home:"+code))
+		if err != nil || !result.Home || result.Binding.IsStream() {
+			return err
+		}
+		return setSetting(ctx, q, homeKey(in.Profile, in.BlockID), in.ChatID)
 	})
-	return result, err
+	if err != nil {
+		return BindResult{}, err
+	}
+	return result, nil
 }
 
 func bindUnlocked(ctx context.Context, q executor, in BindInput) (BindResult, error) {
@@ -467,6 +500,9 @@ func bindUnlocked(ctx context.Context, q executor, in BindInput) (BindResult, er
 			}
 		}
 	}
+	if err := clearOutbox(ctx, q, in.Profile, in.ChatID); err != nil {
+		return BindResult{}, err
+	}
 	mode, block, sess, path := "inject", nullText(&in.BlockID), nullText(&in.SessionID), in.Path
 	if stream {
 		mode, block, sess, path = "stream", nil, nil, ""
@@ -474,7 +510,7 @@ func bindUnlocked(ctx context.Context, q executor, in BindInput) (BindResult, er
 	_, err = q.ExecContext(ctx, `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
          path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
-		in.Profile, in.ChatID, mode, block, sess, path, nullText(in.Label), now())
+		in.Profile, in.ChatID, mode, block, sess, path, nullText(in.Label), in.Now())
 	if err != nil {
 		return BindResult{}, err
 	}
@@ -483,8 +519,21 @@ func bindUnlocked(ctx context.Context, q executor, in BindInput) (BindResult, er
 }
 
 func (s *Store) RemoveBinding(ctx context.Context, profile, chatID string) (bool, error) {
-	defer s.turns()()
-	return removed(s.DB.ExecContext(ctx, "DELETE FROM bindings WHERE profile = ? AND chat_id = ?", profile, chatID))
+	var deleted bool
+	err := s.write(ctx, func(q executor) error {
+		var err error
+		deleted, err = removed(q.ExecContext(ctx, "DELETE FROM bindings WHERE profile = ? AND chat_id = ?", profile, chatID))
+		if err != nil {
+			return err
+		}
+		return clearOutbox(ctx, q, profile, chatID)
+	})
+	return deleted && err == nil, err
+}
+
+func clearOutbox(ctx context.Context, q executor, profile, chatID string) error {
+	_, err := q.ExecContext(ctx, "DELETE FROM outbox WHERE profile = ? AND chat_id = ?", profile, chatID)
+	return err
 }
 
 func removed(res sql.Result, err error) (bool, error) {
@@ -505,7 +554,11 @@ func (s *Store) SettingGet(ctx context.Context, key string) (string, error) {
 
 func (s *Store) SettingSet(ctx context.Context, key, value string) error {
 	defer s.turns()()
-	_, err := s.DB.ExecContext(ctx, "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+	return setSetting(ctx, s.DB, key, value)
+}
+
+func setSetting(ctx context.Context, q executor, key, value string) error {
+	_, err := q.ExecContext(ctx, "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
 	return err
 }
 
@@ -588,7 +641,11 @@ func scanPending(row interface{ Scan(...any) error }) (*PendingBind, error) {
 }
 
 func (s *Store) PendingBindGet(ctx context.Context, code string) (*PendingBind, error) {
-	p, err := scanPending(s.DB.QueryRowContext(ctx, "SELECT code, profile, mode, block_id, session_id, path, label, created_at, expires_at FROM pending_binds WHERE code = ?", code))
+	return pendingBindGet(ctx, s.DB, code)
+}
+
+func pendingBindGet(ctx context.Context, q executor, code string) (*PendingBind, error) {
+	p, err := scanPending(q.QueryRowContext(ctx, "SELECT code, profile, mode, block_id, session_id, path, label, created_at, expires_at FROM pending_binds WHERE code = ?", code))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -731,6 +788,7 @@ type OutboxItem struct {
 	Attempts    int64
 	NextRetryAt int64
 	CreatedAt   int64
+	BoundAt     *int64 // Enqueue only. A failed post must not recreate a card after its binding changed.
 }
 
 func scanOutbox(row interface{ Scan(...any) error }) (*OutboxItem, error) {
@@ -745,12 +803,17 @@ func scanOutbox(row interface{ Scan(...any) error }) (*OutboxItem, error) {
 
 const outboxColumns = "id, profile, chat_id, payload_json, log, block_id, updated_at, attempts, next_retry_at, created_at"
 
-// OutboxAdd keeps a card and answers its id; `nowMS` is when it was kept and first due.
+// OutboxAdd returns the queued card's id, or zero if its binding changed during the post.
 func (s *Store) OutboxAdd(ctx context.Context, item OutboxItem, nowMS int64) (int64, error) {
 	defer s.turns()()
-	res, err := s.DB.ExecContext(ctx, "INSERT INTO outbox (profile, chat_id, payload_json, log, block_id, updated_at, attempts, next_retry_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
-		item.Profile, item.ChatID, string(item.Spec), item.Log, nullText(item.BlockID), nullText(item.UpdatedAt), nowMS, nowMS)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO outbox (profile, chat_id, payload_json, log, block_id, updated_at, attempts, next_retry_at, created_at)
+		SELECT ?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7
+		WHERE ?8 IS NULL OR EXISTS (SELECT 1 FROM bindings WHERE profile = ?1 AND chat_id = ?2 AND mode = 'inject' AND block_id = ?5 AND bound_at = ?8)`,
+		item.Profile, item.ChatID, string(item.Spec), item.Log, nullText(item.BlockID), nullText(item.UpdatedAt), nowMS, item.BoundAt)
 	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return 0, err
 	}
 	return res.LastInsertId()
@@ -784,15 +847,35 @@ func (s *Store) OutboxPending(ctx context.Context) (int64, error) {
 	return n, err
 }
 
-func (s *Store) OutboxFailed(ctx context.Context, id, nextRetryAt int64) error {
+// SQLite can reuse a deleted row id while a retry is in flight.
+const outboxMatch = "id = ? AND profile = ? AND chat_id = ? AND created_at = ? AND block_id IS ? AND updated_at IS ?"
+
+func (item OutboxItem) matchArgs() []any {
+	return []any{item.ID, item.Profile, item.ChatID, item.CreatedAt, item.BlockID, item.UpdatedAt}
+}
+
+func (s *Store) OutboxCanRetry(ctx context.Context, item OutboxItem) (bool, error) {
+	var ok bool
+	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM outbox WHERE `+outboxMatch+` AND EXISTS (
+			SELECT 1 FROM bindings b WHERE b.profile = outbox.profile AND b.chat_id = outbox.chat_id
+			AND b.mode = 'inject' AND b.bound_at <= outbox.created_at
+			AND (outbox.block_id IS NULL OR b.block_id = outbox.block_id)
+		)
+	)`, item.matchArgs()...).Scan(&ok)
+	return ok, err
+}
+
+func (s *Store) OutboxFailed(ctx context.Context, item OutboxItem, nextRetryAt int64) error {
 	defer s.turns()()
-	_, err := s.DB.ExecContext(ctx, "UPDATE outbox SET attempts = attempts + 1, next_retry_at = ? WHERE id = ?", nextRetryAt, id)
+	_, err := s.DB.ExecContext(ctx, "UPDATE outbox SET attempts = attempts + 1, next_retry_at = ? WHERE "+outboxMatch,
+		append([]any{nextRetryAt}, item.matchArgs()...)...)
 	return err
 }
 
-func (s *Store) OutboxRemove(ctx context.Context, id int64) error {
+func (s *Store) OutboxRemove(ctx context.Context, item OutboxItem) error {
 	defer s.turns()()
-	_, err := s.DB.ExecContext(ctx, "DELETE FROM outbox WHERE id = ?", id)
+	_, err := s.DB.ExecContext(ctx, "DELETE FROM outbox WHERE "+outboxMatch, item.matchArgs()...)
 	return err
 }
 

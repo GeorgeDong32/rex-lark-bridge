@@ -32,12 +32,7 @@ func (c *Client) do(ctx context.Context, method, route string, body []byte, time
 		},
 		DisableKeepAlives: true,
 	}
-	client := &http.Client{Transport: transport}
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
+	client := &http.Client{Transport: transport, Timeout: timeout}
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -71,7 +66,10 @@ func (c *Client) probeStatus(ctx context.Context) (*StatusResponse, error) {
 		return nil, nil
 	}
 	var out StatusResponse
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || !out.OK {
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	if !out.OK {
 		return nil, nil
 	}
 	return &out, nil

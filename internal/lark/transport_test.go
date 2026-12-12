@@ -82,6 +82,88 @@ func eventually(t *testing.T, what string, cond func() bool) {
 }
 
 func TestDirect(t *testing.T) {
+	t.Run("Given a nil handler / When passed before and after registration / Then readiness and delivery are unchanged", func(t *testing.T) {
+		d := NewDirect(Options{})
+		d.OnMessage(nil)
+		if isReady(d.handlerReady) {
+			t.Fatal("a nil handler signaled readiness")
+		}
+		c := &collector{}
+		d.OnMessage(c.onMessage)
+		d.OnMessage(nil)
+		event := []byte(Stringify(textEvent("om_test", "hello")))
+		if err := d.onEvent(context.Background(), event); err != nil || c.count() != 1 {
+			t.Fatalf("delivered %d, %v", c.count(), err)
+		}
+	})
+	t.Run("Given no handler yet / When 51 events arrive / Then 50 wait and the overflow can be redelivered", func(t *testing.T) {
+		d := NewDirect(Options{})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		events := make([][]byte, 51)
+		results := make(chan error, len(events))
+		for i := range events {
+			events[i] = []byte(Stringify(textEvent(fmt.Sprintf("om_%d", i), "early")))
+			go func() { results <- d.onEvent(ctx, events[i]) }()
+		}
+		if err := <-results; err == nil || ctx.Err() != nil {
+			t.Fatalf("overflow: %v", err)
+		}
+		c := &collector{}
+		d.OnMessage(c.onMessage)
+		for range 50 {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.count() != 50 {
+			t.Fatalf("delivered %d", c.count())
+		}
+		for _, event := range events {
+			if err := d.onEvent(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.count() != 51 {
+			t.Fatalf("after redelivery: %d", c.count())
+		}
+	})
+	t.Run("Given an event during startup / When the handler is installed / Then it receives the event exactly once", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		f.pingMS = 120_000
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, InboxDir: t.TempDir()})
+		ctx := context.Background()
+		if err := d.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer d.Stop()
+		d.mu.Lock()
+		d.health.LastActivityAt = nil
+		d.mu.Unlock()
+		event := textEvent("om_early", "early")
+		f.push(event)
+		eventually(t, "early event", func() bool { return d.Health().LastActivityAt != nil })
+		c := &collector{}
+		d.OnMessage(c.onMessage)
+		eventually(t, "delivery after registration", func() bool { return c.count() == 1 })
+		if err := d.onEvent(ctx, []byte(Stringify(event))); err != nil || c.count() != 1 {
+			t.Fatalf("redelivery: %d, %v", c.count(), err)
+		}
+	})
+	t.Run("Given no handler yet / When startup is canceled / Then the event remains eligible for redelivery", func(t *testing.T) {
+		d := NewDirect(Options{})
+		event := []byte(Stringify(textEvent("om_early", "early")))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := d.onEvent(ctx, event); !errors.Is(err, context.Canceled) {
+			t.Fatalf("startup: %v", err)
+		}
+		c := &collector{}
+		d.OnMessage(c.onMessage)
+		if err := d.onEvent(context.Background(), event); err != nil || c.count() != 1 {
+			t.Fatalf("redelivery: %d, %v", c.count(), err)
+		}
+	})
 	t.Run("Given a connection that is up / When asked how it is / Then it says so, and when Feishu last spoke to it", func(t *testing.T) {
 		f := startFakeFeishu(t)
 		c := &collector{}

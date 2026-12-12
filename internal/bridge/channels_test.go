@@ -38,6 +38,31 @@ func twoChannels(t *testing.T, ctx context.Context, store *Store) {
 
 func TestBridgeChannels(t *testing.T) {
 	ctx := context.Background()
+	t.Run("Given a tab with two channels / When --chat names one / Then neither receives the stream send", func(t *testing.T) {
+		f := setup(t, setupOptions{unbound: true, profiles: []string{altName}})
+		twoChannels(t, ctx, f.store)
+		file := writeTemp(t, t.TempDir(), "test.txt", "test")
+		want := "chat oc_group 是终端绑定，不是 stream 绑定；在终端里直接 rex-lark reply 就行（多渠道加 --to）。"
+		for _, kind := range []string{"reply", "notify"} {
+			r := f.bridge.SendFromAgent(ctx, SendTarget{Profile: altName, ChatID: "oc_group"}, "test", kind, []string{file})
+			if r.OK || r.Reason != want || len(f.h.cardsOf(altName)) != 0 || len(f.h.filesOf(altName)) != 0 {
+				t.Fatalf("%s: %+v", kind, r)
+			}
+		}
+	})
+	t.Run("Given two channels / When sending to one and suppressing Done / Then only the destination name is fetched", func(t *testing.T) {
+		f := setup(t, setupOptions{unbound: true, profiles: []string{altName}})
+		twoChannels(t, ctx, f.store)
+		r := mustOK(t, f.bridge.SendFromAgent(ctx, SendTarget{BlockID: testBlock, To: "oc_group"}, "test", "reply", nil))
+		if r.Channel != "Group" || strings.Join(f.h.lookups(), ",") != "oc_group" {
+			t.Fatalf("reply: %+v, lookups %v", r, f.h.lookups())
+		}
+		f.handle("done", T10)
+		f.tick(90)
+		if len(f.h.cardsOf(altName)) != 1 || len(f.h.lookups()) != 1 {
+			t.Fatalf("suppressed Done: %v", f.h.lookups())
+		}
+	})
 	t.Run("Given a tab with a home channel / When the agent sends / Then reply, notify and status cards go home by default; --to takes a chat id or home", func(t *testing.T) {
 		f := setup(t, setupOptions{unbound: true, profiles: []string{altName}})
 		twoChannels(t, ctx, f.store)
@@ -492,6 +517,16 @@ func TestBridgeStreams(t *testing.T) {
 
 func TestBridgeSharedTab(t *testing.T) {
 	ctx := context.Background()
+	t.Run("Given no attachments / When text arrives by either mode / Then no inbox scan is requested", func(t *testing.T) {
+		inbox := &inboxRecorder{}
+		f := setup(t, setupOptions{inbox: inbox})
+		seed(t, ctx, f.store, db.BindInput{Profile: "rex", ChatID: "oc_stream", Mode: "stream"})
+		f.emit("hello", nil)
+		f.emit("hello", func(m *lark.InboundMessage) { m.ChatID = "oc_stream" })
+		if len(inbox.calls) != 0 {
+			t.Fatalf("sweeper calls: %v", inbox.calls)
+		}
+	})
 	t.Run("Given one tab bound to two chats / When monitor on is said and the stream connects / Then the line goes in once and the tab is resynced once", func(t *testing.T) {
 		f := setup(t, setupOptions{})
 		seed(t, ctx, f.store, db.BindInput{Profile: profiles.DefaultProfile, ChatID: "oc_two", BlockID: testBlock, SessionID: testSession, Path: testCWD, Label: strPtr("rlb-bridge-test")})
@@ -710,6 +745,105 @@ func TestBridgeWatchdog(t *testing.T) {
 
 func TestBridgeOutbox(t *testing.T) {
 	ctx := context.Background()
+	t.Run("Given two due cards / When the same chat rebinds during the first retry in the same millisecond / Then the second is discarded", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		for range 2 {
+			if _, err := f.store.OutboxAdd(ctx, db.OutboxItem{Profile: "rex", ChatID: testChat, BlockID: strPtr(testBlock), Spec: json.RawMessage("{}")}, f.now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.h.postCardErr = func(_ string, n int) error {
+			if n == 1 {
+				mustOK(t, f.bridge.ReleaseChat(ctx, "rex", testChat))
+				seed(t, ctx, f.store, db.BindInput{Profile: "rex", ChatID: testChat, BlockID: testBlock, SessionID: testSession})
+				if _, err := f.store.ExecContext(ctx, "UPDATE bindings SET bound_at = ?", f.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil
+		}
+		f.bridge.flushOutbox()
+		if n := len(f.h.cardsOf("rex")); n != 1 {
+			t.Fatalf("sent %d cards", n)
+		}
+	})
+	t.Run("Given a card in flight / When its chat is released before the post fails / Then the old card is not queued again", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		f.h.postCardErr = func(string, int) error {
+			mustOK(t, f.bridge.ReleaseChat(ctx, "rex", testChat))
+			return errors.New("offline")
+		}
+		f.handle("blocked", T10)
+		f.tick(90)
+		if n, err := f.store.OutboxPending(ctx); err != nil || n != 0 {
+			t.Fatalf("pending %d, %v", n, err)
+		}
+	})
+	t.Run("Given an in-flight retry / When its binding is released and the row ID reused / Then the new card stays queued", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		f.h.postCardErr = func(string, int) error { return errors.New("offline") }
+		f.handle("blocked", T10)
+		f.tick(90)
+		f.h.postCardErr = func(string, int) error {
+			mustOK(t, f.bridge.ReleaseChat(ctx, "rex", testChat))
+			if _, err := f.store.OutboxAdd(ctx, db.OutboxItem{Profile: "rex", ChatID: "oc_other", Spec: json.RawMessage("{}")}, f.now); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}
+		f.tick(OutboxRetryMS)
+		if due, err := f.store.OutboxDue(ctx, f.now); err != nil || len(due) != 1 || due[0].ChatID != "oc_other" {
+			t.Fatalf("due %+v, %v", due, err)
+		}
+	})
+	for _, action := range []string{"unbind", "rebind"} {
+		t.Run("Given a failed status card / When the chat changes via "+action+" / Then only its pending cards are discarded", func(t *testing.T) {
+			f := setup(t, setupOptions{})
+			f.h.postCardErr = func(string, int) error { return errors.New("offline") }
+			f.handle("blocked", T10)
+			f.tick(90)
+			if n, err := f.store.OutboxPending(ctx); err != nil || n != 1 {
+				t.Fatalf("before: %d, %v", n, err)
+			}
+			if _, err := f.store.OutboxAdd(ctx, db.OutboxItem{Profile: altName, ChatID: testChat, Spec: json.RawMessage("{}")}, f.now); err != nil {
+				t.Fatal(err)
+			}
+			if action == "unbind" {
+				mustOK(t, f.bridge.ReleaseChat(ctx, "rex", testChat))
+			} else if r, err := f.store.Bind(ctx, db.BindInput{Profile: "rex", ChatID: testChat, BlockID: testBlock2, SessionID: testSession}); err != nil || !r.OK {
+				t.Fatalf("%+v %v", r, err)
+			}
+			due, err := f.store.OutboxDue(ctx, f.now)
+			if err != nil || len(due) != 1 || due[0].Profile != altName {
+				t.Errorf("after: %+v, %v", due, err)
+			}
+			f.h.postCardErr = nil
+			f.tick(OutboxRetryMS)
+			if cards := f.h.cardsOf("rex"); len(cards) != 0 {
+				t.Fatalf("sent after %s: %+v", action, cards)
+			}
+		})
+	}
+	t.Run("Given stale cards from an earlier run / When retrying / Then the chat, block and binding age must still match", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		if _, err := f.store.ExecContext(ctx, "UPDATE bindings SET bound_at = ?", f.now); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range []db.OutboxItem{
+			{ChatID: "oc_gone", BlockID: strPtr(testBlock), CreatedAt: f.now},
+			{ChatID: testChat, BlockID: strPtr(testBlock2), CreatedAt: f.now},
+			{ChatID: testChat, BlockID: strPtr(testBlock), CreatedAt: f.now - 1},
+		} {
+			item.Profile, item.Spec = "rex", json.RawMessage("{}")
+			if _, err := f.store.OutboxAdd(ctx, item, item.CreatedAt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.bridge.flushOutbox()
+		if n, err := f.store.OutboxPending(ctx); err != nil || n != 0 || len(f.h.cardsOf("rex")) != 0 {
+			t.Fatalf("pending %d, %v, sent %+v", n, err, f.h.cardsOf("rex"))
+		}
+	})
 	t.Run("Given a blocked card Feishu could not take / When the next round comes / Then it is kept and sent then, and the state is marked notified only then", func(t *testing.T) {
 		f := setup(t, setupOptions{})
 		refuse := true

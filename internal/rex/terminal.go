@@ -65,6 +65,8 @@ type TerminalOptions struct {
 	Log            func(string)
 	Sleep          func(time.Duration)
 	Now            func() int64
+	// The status event can arrive before SendKey returns. Register once per draft and settle it before the next injection.
+	BeforeSubmit func(blockID string) func(landed bool)
 }
 
 // EventSource is the `rex events` stream, as the watcher reads it.
@@ -228,7 +230,7 @@ func (t *Terminal) Inject(ctx context.Context, blockID, sessionID, text string) 
 	if safe == "" {
 		return InjectResult{Reason: "没有可注入的文字"}, nil
 	}
-	return t.serialize(blockID, func() (InjectResult, error) {
+	return t.serialize(blockID, func() (result InjectResult, err error) {
 		info, err := t.api.InspectBlock(ctx, blockID, sessionID)
 		if err != nil {
 			return InjectResult{}, err
@@ -253,6 +255,10 @@ func (t *Terminal) Inject(ctx context.Context, blockID, sessionID, text string) 
 			return InjectResult{}, err
 		}
 		t.opts.Sleep(time.Duration(t.opts.SubmitDelayMS) * time.Millisecond)
+		if t.opts.BeforeSubmit != nil {
+			finish := t.opts.BeforeSubmit(blockID)
+			defer func() { finish(result.OK) }()
+		}
 		stateBefore := root.State
 		for attempt := 1; ; attempt++ {
 			w := &waiter{stateBefore: stateBefore, moved: make(chan struct{})}

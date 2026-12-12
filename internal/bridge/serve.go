@@ -64,11 +64,6 @@ func Serve(ctx context.Context, deps ServeDeps, watch bool) (*Served, error) {
 	s := &Served{deps: deps, watch: watch, done: make(chan struct{}), stopped: make(chan struct{}), exit: make(chan int, 1)}
 	inbox := NewInboxSweeper(SweeperOptions{Dir: deps.InboxDir, MaxBytes: deps.Config.InboxMaxBytes, OnLog: deps.Log, Timers: deps.Timers})
 	bridge := New(Deps{DB: deps.DB, Config: deps.Config, CLI: deps.CLI, Transports: deps.Transports, Log: deps.Log, Inbox: inbox, Timers: deps.Timers, OnFatal: s.onFatal})
-	if err := bridge.BindInbound(ctx); err != nil {
-		bridge.Stop()
-		deps.DB.Close()
-		return nil, err
-	}
 	startedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	var botName *string
 	for _, c := range deps.Identity {
@@ -99,6 +94,11 @@ func Serve(ctx context.Context, deps ServeDeps, watch bool) (*Served, error) {
 		Inbound: bridge.AttachListener,
 		Unbind:  bridge.ReleaseChat,
 	})
+	if err == nil {
+		if err = bridge.BindInbound(ctx); err != nil {
+			server.Stop()
+		}
+	}
 	if err != nil {
 		bridge.Stop()
 		for _, t := range deps.Transports {

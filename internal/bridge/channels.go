@@ -9,8 +9,9 @@ import (
 type Channel struct {
 	ChatID string
 	// The group's name, or 私聊 for a direct message.
-	Label string
-	Home  bool
+	Label   string
+	Home    bool
+	BoundAt int64
 }
 
 // A label lookup never holds up a message: past the cap the chat id stands in.
@@ -51,6 +52,10 @@ func DescribeChannels(channels []Channel) string {
 // a tab with one channel goes there and a tab with several goes home; several channels and no home is
 // refused, not guessed.
 func PickChannel(channels []Channel, to string, homeChatID string) (Channel, string) {
+	return pickChannel(channels, to, homeChatID, DescribeChannels)
+}
+
+func pickChannel(channels []Channel, to string, homeChatID string, describe func([]Channel) string) (Channel, string) {
 	home := -1
 	for i, c := range channels {
 		if c.ChatID == homeChatID {
@@ -64,19 +69,19 @@ func PickChannel(channels []Channel, to string, homeChatID string) (Channel, str
 		if home >= 0 {
 			return channels[home], ""
 		}
-		return Channel{}, "这个终端绑了 " + strconv.Itoa(len(channels)) + " 个渠道，还没设主渠道：在主渠道里发 home，或用 --to <chat_id> 指定（" + DescribeChannels(channels) + "）"
+		return Channel{}, "这个终端绑了 " + strconv.Itoa(len(channels)) + " 个渠道，还没设主渠道：在主渠道里发 home，或用 --to <chat_id> 指定（" + describe(channels) + "）"
 	}
 	want := JSTrim(to)
 	if want == "home" {
 		if home >= 0 {
 			return channels[home], ""
 		}
-		return Channel{}, "还没设主渠道：在主渠道里发 home（这个终端绑了：" + DescribeChannels(channels) + "）"
+		return Channel{}, "还没设主渠道：在主渠道里发 home（这个终端绑了：" + describe(channels) + "）"
 	}
 	for _, c := range channels {
 		if c.ChatID == want {
 			return c, ""
 		}
 	}
-	return Channel{}, "「" + want + "」不是这个终端的渠道 chat_id：这个终端绑了 " + DescribeChannels(channels) + "（--to 填 chat_id 或 home）"
+	return Channel{}, "「" + want + "」不是这个终端的渠道 chat_id：这个终端绑了 " + describe(channels) + "（--to 填 chat_id 或 home）"
 }

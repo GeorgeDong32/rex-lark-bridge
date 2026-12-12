@@ -48,7 +48,7 @@ type DoneVerdict struct {
 type turnState struct {
 	injectedAt    *int64
 	agentPostedAt *int64
-	origin        string // remote | local
+	remoteStart   *int64
 	// The next Done is just the acknowledgement of a monitor broadcast.
 	ack bool
 }
@@ -75,12 +75,25 @@ func (t *Turns) of(blockID string) *turnState {
 	return s
 }
 
-// Injected: a line landed in the tab from Feishu or a broadcast.
-func (t *Turns) Injected(blockID string) {
+// Injected reserves the next working transition before Enter can trigger it.
+func (t *Turns) Injected(blockID string) func(bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at := t.opts.Now()
-	t.of(blockID).injectedAt = &at
+	s := t.of(blockID)
+	previous := s.injectedAt
+	s.injectedAt = &at
+	return func(landed bool) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if landed {
+			at = t.opts.Now()
+		} else if s.injectedAt == &at {
+			s.injectedAt = previous
+		} else if s.remoteStart == &at {
+			s.remoteStart = nil
+		}
+	}
 }
 
 // AgentPosted: the agent posted a reply or notice into its group.
@@ -110,10 +123,11 @@ func (t *Turns) Started(blockID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.of(blockID)
-	s.origin = "local"
+	s.remoteStart = nil
 	if s.injectedAt != nil && t.opts.Now()-*s.injectedAt < t.opts.RemoteTurnWindowMS {
-		s.origin = "remote"
+		s.remoteStart = s.injectedAt
 	}
+	s.injectedAt = nil
 }
 
 // Finished: the turn ended. `monitorOn` is the machine-wide switch that also lets locally started turns through.
@@ -125,7 +139,7 @@ func (t *Turns) Finished(blockID string, monitorOn bool) DoneVerdict {
 		s.ack = false
 		return DoneVerdict{Reason: "广播触发的确认轮，跳过 done"}
 	}
-	if (s.origin == "" || s.origin == "local") && !monitorOn {
+	if s.remoteStart == nil && !monitorOn {
 		return DoneVerdict{Reason: "本地发起的轮次结束，未开 monitor，跳过 done"}
 	}
 	if s.agentPostedAt != nil && t.opts.Now()-*s.agentPostedAt < t.opts.DoneSuppressAfterReplyMS {

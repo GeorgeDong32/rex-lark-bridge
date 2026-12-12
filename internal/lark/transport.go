@@ -65,10 +65,15 @@ type Direct struct {
 	health  TransportHealth
 	client  *ws.Client
 	stopRun context.CancelFunc
+
+	handlerReady chan struct{}
+	waiting      int
 }
 
 // seenMax bounds the memory of message ids Feishu redelivers: the newest are kept.
 const seenMax = 5000
+
+const maxStartupEvents = 50
 
 func NewDirect(opts Options) *Direct {
 	rest := NewRest(RestOptions{AppID: opts.AppID, AppSecret: opts.AppSecret, Domain: opts.Domain})
@@ -84,7 +89,8 @@ func NewDirect(opts Options) *Direct {
 		log:      log,
 		now:      time.Now,
 		seen:     map[string]struct{}{},
-		handler:  func(context.Context, *InboundMessage) error { return nil },
+
+		handlerReady: make(chan struct{}),
 	}
 	d.labels = newChatLabels(d.lookupChatLabel, 10*time.Minute)
 	return d
@@ -182,6 +188,25 @@ func (d *Direct) onEvent(ctx context.Context, raw []byte) error {
 	d.mu.Lock()
 	at := d.now().UnixMilli()
 	d.health.LastActivityAt = &at
+	// The SDK acknowledges a nil return. Wait for the bridge before admitting an event to deduplication.
+	if d.handler == nil {
+		if d.waiting >= maxStartupEvents {
+			d.mu.Unlock()
+			return errors.New("bridge 尚未就绪，等待投递的事件已满")
+		}
+		d.waiting++
+		d.mu.Unlock()
+		select {
+		case <-d.handlerReady:
+		case <-ctx.Done():
+		}
+		d.mu.Lock()
+		d.waiting--
+		if err := ctx.Err(); err != nil {
+			d.mu.Unlock()
+			return err
+		}
+	}
 	bot := d.bot
 	handler := d.handler
 	d.mu.Unlock()
@@ -382,7 +407,13 @@ func listItems(data *Obj) []any { return list(data.get("items")) }
 
 // OnMessage takes over what arrives: every message of every bound chat, each once.
 func (d *Direct) OnMessage(handler func(context.Context, *InboundMessage) error) {
+	if handler == nil {
+		return
+	}
 	d.mu.Lock()
+	if d.handler == nil {
+		close(d.handlerReady)
+	}
 	d.handler = handler
 	d.mu.Unlock()
 }

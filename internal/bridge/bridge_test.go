@@ -24,6 +24,69 @@ func timeOf(iso string) string { return FormatTime(iso, "") }
 // ---- outbound: bound tabs only, blocked by default ----
 
 func TestBridgeOutbound(t *testing.T) {
+	t.Run("Given a pending Done / When its binding disappears during debounce / Then the bridge stays silent", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		f.handle("done", T10)
+		if removed, err := f.store.RemoveBinding(context.Background(), "rex", testChat); err != nil || !removed {
+			t.Fatalf("removed %v, %v", removed, err)
+		}
+		f.tick(90)
+		if len(f.h.cardsOf("rex")) != 0 || hasLog(f.h.logLines(), "跳过 done") {
+			t.Fatalf("cards %v, logs %v", f.h.cardsOf("rex"), f.h.logLines())
+		}
+	})
+	t.Run("Given a disconnected profile / When Done comes due / Then the log says the profile is disconnected", func(t *testing.T) {
+		f := setup(t, setupOptions{profiles: []string{altName}})
+		f.handle("done", T10)
+		f.tick(90)
+		if logs := f.h.logLines(); !hasLog(logs, "profile rex 未连接，done 未发送") || hasLog(logs, "跳过 done") {
+			t.Fatalf("logs %v", logs)
+		}
+	})
+	t.Run("Given a failed monitor broadcast / When the next local turn finishes / Then its Done is not suppressed", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		f.cli.processErr = func(string) error { return errors.New("busy") }
+		r, err := f.bridge.SetMonitor(context.Background(), true)
+		if err != nil || r == nil || len(r.Skipped) != 1 {
+			t.Fatalf("broadcast: %+v, %v", r, err)
+		}
+		f.handle("working", T10)
+		f.handle("done", "2026-11-25T10:00:01Z")
+		f.tick(90)
+		if got := f.h.cardTitles(); strings.Join(got, ",") != "✅ Done" {
+			t.Fatalf("local turn: %v, %v", got, f.h.logLines())
+		}
+	})
+	t.Run("Given a remote turn / When working arrives during Enter / Then Done is sent and the next local turn stays silent", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		f.cli.sendKey = func(_, _ string) { f.handle("working", T10) }
+		f.emit("hello", nil)
+		f.handle("done", "2026-11-25T10:00:01Z")
+		f.tick(90)
+		if got := f.h.cardTitles(); strings.Join(got, ",") != "✅ Done" {
+			t.Fatalf("remote turn: %v, %v", got, f.h.logLines())
+		}
+		f.handle("working", "2026-11-25T10:00:02Z")
+		f.handle("done", "2026-11-25T10:00:03Z")
+		f.tick(90)
+		if got := f.h.cardTitles(); len(got) != 1 {
+			t.Fatalf("local turn: %v", got)
+		}
+	})
+	t.Run("Given a failed submission / When a local turn starts immediately / Then Done stays silent", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		f.cli.capture = func(string) (string, error) { return "", errors.New("gone") }
+		r, err := f.bridge.InjectText(context.Background(), testBlock, testSession, "hello")
+		if err != nil || !r.Gone {
+			t.Fatalf("%+v %v", r, err)
+		}
+		f.handle("working", T10)
+		f.handle("done", "2026-11-25T10:00:01Z")
+		f.tick(90)
+		if got := f.h.cardTitles(); len(got) != 0 {
+			t.Fatalf("local turn: %v", got)
+		}
+	})
 	t.Run("Given a bound tab that reports blocked / When the hold passes / Then one card goes to the bound chat, with the screen's tail fenced", func(t *testing.T) {
 		f := setup(t, setupOptions{})
 		f.handle("blocked", T10)
@@ -143,7 +206,7 @@ func TestBridgeOutbound(t *testing.T) {
 		if got := f.h.sentLines(); len(got) != 1 || got[0] != want[0] {
 			t.Fatalf("%q", got)
 		}
-		if texts := f.h.textsOf("rex"); !strings.Contains(texts[len(texts)-1], "已通知 1 个终端") {
+		if texts := f.h.textsOf("rex"); len(texts) == 0 || !strings.HasSuffix(texts[len(texts)-1], "已通知 1 个终端。") {
 			t.Fatalf("%q", texts)
 		}
 		f.handle("working", T10)
@@ -284,6 +347,44 @@ func TestBridgeOutbound(t *testing.T) {
 // ---- inbound ----
 
 func TestBridgeInbound(t *testing.T) {
+	t.Run("Given a stream binding / When monitor on or off arrives / Then the switch and terminals are untouched", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		ctx := context.Background()
+		seed(t, ctx, f.store, db.BindInput{Mode: "stream", Profile: "rex", ChatID: "oc_stream"})
+		for _, on := range []bool{false, true} {
+			if err := f.store.MonitorSet(ctx, on); err != nil {
+				t.Fatal(err)
+			}
+			cmd := "monitor on"
+			if on {
+				cmd = "monitor off"
+			}
+			f.emit(cmd, func(m *lark.InboundMessage) { m.ChatID = "oc_stream" })
+			if got, err := f.store.MonitorGet(ctx); err != nil || got != on || len(f.h.sentLines()) != 0 {
+				t.Fatalf("monitor %v, sent %q: %v", got, f.h.sentLines(), err)
+			}
+		}
+		want := "stream 绑定不连终端，没法在这里开关 monitor（去绑定了终端的群发，或在本机跑 rex-lark monitor on/off）。"
+		if texts := f.h.textsOf("rex"); len(texts) != 2 || !strings.HasSuffix(texts[0], want) || !strings.HasSuffix(texts[1], want) {
+			t.Fatalf("refusals: %v", texts)
+		}
+	})
+	t.Run("Given a closed tab in another profile / When a chat enables monitor / Then only counts leave the machine", func(t *testing.T) {
+		f := setup(t, setupOptions{profiles: []string{"rex", altName}})
+		seed(t, context.Background(), f.store, db.BindInput{Profile: altName, ChatID: "oc_other", BlockID: testBlock2, SessionID: testSession, Label: strPtr("other-tab")})
+		inspect := f.cli.inspect
+		f.cli.inspect = func(id string) *rex.InspectResult {
+			if id == testBlock2 {
+				return nil
+			}
+			return inspect(id)
+		}
+		f.emit("monitor on", nil)
+		texts := f.h.textsOf("rex")
+		if !textsInclude(texts, "已通知 1 个终端，跳过 1 个（详情见本机日志）。") || textsInclude(texts, "other-tab") || textsInclude(texts, rex.ShortID(testBlock2)) || !hasLog(f.h.logLines(), "other-tab") {
+			t.Fatalf("replies %q, logs %q", texts, f.h.logLines())
+		}
+	})
 	t.Run("Given any message in the bound group / When it arrives / Then it is injected with the Feishu prefix and acknowledged", func(t *testing.T) {
 		f := setup(t, setupOptions{})
 		f.emit("@rex-mini 进展如何？", nil)
@@ -387,6 +488,64 @@ func TestBridgeInbound(t *testing.T) {
 
 func TestBridgeBindFlow(t *testing.T) {
 	ctx := context.Background()
+	t.Run("Given a home code / When another chat redeems it during inspection / Then only the first redemption commits", func(t *testing.T) {
+		f := setup(t, setupOptions{unbound: true})
+		req, err := RequestBind(ctx, f.store, f.term, testBlock, testSession, "rex", 0, true, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspect := f.cli.inspect
+		f.cli.inspect = func(id string) *rex.InspectResult {
+			f.cli.inspect = inspect
+			f.emit("bind "+req.Code, func(m *lark.InboundMessage) { m.ChatID = "oc_first" })
+			return inspect(id)
+		}
+		f.emit("bind "+req.Code, nil)
+		rows, err := f.store.ListBindings(ctx)
+		if err != nil || len(rows) != 1 || rows[0].ChatID != "oc_first" {
+			t.Fatalf("bindings %+v, %v", rows, err)
+		}
+		if home, err := f.store.HomeGet(ctx, "rex", testBlock); err != nil || home != "oc_first" || !textsInclude(f.h.textsOf("rex"), "无效或已过期") {
+			t.Fatalf("home %q, %v, replies %q", home, err, f.h.textsOf("rex"))
+		}
+	})
+	t.Run("Given a live code / When it expires during inspection / Then it cannot bind", func(t *testing.T) {
+		f := setup(t, setupOptions{unbound: true})
+		req, err := RequestBind(ctx, f.store, f.term, testBlock, testSession, "rex", 100, false, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspect := f.cli.inspect
+		f.cli.inspect = func(id string) *rex.InspectResult {
+			f.now = req.ExpiresAt + 1
+			return inspect(id)
+		}
+		f.emit("bind "+req.Code, nil)
+		if rows, err := f.store.ListBindings(ctx); err != nil || len(rows) != 0 || !textsInclude(f.h.textsOf("rex"), "无效或已过期") {
+			t.Fatalf("bindings %+v, %v, replies %q", rows, err, f.h.textsOf("rex"))
+		}
+	})
+	t.Run("Given a home code / When writing home fails / Then both binding and code consumption roll back", func(t *testing.T) {
+		f := setup(t, setupOptions{unbound: true})
+		req, err := RequestBind(ctx, f.store, f.term, testBlock, testSession, "rex", 0, true, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.ExecContext(ctx, "CREATE TRIGGER refuse_home BEFORE INSERT ON settings WHEN NEW.key LIKE 'home:%' BEGIN SELECT RAISE(ABORT, 'busy'); END"); err != nil {
+			t.Fatal(err)
+		}
+		f.emit("bind "+req.Code, nil)
+		if rows, err := f.store.ListBindings(ctx); err != nil || len(rows) != 0 {
+			t.Fatalf("bindings %+v, %v", rows, err)
+		}
+		if _, err := f.store.ExecContext(ctx, "DROP TRIGGER refuse_home"); err != nil {
+			t.Fatal(err)
+		}
+		f.emit("bind "+req.Code, nil)
+		if home, err := f.store.HomeGet(ctx, "rex", testBlock); err != nil || home != testChat {
+			t.Fatalf("retry: %q, %v", home, err)
+		}
+	})
 	t.Run("Given a code minted for the tab / When the chat says bind <code> / Then the chat is bound to that tab", func(t *testing.T) {
 		f := setup(t, setupOptions{unbound: true})
 		req, err := RequestBind(ctx, f.store, f.term, testBlock, testSession, profiles.DefaultProfile, 0, false, f.now)

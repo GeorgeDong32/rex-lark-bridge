@@ -83,10 +83,11 @@ rex-lark listen ◄──(unix sock, ndjson)── LocalServer ◄── bridge 
 **绑定**
 
 - 本群已有另一模式的绑定则拒绝（先 unbind）；发起 bind 的终端已经退出则作废码并提示重来，群里原有的绑定不动；终端已绑在别的 profile 则拒绝（一个终端一个身份）。
-- `rex-lark bindings add` 与聊天里的 `bind` 走同一个 `Store.Bind`，所以不经飞书的路径也绕不过这些规则。
+- `rex-lark bindings add` 与聊天里的 `bind` 走同一个 `Store.Bind`。核对 bind 码、建绑定、作废码都在同一个写事务里完成，并发兑换只会成功一次。
 
 **入站**
 
+- 启动时等 socket 就绪并拿到各身份的 bot ID 后才处理入站消息。这之前到的消息先短暂挂起，挂不住就直接报错让飞书重投，不进去重表。
 - 不需要 @：群与终端一一对应，群里每句话都该进终端；单聊同样可以 bind。前提是应用有 `im:message.group_msg`（「获取群组中所有消息」）：扫码建的应用不自带它，没开通时只有 @ 消息会推过来。
 - 第一个词是命令（`bind` / `unbind` / `status` / `monitor` / `home` / `help`）就不注入；未绑定的会话只响应 `bind` / `help`。@ 了本桥另一个身份 bot 的消息（按 mention 的 open_id 判断，从不按名字）不投递、只记日志。
 - 注入模板把提示放在用户文字**前面**且写成"默认"：用户在文字里明确要求"在终端回复"时不会被盖掉，没装 skill 的 agent 也知道该用 `rex-lark reply` 回。
@@ -101,7 +102,7 @@ rex-lark listen ◄──(unix sock, ndjson)── LocalServer ◄── bridge 
 **可靠性与安全**（不变量由测试钉住，这里只记策略）
 
 - watcher 断线按退避重连（1 s → 2 s → 5 s），每次重连后对账，bridge 不在线期间发生的 blocked 不会丢。
-- blocked / error 卡发不出去（REST 自己的重试之后仍失败）时进 `outbox` 表（schema v4），每 15 秒一轮补发，半小时后放弃并记日志；Done 卡不补。终端名记 10 分钟（`TabLabelTTLMS`），终端关闭即忘。
+- blocked / error 卡发不出去（REST 自己的重试之后仍失败）时进 `outbox` 表（schema v4），每 15 秒一轮补发，半小时后放弃并记日志。Done 卡不补。解绑或换绑时顺手清掉该会话的待发卡片，补发前再核对一次绑定，防止旧截屏发给新群或已解绑的群。终端名记 10 分钟（`TabLabelTTLMS`），终端关闭即忘。
 - 看门狗每 60 秒看一次：时钟跳过 2 分钟按休眠唤醒对账；默认 profile 的飞书连接连续 3 次未就绪，或所有上报状态的连接都未就绪，bridge 以退出码 1 退出，由 launchd 拉起。次要 profile 单独断连不算，与启动时「次要 profile 连不上照常服务」一致；第 3 次之后每 15 次检查才记一行日志。
 - 飞书侧输入不可信：命令先于绑定检查解析；聊天里的 `status` 只显示本群绑定与待确认 bind 的个数；blocked 卡发出前把屏幕尾部与 msg 里残留的活 bind 码打码；注入文字剥掉控制字符；附件名与扩展名不由飞书决定，有条数与大小上限（没报 Content-Length 的响应经 `io.LimitReader(resp.Body, MaxResourceBytes+1)` 边落盘边截断，到上限即停）；socket 请求体有上限；`monitor` 广播有上限。密钥不写文件、不打日志；进程 `umask 077`，配置目录、`state.db`（含未过期 bind 码）、socket、附件仅本用户可读写。
 - 桥自己拼的卡片文本经 `EscapeLarkMarkdown`（飞书卡片 Markdown 认 HTML 实体、不认反斜杠转义）；agent `reply` 的文本原样透传。

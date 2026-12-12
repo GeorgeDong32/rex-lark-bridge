@@ -472,6 +472,52 @@ func TestStatusProfiles(t *testing.T) {
 
 func TestLocalServer(t *testing.T) {
 	ctx := context.Background()
+	t.Run("Given a delayed status body / When headers arrive first / Then the client can still read the body", func(t *testing.T) {
+		sock := tempSock(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		sendBody := make(chan struct{})
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.(http.Flusher).Flush()
+			select {
+			case <-sendBody:
+				io.WriteString(w, `{"ok":true}`)
+			case <-r.Context().Done():
+			}
+		})}
+		go srv.Serve(ln)
+		defer srv.Close()
+		res, err := NewClient(sock, 0).do(ctx, http.MethodGet, RouteStatus, nil, 2*time.Second)
+		close(sendBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var status StatusResponse
+		if err := json.NewDecoder(res.Body).Decode(&status); err != nil || !status.OK {
+			t.Fatalf("status %+v, %v", status, err)
+		}
+	})
+	t.Run("Given an incomplete status response / When probing ownership / Then the socket is left alone", func(t *testing.T) {
+		sock := tempSock(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, `{"ok":true,`)
+		})}
+		go srv.Serve(ln)
+		defer srv.Close()
+		var inUse *SocketInUseError
+		if err := RefuseIfOwned(sock); !errors.As(err, &inUse) {
+			t.Fatalf("ownership: %v", err)
+		}
+	})
 	type options func(sockPath string) ServerOptions
 	var opts options = func(sockPath string) ServerOptions {
 		return ServerOptions{
@@ -759,19 +805,19 @@ func TestStreamRoutes(t *testing.T) {
 			return s
 		}
 		start()
-		write(InboundFrame{Type: "hello"})
+		write(InboundFrame{Type: "hello", ChatID: "oc_a", Profile: "rex"})
 		status, body, _, err := NewClient(sockPath, 0).Inbound(ctx, profiles.DefaultProfile, []string{"oc_a"})
 		if err != nil || status != 200 {
 			t.Fatalf("%d %v", status, err)
 		}
 		defer body.Close()
 		reader := bufio.NewReader(body)
-		if line := readLine(t, reader); line != `{"type":"hello"}` {
+		if line := readLine(t, reader); line != `{"type":"hello","chatId":"oc_a","profile":"rex","buffered":0}` {
 			t.Fatalf("%q", line)
 		}
 		time.Sleep(13 * time.Second)
-		write(InboundFrame{Type: "late"})
-		if line := readLine(t, reader); line != `{"type":"late"}` {
+		write(InboundFrame{Type: "message", ChatID: "oc_a", Profile: "rex", MessageID: "om_late", Text: "late", At: 13000})
+		if line := readLine(t, reader); line != `{"type":"message","chatId":"oc_a","profile":"rex","messageId":"om_late","text":"late","resources":[],"at":13000}` {
 			t.Fatalf("%q", line)
 		}
 	})

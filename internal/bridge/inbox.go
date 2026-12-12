@@ -92,6 +92,9 @@ func PruneInbox(dir string, nowMS int64, maxBytes int64) PruneResult {
 		for _, f := range kept {
 			total += f.size
 		}
+		if total <= maxBytes {
+			return out
+		}
 		sort.SliceStable(kept, func(i, j int) bool { return kept[i].mtimeMS < kept[j].mtimeMS })
 		for _, f := range kept {
 			if total <= maxBytes {

@@ -695,10 +695,10 @@ func seed(t *testing.T, ctx context.Context, store *Store, b db.BindInput) {
 	if b.Mode == "stream" {
 		mode = "stream"
 	}
-	_, err := store.ExecContext(ctx, `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := store.ExecContext(ctx, `INSERT INTO bindings (profile, chat_id, mode, block_id, session_id, path, label, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(bound_at)+1, ?) FROM bindings))
 		ON CONFLICT(profile, chat_id) DO UPDATE SET mode = excluded.mode, block_id = excluded.block_id, session_id = excluded.session_id,
 		  path = excluded.path, label = excluded.label, bound_at = excluded.bound_at`,
-		b.Profile, b.ChatID, mode, b.BlockID, b.SessionID, b.Path, b.Label, time.Now().UnixMilli())
+		b.Profile, b.ChatID, mode, b.BlockID, b.SessionID, b.Path, b.Label, clock0-60*60_000)
 	if err != nil {
 		t.Fatal(err)
 	}

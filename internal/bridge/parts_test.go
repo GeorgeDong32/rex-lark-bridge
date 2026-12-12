@@ -320,7 +320,9 @@ func TestNotifyQueue(t *testing.T) {
 }
 
 func TestPickChannel(t *testing.T) {
-	c := func(chatID, label string, home bool) Channel { return Channel{chatID, label, home} }
+	c := func(chatID, label string, home bool) Channel {
+		return Channel{ChatID: chatID, Label: label, Home: home}
+	}
 	channels := []Channel{c("oc_a", "PR tracker", false), c("oc_b", "私聊", true), c("oc_c", "Weekly PR", false)}
 	t.Run("Given no --to / When picked / Then one channel goes there, several go home, several without home is refused", func(t *testing.T) {
 		if ch, err := PickChannel([]Channel{c("oc_a", "A", false)}, "", ""); err != "" || ch.ChatID != "oc_a" {
