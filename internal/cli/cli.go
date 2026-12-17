@@ -893,8 +893,10 @@ func cmdMonitor(ctx context.Context, arg string, out *output) int {
 				skipped = fmt.Sprintf("，跳过 %d 个：%s", len(r.Broadcast.Skipped), strings.Join(r.Broadcast.Skipped, "；"))
 			}
 			fmt.Fprintf(out.stdout, "monitor %s（本机全局）：已通知 %d 个终端%s\n", arg, len(r.Broadcast.Delivered), skipped)
+		} else if arg == "on" { // monitorBroadcast is off: the switch alone moved
+			fmt.Fprintf(out.stdout, "monitor on（本机全局）：本机所有终端本地发起的轮次结束也会发 ✅ Done\n")
 		} else {
-			fmt.Fprintf(out.stdout, "monitor %s（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done\n", arg)
+			fmt.Fprintf(out.stdout, "monitor off（本机全局）：只有从飞书发起的轮次结束才发 ✅ Done\n")
 		}
 		return 0
 	}

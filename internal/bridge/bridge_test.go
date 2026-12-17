@@ -226,6 +226,22 @@ func TestBridgeOutbound(t *testing.T) {
 			t.Fatalf("monitor %v, sent %v", on, f.h.sentLines())
 		}
 	})
+	t.Run("Given a config that turns the broadcast off / When monitor on is said in a chat / Then only the switch moves: no line goes to the terminal, and a local turn's Done is sent", func(t *testing.T) {
+		f := setup(t, setupOptions{configOver: func(c *config.Config) { c.MonitorBroadcast = false }})
+		f.emit("monitor on", nil)
+		if on, _ := f.store.MonitorGet(context.Background()); !on || len(f.h.sentLines()) != 0 {
+			t.Fatalf("monitor %v, sent %v", on, f.h.sentLines())
+		}
+		if texts := f.h.textsOf("rex"); len(texts) != 1 || !strings.HasSuffix(texts[0], "本地发起的轮次结束也会发 ✅ Done。") {
+			t.Fatalf("%q", texts)
+		}
+		f.handle("working", T10)
+		f.handle("done", "2026-11-25T10:00:05.000000+08:00") // a local turn
+		f.tick(90)
+		if f.h.lastCard().spec.Title != "✅ Done" {
+			t.Fatalf("%q", f.h.lastCard().spec.Title)
+		}
+	})
 	t.Run("Given a closed bound terminal / When monitor on is broadcast / Then it is skipped", func(t *testing.T) {
 		f := setup(t, setupOptions{})
 		f.cli.inspect = func(string) *rex.InspectResult { return nil }

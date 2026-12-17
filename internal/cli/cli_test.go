@@ -528,6 +528,18 @@ func TestCLIAgainstBridge(t *testing.T) {
 			t.Fatalf("%d %q", r.code, r.err)
 		}
 	})
+	t.Run("Given a config that turns the broadcast off / When the bridge is restarted and `monitor on` is asked / Then the CLI says local turns will send Done, and no terminal is told", func(t *testing.T) {
+		h := startHarness(t, harnessOptions{bindings: []db.BindInput{tab(cChat)}})
+		h.cfg.MonitorBroadcast = false // config.json changed: the bridge reads it when it starts
+		h.restartBridge(t)
+		r := cli(t, nil, "monitor", "on")
+		if r.code != 0 || !strings.Contains(r.outText(), "monitor on（本机全局）：本机所有终端本地发起的轮次结束也会发 ✅ Done") || strings.Contains(r.outText(), "已通知") || len(h.rec.sentTexts()) != 0 {
+			t.Fatalf("%d %q %q", r.code, r.out, r.err)
+		}
+		if on, _ := h.store.MonitorGet(context.Background()); !on {
+			t.Fatal("the switch was not flipped")
+		}
+	})
 	t.Run("Given monitor off / When `monitor on` is asked with the bridge down / Then only the switch is flipped; with the bridge up the terminal is told", func(t *testing.T) {
 		h := startHarness(t, harnessOptions{bindings: []db.BindInput{tab(cChat)}})
 		h.stop()
