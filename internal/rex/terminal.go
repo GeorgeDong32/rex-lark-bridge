@@ -2,11 +2,13 @@ package rex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GeorgeDong32/rex-lark-bridge/internal/jstext"
@@ -84,9 +86,19 @@ type RexAPI interface {
 	SendKey(ctx context.Context, blockID, sessionID, key string) error
 }
 
+// ErrSubmitUnsupported means the installed `rex` CLI does not support `rex send --submit`.
+var ErrSubmitUnsupported = errors.New("rex send 不支持 --submit")
+
+// Submitter is an optional RexAPI capability that pastes text and presses Enter in one atomic write.
+type Submitter interface {
+	SendSubmit(ctx context.Context, blockID, sessionID, text string) error
+}
+
 type Terminal struct {
 	api  RexAPI
 	opts TerminalOptions
+
+	submitUnsupported atomic.Bool
 
 	mu      sync.Mutex
 	chains  map[string]*chain
@@ -247,32 +259,76 @@ func (t *Terminal) Inject(ctx context.Context, blockID, sessionID, text string) 
 		if root == nil || root.Owner == nil || fg == nil || root.Owner.PID != fg.PID {
 			return InjectResult{Reason: "agent 已退出，未注入"}, nil
 		}
-		// Same recipe as rex-flow's flow-send: `rex send` only types; the Enter is separate and TUIs drop
-		// it when it races the text. Then verify, and press Enter once more if the draft lingers.
-		if err := t.api.Send(ctx, blockID, sessionID, safe); err != nil {
-			return InjectResult{}, err
-		}
-		t.opts.Sleep(time.Duration(t.opts.SubmitDelayMS) * time.Millisecond)
-		if t.opts.BeforeSubmit != nil {
-			finish := t.opts.BeforeSubmit(blockID)
-			defer func() { finish(result.OK) }()
-		}
 		stateBefore := root.State
-		for attempt := 1; ; attempt++ {
-			w := &waiter{stateBefore: stateBefore, moved: make(chan struct{})}
+		var finish func(bool)
+		defer func() {
+			if finish != nil {
+				finish(result.OK)
+			}
+		}()
+
+		// Prefer `rex send --submit` (paste + Enter in one write) when supported; fall back to the
+		// two-step send + SubmitDelayMS + send-key recipe on older `rex` binaries.
+		usedSubmit := false
+		var w *waiter
+		if sub, ok := t.api.(Submitter); ok && !t.submitUnsupported.Load() {
+			if t.opts.BeforeSubmit != nil {
+				finish = t.opts.BeforeSubmit(blockID)
+			}
+			w = &waiter{stateBefore: stateBefore, moved: make(chan struct{})}
 			t.mu.Lock()
 			t.waiters[blockID] = w
 			t.mu.Unlock()
-			if err := t.api.SendKey(ctx, blockID, sessionID, "enter"); err != nil {
+			err := sub.SendSubmit(ctx, blockID, sessionID, safe)
+			if err == nil {
+				usedSubmit = true
+			} else {
 				t.mu.Lock()
 				delete(t.waiters, blockID)
 				t.mu.Unlock()
+				w = nil
+				if !errors.Is(err, ErrSubmitUnsupported) {
+					return InjectResult{}, err
+				}
+				if finish != nil {
+					finish(false)
+					finish = nil
+				}
+				if !t.submitUnsupported.Swap(true) {
+					t.opts.Log("rex send 不支持 --submit，回退到打字+等待+回车")
+				}
+			}
+		}
+		if !usedSubmit {
+			// Same recipe as rex-flow's flow-send: `rex send` only types; the Enter is separate and TUIs drop
+			// it when it races the text. Then verify, and press Enter once more if the draft lingers.
+			if err := t.api.Send(ctx, blockID, sessionID, safe); err != nil {
 				return InjectResult{}, err
+			}
+			t.opts.Sleep(time.Duration(t.opts.SubmitDelayMS) * time.Millisecond)
+			if t.opts.BeforeSubmit != nil {
+				finish = t.opts.BeforeSubmit(blockID)
+			}
+		}
+
+		for attempt := 1; ; attempt++ {
+			if w == nil {
+				w = &waiter{stateBefore: stateBefore, moved: make(chan struct{})}
+				t.mu.Lock()
+				t.waiters[blockID] = w
+				t.mu.Unlock()
+				if err := t.api.SendKey(ctx, blockID, sessionID, "enter"); err != nil {
+					t.mu.Lock()
+					delete(t.waiters, blockID)
+					t.mu.Unlock()
+					return InjectResult{}, err
+				}
 			}
 			verdict, err := t.submitted(ctx, blockID, sessionID, stateBefore, safe, w)
 			t.mu.Lock()
 			delete(t.waiters, blockID)
 			t.mu.Unlock()
+			w = nil
 			if err != nil {
 				return InjectResult{}, err
 			}

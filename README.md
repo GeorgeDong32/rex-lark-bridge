@@ -124,7 +124,7 @@ rex-lark bind --profile assistant                                     # 在要�
 | `blockedHoldMs`                       | `30000`                                        | blocked 持续这么久才发卡片。pi 把扩展的选择菜单也报成 blocked，随手开关的菜单等不到这么久，所以不发 |
 | `remoteTurnWindowMs`                  | `60000`                                        | 注入后多久内进入 working 算飞书发起的轮次                                                           |
 | `inboxMaxBytes`                       | `209715200`                                    | 附件目录总量上限，超了从最旧的删。文件保留 7 天，每天 03:00 清理                                    |
-| `submitDelayMs` / `submitVerifyMs`    | `1200` / `2500`                                | 打字后到回车的间隔。回车后的提交验证窗口                                                            |
+| `submitDelayMs` / `submitVerifyMs`    | `1200` / `2500`                                | 补发回车或老版 Rex 回退时的等待间隔。提交验证窗口                                                   |
 | `notifyBlockClosed`                   | `true`                                         | 终端关闭时发 `👋 终端已退出，绑定已解除`                                                            |
 | `debounceMs`                          | `800`                                          | 同一终端的新状态替换待发旧状态的窗口                                                                |
 | `tailLines` / `maxLines` / `maxChars` | `30` / `40` / `1200`                           | blocked 卡片截屏尾部的行数与字数上限                                                                |
@@ -138,7 +138,7 @@ rex-lark bind --profile assistant                                     # 在要�
 
 - 同一台机器只能跑一个 bridge。两个实例会分摊飞书事件并重复注入。`rex-lark start` 发现 socket 上已有 bridge 会拒绝启动，`launchd install` 也一样。
 - 每个部署的机器人显示名要唯一，否则在飞书里拉群、搜索时分不清。
-- 注入失败并提示"按了两次回车"时，先看终端里的 agent 是否受支持。bridge 已经按打字、等 1.2 秒、回车、验证、补回车的顺序处理，因为 Devin、Antigravity 等 Ink TUI 会丢弃紧跟粘贴的回车。还失败，多半是 agent 不在 7501 根状态里。
+- 注入失败并提示"按了两次回车"时，先看终端里的 agent 是否受支持。bridge 优先用 `rex send --submit` 原子提交（老版 Rex 自动回退到打字、等 1.2 秒、回车），若草稿仍在输入框会再等 1.2 秒补一次回车。还失败，多半是 agent 不在 7501 根状态里。
 - 飞书卡片的 Markdown 只认 HTML 实体转义，`_` 要写成 `&#95;`。bridge 内部已经处理，自己拼卡片时要注意。
 - agent 回复后，消息上的 OK 反应会撤掉。OK 只表示"已送进终端"，留着就是"收到了还没答"。
 

@@ -92,7 +92,7 @@ rex-lark listen ◄──(unix sock, ndjson)── LocalServer ◄── bridge 
 - 第一个词是命令（`bind` / `unbind` / `status` / `monitor` / `home` / `help`）就不注入；未绑定的会话只响应 `bind` / `help`。@ 了本桥另一个身份 bot 的消息（按 mention 的 open_id 判断，从不按名字）不投递、只记日志。
 - 注入模板把提示放在用户文字**前面**且写成"默认"：用户在文字里明确要求"在终端回复"时不会被盖掉，没装 skill 的 agent 也知道该用 `rex-lark reply` 回。
 - 存活与归属校验：`inspectBlock` 不存在 → 回"注入失败：终端已退出"并解绑；`block call process` 的前台 pid ≠ 7501 根记录的 `owner.pid` → 回"注入失败：agent 已退出，未注入"——否则文字 + Enter 会落进 shell 被当命令执行。
-- 注入按终端串行，并验证提交：`rex send` 只是把字打进输入框，Enter 之后要在截屏上看到提交证据，没有就补一次 Enter，仍没有则照实回复。提交证据先听事件流：回车后该终端的根状态一变就算提交，不再调 `rex`；事件流沉默才兜底轮询（先 `programStatus`，状态没动再 `capture`）。OK 反应只表示"已送进终端"，agent `rex-lark reply` 引用回复该消息后撤掉——留着就是"收到了还没答"。
+- 注入按终端串行，并验证提交：优先用 `rex send --submit` 一次原子写入粘贴文字与回车（老版本 `rex` 不认 `--submit` 时自动记住并回退到 `rex send` + 等 `submitDelayMs` + `send-key enter`）；提交之后要在事件流或截屏上看到提交证据，没有就等 `submitDelayMs` 补一次 `send-key enter`，仍没有则照实回复。提交证据先听事件流：提交后该终端的根状态一变就算提交，不再调 `rex`；事件流沉默才兜底轮询（先 `programStatus`，状态没动再 `capture`）。OK 反应只表示"已送进终端"，agent `rex-lark reply` 引用回复该消息后撤掉——留着就是"收到了还没答"。
 - stream 绑定不敲终端：附件下载后打包成一帧 `message`（文本保留换行，只剥 @ 与控制字符）推给监听者，没有监听者只缓存。
 
 **agent → 飞书**
@@ -115,14 +115,14 @@ rex-lark listen ◄──(unix sock, ndjson)── LocalServer ◄── bridge 
 
 ## 5. 已核实事实（实现依据）
 
-### Rex（0.1.0-preview.23，本机实测）
+### Rex（1.0.2-preview.2，本机实测；0.1.0-preview.23 兼容）
 
 - `rex events --all --json` 输出 NDJSON；终端事件双层包裹：`{"type":"session_event","payload":{"session_id","event":{"type":"block_event","payload":{"block_id","creator_name","name","payload"}}}}`。
 - `program_status_changed.payload = { id, record: { state, kind?, app?, effective_app?, msg?, updated_at, owner }, reason }`，`msg` 已 base64 解码；只认 `payload.id === ""` 的根记录。`program_status_removed.payload = { ids[], reason }`。
 - 7501 报告格式 `OSC 7501 ; state=blocked:kind=permission:app=x:msg=<base64> ST`（key=value 对）；裸 `7501;working` 被 Rex 静默丢弃。Rex 自己不推断状态：没有 7501 报告就没有状态记录。
 - `rex block call -b <id> -s <session> process` → `{ foreground: { cwd, pid, name, … } | null, child, ancestors[] }`；`… program_status` → `{ records[] }`。短 id 可直接作 `-b`，`block:<短 id>` 不行。
 - `rex block inspect <id> -s <session> --json` → `{ session_id, block: { block_id, label, … } }`，**不含 cwd**。
-- `rex capture -b <id> -s <session> --trim --unwrap`；`rex send` 只打字，回车要单独 `send-key enter`；`rex ls --json` → `{ sessions: [{ session_id, label }] }`；`rex block ls --json` **必须带 `-s`**。
+- `rex capture -b <id> -s <session> --trim --unwrap`；`rex send --submit -- <text>`（底层 `com.superlogical.terminal.input`）单次原子写入粘贴 + 回车，老版本 `rex` 无 `--submit`（stderr 报 `unknown flag: --submit`）时 `rex send` 只打字、回车单独 `send-key enter`；`rex ls --json` → `{ sessions: [{ session_id, label }] }`；`rex block ls --json` **必须带 `-s`**。
 - 块内环境变量只有 `REX_BLOCK`、`REX_SERVER`、`REX_BIN_DIR`，没有 `REX_SESSION`；`rex` 不在 PATH。
 - `rex -S <host> <command>` 在另一台机器的 Rex 上执行；`rex hosts` 列出可用主机。
 - pi 1.8.0 的 `msg` 只含 session 名 / dialog 标题 / 错误首行；扩展经 `ctx.ui.select / confirm / input` 弹出的任何对话框都报 `blocked`（kind 默认 `question`，confirm 为 `permission`），内置的 `/model` 选择器不报；pi-subagents 报子记录 `id: "subagents/…"`。devin 遇到连接错误停在 "send a message to continue retrying" 时报 `error`。

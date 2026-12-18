@@ -35,7 +35,11 @@ case "$1" in
   capture)
     if [ "$REX_FAKE_MODE" = "fail" ]; then echo ' nope ' >&2; exit 3; fi
     printf 'screen\n' ;;
-  send|send-key) exit 0 ;;
+  send)
+    if [ "$REX_FAKE_MODE" = "no-submit" ] && [ "$2" = "--submit" ]; then echo 'Error: unknown flag: --submit' >&2; exit 2; fi
+    if [ "$REX_FAKE_MODE" = "fail-submit" ] && [ "$2" = "--submit" ]; then echo 'Error: block target not found' >&2; exit 3; fi
+    exit 0 ;;
+  send-key) exit 0 ;;
   events)
     printf '{"type":"session_event","payload":{"session_id":"s1","event":{"type":"block_event","payload":{"block_id":"b1","name":"program_status_changed","payload":{"id":"","reason":"report","record":{"state":"working","updated_at":"t1"}}}}}}\n'
     printf '{"type":"session_event","payload":{"session_id":"s1","event":{"type":"block_closed","payload":{"block_id":"b1"}}}}\n'
@@ -131,6 +135,26 @@ func TestCli(t *testing.T) {
 		t.Setenv("REX_FAKE_MODE", "gone")
 		if b, err := cli.InspectBlock(ctx, "b9", "s1"); b != nil || err != nil {
 			t.Fatalf("%+v %v", b, err)
+		}
+	})
+	t.Run("Given SendSubmit / When rex supports or rejects --submit / Then arguments use -- and unknown flags map to ErrSubmitUnsupported while real errors pass through", func(t *testing.T) {
+		log := filepath.Join(t.TempDir(), "calls.log")
+		cli := &Cli{Bin: fakeRexBin(t, log)}
+		if err := cli.SendSubmit(ctx, "b1", "s1", "--leading-dash"); err != nil {
+			t.Fatal(err)
+		}
+		if got := calls(t, log); len(got) != 1 || got[0] != "send --submit -b b1 -s s1 -- --leading-dash" {
+			t.Fatalf("calls: %v", got)
+		}
+		t.Setenv("REX_FAKE_MODE", "no-submit")
+		if err := cli.SendSubmit(ctx, "b1", "s1", "hi"); !errors.Is(err, ErrSubmitUnsupported) {
+			t.Fatalf("got %v, want ErrSubmitUnsupported", err)
+		}
+		t.Setenv("REX_FAKE_MODE", "fail-submit")
+		err := cli.SendSubmit(ctx, "b1", "s1", "hi")
+		var ce *CliError
+		if err == nil || errors.Is(err, ErrSubmitUnsupported) || !errors.As(err, &ce) || ce.ExitCode != 3 {
+			t.Fatalf("got %v, want CliError exit 3", err)
 		}
 	})
 	t.Run("Given an answer that is not JSON / When decoded / Then the error says so, naming the whole call and the start of the output", func(t *testing.T) {

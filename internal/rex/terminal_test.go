@@ -311,6 +311,171 @@ func TestTerminalInject(t *testing.T) {
 	})
 }
 
+type fakeSubmitRexAPI struct {
+	*fakeRexAPI
+	submitted    []string
+	submitErr    error
+	onSendSubmit func(blockID, text string)
+}
+
+func (f *fakeSubmitRexAPI) SendSubmit(_ context.Context, blockID, _, text string) error {
+	f.mu.Lock()
+	f.submitted = append(f.submitted, text)
+	err := f.submitErr
+	f.mu.Unlock()
+	if f.onSendSubmit != nil {
+		f.onSendSubmit(blockID, text)
+	}
+	return err
+}
+
+func (f *fakeSubmitRexAPI) submittedTexts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.submitted...)
+}
+
+func TestTerminalSendSubmit(t *testing.T) {
+	t.Run("Given a rex that supports --submit / When injected / Then SendSubmit runs without SubmitDelayMS or SendKey and BeforeSubmit and waiter are armed before it returns", func(t *testing.T) {
+		f := &fakeSubmitRexAPI{fakeRexAPI: newFakeRexAPI()}
+		f.screen = func() string { return "❯ stuck" }
+		var events []string
+		var slept []time.Duration
+		term := NewTerminal(f, TerminalOptions{
+			SubmitDelayMS:  1200,
+			SubmitVerifyMS: 5000,
+			Log:            func(string) {},
+			Sleep:          func(d time.Duration) { slept = append(slept, d) },
+			BeforeSubmit: func(string) func(bool) {
+				events = append(events, "before")
+				return func(ok bool) {
+					if ok {
+						events = append(events, "finish:ok")
+					} else {
+						events = append(events, "finish:fail")
+					}
+				}
+			},
+		})
+		f.onSendSubmit = func(blockID, _ string) {
+			events = append(events, "submit")
+			term.NotifyState(blockID, "working")
+		}
+		r, err := term.Inject(context.Background(), fakeBlock, fakeSession, "hello")
+		if err != nil || !r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if len(f.submittedTexts()) != 1 || f.submittedTexts()[0] != "hello" {
+			t.Fatalf("submitted = %v", f.submittedTexts())
+		}
+		if len(f.sentTexts()) != 0 || len(f.pressed()) != 0 || len(slept) != 0 {
+			t.Fatalf("unexpected fallback: sent=%v keys=%v slept=%v", f.sentTexts(), f.pressed(), slept)
+		}
+		if joinItems(events) != "before, submit, finish:ok" {
+			t.Fatalf("events = %v", events)
+		}
+	})
+	t.Run("Given a rex without --submit / When injected twice / Then the first falls back to Send+Sleep+SendKey with clean BeforeSubmit and the second skips SendSubmit", func(t *testing.T) {
+		f := &fakeSubmitRexAPI{fakeRexAPI: newFakeRexAPI(), submitErr: ErrSubmitUnsupported}
+		var events []string
+		var slept []time.Duration
+		var logs []string
+		term := NewTerminal(f, TerminalOptions{
+			SubmitDelayMS:  1200,
+			SubmitVerifyMS: 5000,
+			Log:            func(m string) { logs = append(logs, m) },
+			Sleep: func(d time.Duration) {
+				slept = append(slept, d)
+				events = append(events, "sleep")
+			},
+			BeforeSubmit: func(string) func(bool) {
+				events = append(events, "before")
+				return func(ok bool) {
+					if ok {
+						events = append(events, "finish:ok")
+					} else {
+						events = append(events, "finish:cancel")
+					}
+				}
+			},
+		})
+		f.onSend = func(string) { events = append(events, "send") }
+		f.onKey = func(blockID, _ string) {
+			events = append(events, "key")
+			term.NotifyState(blockID, "working")
+		}
+		for _, text := range []string{"first", "second"} {
+			if r, err := term.Inject(context.Background(), fakeBlock, fakeSession, text); err != nil || !r.OK {
+				t.Fatalf("%s: %+v %v", text, r, err)
+			}
+		}
+		if len(f.submittedTexts()) != 1 {
+			t.Fatalf("expected SendSubmit probed once, got %v", f.submittedTexts())
+		}
+		if joinItems(f.sentTexts()) != "first, second" || joinItems(f.pressed()) != "enter, enter" {
+			t.Fatalf("sent=%v keys=%v", f.sentTexts(), f.pressed())
+		}
+		if len(slept) != 2 || slept[0] != 1200*time.Millisecond || len(logs) != 1 {
+			t.Fatalf("slept=%v logs=%v", slept, logs)
+		}
+		if joinItems(events) != "before, finish:cancel, send, sleep, before, key, finish:ok, send, sleep, before, key, finish:ok" {
+			t.Fatalf("events = %v", events)
+		}
+	})
+	t.Run("Given a TUI that drops Enter after --submit / When injected / Then attempt two sleeps and presses SendKey without re-pasting text", func(t *testing.T) {
+		f := &fakeSubmitRexAPI{fakeRexAPI: newFakeRexAPI()}
+		screen := "❯ hello stuck"
+		f.screen = func() string { return screen }
+		var slept []time.Duration
+		term := NewTerminal(f, TerminalOptions{
+			SubmitDelayMS:  1200,
+			SubmitVerifyMS: 30,
+			Log:            func(string) {},
+			Sleep:          func(d time.Duration) { slept = append(slept, d) },
+		})
+		f.onKey = func(_, key string) {
+			if key == "enter" {
+				screen = "done"
+			}
+		}
+		if r, err := term.Inject(context.Background(), fakeBlock, fakeSession, "hello stuck"); err != nil || !r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if len(f.submittedTexts()) != 1 || len(f.sentTexts()) != 0 || joinItems(f.pressed()) != "enter" {
+			t.Fatalf("submitted=%v sent=%v keys=%v", f.submittedTexts(), f.sentTexts(), f.pressed())
+		}
+		if len(slept) != 1 || slept[0] != 1200*time.Millisecond {
+			t.Fatalf("slept=%v", slept)
+		}
+	})
+	t.Run("Given SendSubmit failing with a real error / When injected / Then it fails without falling back to Send and keeps --submit enabled", func(t *testing.T) {
+		f := &fakeSubmitRexAPI{fakeRexAPI: newFakeRexAPI(), submitErr: errors.New("rex timeout")}
+		var finished []bool
+		term := NewTerminal(f, TerminalOptions{
+			SubmitDelayMS:  1200,
+			SubmitVerifyMS: 30,
+			Log:            func(string) {},
+			BeforeSubmit: func(string) func(bool) {
+				return func(ok bool) { finished = append(finished, ok) }
+			},
+		})
+		if r, err := term.Inject(context.Background(), fakeBlock, fakeSession, "first"); err == nil || err.Error() != "rex timeout" || r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if len(f.sentTexts()) != 0 || len(finished) != 1 || finished[0] {
+			t.Fatalf("sent=%v finished=%v", f.sentTexts(), finished)
+		}
+		f.submitErr = nil
+		f.onSendSubmit = func(blockID, _ string) { term.NotifyState(blockID, "working") }
+		if r, err := term.Inject(context.Background(), fakeBlock, fakeSession, "second"); err != nil || !r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if len(f.submittedTexts()) != 2 {
+			t.Fatalf("expected second injection to still use SendSubmit, got %v", f.submittedTexts())
+		}
+	})
+}
+
 func TestTerminalWorkspace(t *testing.T) {
 	t.Run("Given a tab / When asked for its workspace / Then the nearest directory with .git, labelled by its basename", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "repo")

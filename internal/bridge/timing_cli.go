@@ -58,3 +58,14 @@ func (c tracedCLI) SendKey(ctx context.Context, blockID, sessionID, key string) 
 	_, err := recordCall(ctx, "send-key", func() (struct{}, error) { return struct{}{}, c.RexCLI.SendKey(ctx, blockID, sessionID, key) })
 	return err
 }
+
+// tracedSubmitCLI wraps a CLI that also implements rex.Submitter without exposing Submitter on CLIs that do not.
+type tracedSubmitCLI struct {
+	tracedCLI
+	sub rex.Submitter
+}
+
+func (c tracedSubmitCLI) SendSubmit(ctx context.Context, blockID, sessionID, text string) error {
+	_, err := recordCall(ctx, "send-submit", func() (struct{}, error) { return struct{}{}, c.sub.SendSubmit(ctx, blockID, sessionID, text) })
+	return err
+}

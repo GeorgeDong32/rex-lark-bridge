@@ -157,4 +157,40 @@ func TestTiming(t *testing.T) {
 			t.Fatalf("round1(1.26) = %v, want 1.3", got)
 		}
 	})
+	t.Run("Given timing is on / When TracedCLI wraps a CLI with or without Submitter / Then Submitter is preserved and SendSubmit is recorded as rex:send-submit", func(t *testing.T) {
+		prevTiming, prevOut := timing, timingOut
+		var buf bytes.Buffer
+		timing, timingOut = true, &buf
+		defer func() { timing, timingOut = prevTiming, prevOut }()
+
+		plain := newFakeRex()
+		if _, ok := TracedCLI(plain).(rex.Submitter); ok {
+			t.Fatal("TracedCLI must not add Submitter to a CLI that does not implement it")
+		}
+		withSubmit := &submitFakeRex{fakeRex: newFakeRex()}
+		wrapped := TracedCLI(withSubmit)
+		sub, ok := wrapped.(rex.Submitter)
+		if !ok {
+			t.Fatal("TracedCLI must preserve Submitter when the underlying CLI implements it")
+		}
+		tr := newTrace("inbound")
+		ctx := withTrace(context.Background(), tr)
+		if err := sub.SendSubmit(ctx, testBlock, testSession, "hi"); err != nil {
+			t.Fatal(err)
+		}
+		tr.end(nil)
+		if !withSubmit.called || !strings.Contains(buf.String(), `"name":"rex:send-submit"`) {
+			t.Fatalf("called=%v out=%q", withSubmit.called, buf.String())
+		}
+	})
+}
+
+type submitFakeRex struct {
+	*fakeRex
+	called bool
+}
+
+func (s *submitFakeRex) SendSubmit(context.Context, string, string, string) error {
+	s.called = true
+	return nil
 }

@@ -26,7 +26,11 @@ func TracedCLI(cli RexCLI) RexCLI {
 	if !timing {
 		return cli
 	}
-	return tracedCLI{cli}
+	t := tracedCLI{cli}
+	if sub, ok := cli.(rex.Submitter); ok {
+		return tracedSubmitCLI{tracedCLI: t, sub: sub}
+	}
+	return t
 }
 
 // NewTrace starts a timing trace of a path a person waits on, when REX_LARK_TIMING=1; otherwise nil, which

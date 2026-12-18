@@ -177,6 +177,31 @@ func (c *Cli) Send(ctx context.Context, blockID, sessionID, text string) error {
 	return err
 }
 
+// SendSubmit sends text and Enter in one atomic write (`rex send --submit`). Older `rex` binaries that do not
+// recognise `--submit` return ErrSubmitUnsupported so the caller can fall back to Send + delay + SendKey.
+func (c *Cli) SendSubmit(ctx context.Context, blockID, sessionID, text string) error {
+	_, err := c.Run(ctx, []string{"send", "--submit", "-b", blockID, "-s", sessionID, "--", text})
+	if err != nil && isUnknownSubmitFlag(err) {
+		return ErrSubmitUnsupported
+	}
+	return err
+}
+
+func isUnknownSubmitFlag(err error) bool {
+	var ce *CliError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	s := strings.ToLower(ce.Stderr)
+	if !strings.Contains(s, "--submit") {
+		return false
+	}
+	return strings.Contains(s, "unknown flag") ||
+		strings.Contains(s, "unknown option") ||
+		strings.Contains(s, "unexpected argument") ||
+		strings.Contains(s, "flag provided but not defined")
+}
+
 func (c *Cli) SendKey(ctx context.Context, blockID, sessionID, key string) error {
 	_, err := c.Run(ctx, []string{"send-key", "-b", blockID, "-s", sessionID, key})
 	return err
