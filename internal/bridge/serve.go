@@ -74,14 +74,26 @@ func Serve(ctx context.Context, deps ServeDeps, watch bool) (*Served, error) {
 	server, err := StartLocalServer(ServerOptions{
 		SockPath: deps.SockPath,
 		Status: func(ctx context.Context) StatusResponse {
+			var tr *trace
+			if timing {
+				tr = newTrace("bridge-status")
+				defer tr.end(nil)
+			}
 			go bridge.WarmChatLabels(context.WithoutCancel(ctx))
 			bindings, _ := deps.DB.ListBindings(ctx)
+			tr.mark("bindings")
 			rss := CurrentRSS()
+			tr.mark("rss")
 			up := bridge.RexEventsConnected()
+			streams := bridge.StreamStatuses()
+			tr.mark("streams")
+			labels := bridge.ChatLabels()
+			health := bridge.TransportHealth()
+			tr.mark("labels+health")
 			return StatusResponse{
 				StartedAt: startedAt, Bindings: len(bindings), BotName: botName, Profiles: deps.Identity,
-				Streams: bridge.StreamStatuses(), ChatLabels: bridge.ChatLabels(), RSSBytes: &rss, RexEventsConnected: &up,
-				Health: bridge.TransportHealth(),
+				Streams: streams, ChatLabels: labels, RSSBytes: &rss, RexEventsConnected: &up,
+				Health: health,
 			}
 		},
 		Monitor: func(ctx context.Context, on bool) (*MonitorBroadcast, error) { return bridge.SetMonitor(ctx, on) },

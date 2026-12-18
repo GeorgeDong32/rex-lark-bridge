@@ -115,7 +115,7 @@ func New(deps Deps) *Bridge {
 	turns := NewTurns(TurnOptions{RemoteTurnWindowMS: deps.Config.RemoteTurnWindowMS, DoneSuppressAfterReplyMS: deps.Config.DoneSuppressAfterReplyMS, Now: deps.Now})
 	b := &Bridge{
 		deps:        deps,
-		terminal:    rex.NewTerminal(deps.CLI, rex.TerminalOptions{SubmitDelayMS: deps.Config.SubmitDelayMS, SubmitVerifyMS: deps.Config.SubmitVerifyMS, BeforeSubmit: turns.Injected, Log: deps.Log}),
+		terminal:    rex.NewTerminal(TracedCLI(deps.CLI), rex.TerminalOptions{SubmitDelayMS: deps.Config.SubmitDelayMS, SubmitVerifyMS: deps.Config.SubmitVerifyMS, BeforeSubmit: turns.Injected, Log: deps.Log}),
 		turns:       turns,
 		streams:     NewStreamRegistry(),
 		now:         deps.Now,
@@ -192,18 +192,47 @@ func notifyStatesHas(states []string, state string) bool {
 	return false
 }
 
-// parseISO reads a status record's `updated_at` the way `Date.parse` did: zero when it cannot.
-func parseISO(s string) int64 {
+func parseISOTime(s string) (time.Time, bool) {
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.UnixMilli()
+			return t, true
 		}
+	}
+	return time.Time{}, false
+}
+
+// parseISO reads a status record's `updated_at` the way `Date.parse` did: zero when it cannot.
+func parseISO(s string) int64 {
+	if t, ok := parseISOTime(s); ok {
+		return t.UnixMilli()
 	}
 	return 0
 }
 
+// streamLagMS: how long after Rex stamped the record the bridge saw it, or -1 when timing is off or the
+// stamp cannot be read. The stamps come from the same clock, so this is the event stream's own latency.
+func streamLagMS(updatedAt string, arrivedAt time.Time) float64 {
+	if !timing {
+		return -1
+	}
+	t, ok := parseISOTime(updatedAt)
+	if !ok {
+		return -1
+	}
+	return round1(ms(arrivedAt.Sub(t)))
+}
+
 func (b *Bridge) handleStatus(ctx context.Context, sessionID, blockID, state string, record rex.StatusRecord, reason string) error {
 	dbst, cfg, log := b.deps.DB, b.deps.Config, b.deps.Log
+	var arrivedAt time.Time
+	var tr *trace
+	if timing {
+		arrivedAt = time.Now()
+		tr = newTrace("status-event")
+		defer func() {
+			tr.end(map[string]any{"state": state, "reason": reason, "block": rex.ShortID(blockID), "stream_lag_ms": streamLagMS(record.UpdatedAt, arrivedAt)})
+		}()
+	}
 	b.terminal.NotifyState(blockID, state)
 	bindings, err := dbst.ListBindingsByBlock(ctx, blockID)
 	if err != nil {
@@ -219,6 +248,7 @@ func (b *Bridge) handleStatus(ctx context.Context, sessionID, blockID, state str
 	if err := dbst.BlockStateUpsert(ctx, db.BlockState{BlockID: blockID, SessionID: sessionID, LastState: &state, LastStatusAt: &record.UpdatedAt}); err != nil {
 		return err
 	}
+	tr.mark("db")
 	if state != "blocked" {
 		b.queue.CancelBlocked(blockID)
 	}
@@ -241,6 +271,7 @@ func (b *Bridge) handleStatus(ctx context.Context, sessionID, blockID, state str
 		Msg:       record.Msg,
 		UpdatedAt: record.UpdatedAt,
 		Reason:    reason,
+		Arrived:   arrivedAt,
 	})
 	return nil
 }
@@ -441,6 +472,17 @@ func (b *Bridge) Resync(ctx context.Context) error {
 func (b *Bridge) deliver(ev StatusEvent) error {
 	ctx := context.Background()
 	dbst, cfg, log := b.deps.DB, b.deps.Config, b.deps.Log
+	var tr *trace
+	if timing {
+		tr = newTrace("deliver")
+		defer func() { tr.end(map[string]any{"state": ev.State, "reason": ev.Reason}) }()
+		ctx = withTrace(ctx, tr)
+		if !ev.Arrived.IsZero() {
+			// The trace starts when the event arrived, so the queue's wait is the first segment.
+			tr.started = ev.Arrived
+			tr.mark("queue-wait")
+		}
+	}
 	binding, _ := dbst.BindingByBlock(ctx, ev.BlockID)
 	if binding == nil {
 		return nil
@@ -466,8 +508,10 @@ func (b *Bridge) deliver(ev StatusEvent) error {
 		log(fmt.Sprintf("[%s] %s；%s 发到最新绑定的渠道 %s", rex.ShortID(ev.BlockID), errText, ev.State, chatLabel(ctx, transport, target.ChatID)))
 	}
 	workspace := labelOr(binding.Label, filepath.Base(binding.Path))
+	tr.mark("binding")
 	if ev.State != "done" {
 		raw := b.terminal.Screen(ctx, ev.BlockID, ev.SessionID)
+		tr.mark("capture")
 		pending, _ := dbst.PendingBinds(ctx)
 		codes := make([]string, len(pending))
 		for i, p := range pending {
@@ -483,6 +527,7 @@ func (b *Bridge) deliver(ev StatusEvent) error {
 			BlockLabel: b.tabName(ctx, ev.BlockID, ev.SessionID), BlockID: rex.ShortID(ev.BlockID),
 			Tail: tail.Lines, Omitted: tail.Omitted, HostLabel: cfg.HostLabel, Time: FormatTime(ev.UpdatedAt, ""),
 		})
+		tr.mark("card")
 		logLine := fmt.Sprintf("已发送 %s → %s（%s，%s）", ev.State, target.ChatID, rex.ShortID(ev.BlockID), ev.Reason)
 		if postErr := transport.PostCard(ctx, target.ChatID, spec, ""); postErr != nil {
 			specJSON, err := json.Marshal(spec)
@@ -500,18 +545,25 @@ func (b *Bridge) deliver(ev StatusEvent) error {
 			log(fmt.Sprintf("[%s] %s 卡片未发出，已排队补发：%v", rex.ShortID(ev.BlockID), ev.State, postErr))
 			return nil
 		}
+		tr.mark("post")
 		log(logLine)
-		return dbst.MarkNotified(ctx, ev.BlockID, ev.UpdatedAt)
+		err := dbst.MarkNotified(ctx, ev.BlockID, ev.UpdatedAt)
+		tr.mark("mark-notified")
+		return err
 	}
 	spec := NoticeCard(NoticeCardInput{
 		Provenance: Provenance{Workspace: workspace, BlockLabel: b.tabName(ctx, ev.BlockID, ev.SessionID), BlockID: rex.ShortID(ev.BlockID), HostLabel: cfg.HostLabel, Time: FormatTime(ev.UpdatedAt, "")},
 		Emoji:      "✅", Text: "Done",
 	})
+	tr.mark("card")
 	if err := transport.PostCard(ctx, target.ChatID, spec, ""); err != nil {
 		return err
 	}
+	tr.mark("post")
 	log(fmt.Sprintf("已发送 done → %s（%s，%s）", target.ChatID, rex.ShortID(ev.BlockID), ev.Reason))
-	return dbst.MarkNotified(ctx, ev.BlockID, ev.UpdatedAt)
+	err := dbst.MarkNotified(ctx, ev.BlockID, ev.UpdatedAt)
+	tr.mark("mark-notified")
+	return err
 }
 
 func monitorOn(ctx context.Context, store *Store) bool {
@@ -792,6 +844,12 @@ func (b *Bridge) onInbound(ctx context.Context, profile string, msg *lark.Inboun
 
 func (b *Bridge) routeInbound(ctx context.Context, profile string, msg *lark.InboundMessage, transport Transport) error {
 	dbst, log := b.deps.DB, b.deps.Log
+	var tr *trace
+	if timing {
+		tr = newTrace("inbound")
+		defer func() { tr.end(map[string]any{"profile": profile, "has_resources": len(msg.Resources) > 0}) }()
+		ctx = withTrace(ctx, tr)
+	}
 	if msg.AuthorIsMe {
 		return nil
 	}
@@ -835,7 +893,9 @@ func (b *Bridge) routeInbound(ctx context.Context, profile string, msg *lark.Inb
 		return nil
 	}
 	b.setMark(profileKey(profile, msg.ChatID), inboundMark{messageID: msg.MessageID, at: b.now()})
+	tr.mark("lookup")
 	files := b.fetchFiles(ctx, profile, msg, refs)
+	tr.mark("fetch")
 	body := text
 	if body == "" {
 		if len(files) > 0 {
@@ -856,12 +916,16 @@ func (b *Bridge) routeInbound(ctx context.Context, profile string, msg *lark.Inb
 	if len(siblings) > 1 {
 		channel = chatLabel(ctx, transport, msg.ChatID)
 	}
+	tr.mark("siblings")
 	result, err := b.InjectText(ctx, *binding.BlockID, *binding.SessionID, b.renderInbound(msg.AuthorName, body, channel))
+	tr.mark("inject")
 	if err != nil {
 		return err
 	}
 	if result.OK {
-		return transport.React(ctx, msg.ChatID, msg.MessageID, DeliveredReaction)
+		err = transport.React(ctx, msg.ChatID, msg.MessageID, DeliveredReaction)
+		tr.mark("react")
+		return err
 	}
 	if err := transport.PostText(ctx, msg.ChatID, "注入失败："+result.Reason, msg.ReplyTo); err != nil {
 		return err

@@ -943,6 +943,9 @@ func cmdSkillInstall(args []string, out *output) int {
 }
 
 func cmdStatus(ctx context.Context, out *output) int {
+	tr := bridge.NewTrace("status")
+	ctx = bridge.WithTrace(ctx, tr)
+	defer bridge.End(tr, nil)
 	cfg, ok := loadConfig(out)
 	if !ok {
 		return 1
@@ -952,6 +955,7 @@ func cmdStatus(ctx context.Context, out *output) int {
 		return 1
 	}
 	defer store.Close()
+	bridge.Mark(tr, "config+open")
 	rexBin, rexBinError := "", ""
 	if bin, err := resolveRexBin(cfg); err != nil {
 		rexBinError = err.Error()
@@ -959,6 +963,7 @@ func cmdStatus(ctx context.Context, out *output) int {
 		rexBin = bin
 	}
 	live, _ := bridge.NewClient(config.SockPath(), 0).Status(ctx)
+	bridge.Mark(tr, "socket-status")
 	fmt.Fprintln(out.stdout, bridgeStatus(live))
 	bindings, err := store.ListBindings(ctx)
 	if err != nil {
@@ -970,6 +975,7 @@ func cmdStatus(ctx context.Context, out *output) int {
 		fmt.Fprintln(out.stderr, err.Error())
 		return 1
 	}
+	bridge.Mark(tr, "channel-names")
 	homes := map[string]bool{}
 	homeChats, _ := store.HomeChatIDs(ctx)
 	for _, chatID := range homeChats {
@@ -979,6 +985,7 @@ func cmdStatus(ctx context.Context, out *output) int {
 	fmt.Fprintln(out.stdout, bridge.LocalStatus(ctx, store, bridge.LocalStatusExtra{
 		RexBin: orString(rexBin, "不可用："+rexBinError), Credentials: hasCreds, Profiles: knownProfiles(), ChatNames: names, Homes: homes, Streams: streamsOf(live),
 	}, nowMS()))
+	bridge.Mark(tr, "local-status")
 	var tabs []db.Binding
 	seen := map[string]bool{}
 	for _, b := range bindings {
@@ -989,10 +996,11 @@ func cmdStatus(ctx context.Context, out *output) int {
 	}
 	if len(tabs) > 0 && rexBin != "" {
 		fmt.Fprintln(out.stdout, "终端现状：")
-		for _, l := range bridge.LiveBindings(ctx, &rex.Cli{Bin: rexBin}, tabs) {
+		for _, l := range bridge.LiveBindings(ctx, bridge.TracedCLI(&rex.Cli{Bin: rexBin}), tabs) {
 			fmt.Fprintln(out.stdout, bridge.FormatLiveBinding(l))
 		}
 	}
+	bridge.Mark(tr, "live-bindings")
 	return 0
 }
 

@@ -15,6 +15,9 @@ type StatusEvent struct {
 	Msg       string
 	UpdatedAt string
 	Reason    string
+	// Arrived is when the bridge first saw this status, as the delivery's trace starts there: the queue's
+	// wait is part of what a person waits. Zero unless timing is on.
+	Arrived time.Time
 }
 
 type pendingEvent struct {

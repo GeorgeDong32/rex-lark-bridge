@@ -85,6 +85,8 @@ func startFakeFeishu(t *testing.T) *fakeFeishu {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", f.serveWs)
+	mux.HandleFunc("/__push", f.servePush)
+	mux.HandleFunc("/__resource", f.serveResource)
 	mux.HandleFunc("/", f.serveRest)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ConnState: func(c net.Conn, state http.ConnState) {
 		switch state {
@@ -306,6 +308,44 @@ func (f *fakeFeishu) serveRest(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeFeishu) clientConfig() map[string]any {
 	return map[string]any{"PingInterval": f.pingMS / 1000, "ReconnectCount": -1, "ReconnectInterval": 1, "ReconnectNonce": 0}
+}
+
+// servePush: `POST /__push` with an event as JSON body pushes it over the long connection, so a process
+// outside this one (a replay driving the real binary) can make Feishu deliver a message.
+func (f *fakeFeishu) servePush(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var event any
+	if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	f.push(event)
+	writeJSON(w, 200, map[string]any{"pushed": f.wsConnections()})
+}
+
+// serveResource: `POST /__resource {key, data(base64)}` registers a downloadable resource, for a replay
+// that needs an attachment of a given size.
+func (f *fakeFeishu) serveResource(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Key  string `json:"key"`
+		Data string `json:"data"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(body.Data)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.resources[body.Key] = fakeResource{contentType: "text/plain", data: data}
+	f.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

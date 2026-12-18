@@ -21,6 +21,30 @@ type StreamStatus struct {
 	Dropped   int64   `json:"dropped"`
 }
 
+// TracedCLI wraps a CLI so `rex` calls under a traced context are recorded; without one it is `cli` itself.
+func TracedCLI(cli RexCLI) RexCLI {
+	if !timing {
+		return cli
+	}
+	return tracedCLI{cli}
+}
+
+// NewTrace starts a timing trace of a path a person waits on, when REX_LARK_TIMING=1; otherwise nil, which
+// every trace method accepts. `End` prints it as one `TIMING` JSON line to stderr.
+func NewTrace(path string) *Trace { return newTrace(path) }
+
+// Trace is what NewTrace started; nil when timing is off.
+type Trace = trace
+
+// WithTrace carries the trace so `rex` calls made under the context are recorded.
+func WithTrace(ctx context.Context, t *Trace) context.Context { return withTrace(ctx, t) }
+
+// Mark closes the segment named `name` at this moment.
+func Mark(t *Trace, name string) { t.mark(name) }
+
+// End prints the trace with `extra` fields.
+func End(t *Trace, extra map[string]any) { t.end(extra) }
+
 func chatName(b db.Binding, names map[string]string) string {
 	if name, ok := names[b.ChatID]; ok && name != "" {
 		return name + "（" + b.ChatID + "）"
