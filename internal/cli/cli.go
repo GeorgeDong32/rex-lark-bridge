@@ -955,6 +955,11 @@ func cmdStatus(ctx context.Context, out *output) int {
 		return 1
 	}
 	defer store.Close()
+	bindings, err := store.ListBindings(ctx)
+	if err != nil {
+		fmt.Fprintln(out.stderr, err.Error())
+		return 1
+	}
 	bridge.Mark(tr, "config+open")
 	rexBin, rexBinError := "", ""
 	if bin, err := resolveRexBin(cfg); err != nil {
@@ -962,16 +967,37 @@ func cmdStatus(ctx context.Context, out *output) int {
 	} else {
 		rexBin = bin
 	}
+	var tabs []db.Binding
+	seen := map[string]bool{}
+	for _, b := range bindings {
+		if !b.IsStream() && !seen[b.Block()] {
+			seen[b.Block()] = true
+			tabs = append(tabs, b)
+		}
+	}
+	var liveTabs []bridge.LiveBinding
+	var liveDone chan struct{}
+	liveCtx, cancelLive := context.WithCancel(ctx)
+	defer cancelLive()
+	if len(tabs) > 0 && rexBin != "" {
+		liveDone = make(chan struct{})
+		go func() {
+			defer close(liveDone)
+			liveTabs = bridge.LiveBindings(liveCtx, bridge.TracedCLI(&rex.Cli{Bin: rexBin}), tabs)
+		}()
+	}
+	waitLive := func() {
+		if liveDone != nil {
+			<-liveDone
+		}
+	}
 	live, _ := bridge.NewClient(config.SockPath(), 0).Status(ctx)
 	bridge.Mark(tr, "socket-status")
 	fmt.Fprintln(out.stdout, bridgeStatus(live))
-	bindings, err := store.ListBindings(ctx)
-	if err != nil {
-		fmt.Fprintln(out.stderr, err.Error())
-		return 1
-	}
 	names, err := channelNames(ctx, bindings, labelsOf(live))
 	if err != nil {
+		cancelLive()
+		waitLive()
 		fmt.Fprintln(out.stderr, err.Error())
 		return 1
 	}
@@ -986,17 +1012,10 @@ func cmdStatus(ctx context.Context, out *output) int {
 		RexBin: orString(rexBin, "不可用："+rexBinError), Credentials: hasCreds, Profiles: knownProfiles(), ChatNames: names, Homes: homes, Streams: streamsOf(live),
 	}, nowMS()))
 	bridge.Mark(tr, "local-status")
-	var tabs []db.Binding
-	seen := map[string]bool{}
-	for _, b := range bindings {
-		if !b.IsStream() && !seen[b.Block()] {
-			seen[b.Block()] = true
-			tabs = append(tabs, b)
-		}
-	}
-	if len(tabs) > 0 && rexBin != "" {
+	waitLive()
+	if len(liveTabs) > 0 {
 		fmt.Fprintln(out.stdout, "终端现状：")
-		for _, l := range bridge.LiveBindings(ctx, bridge.TracedCLI(&rex.Cli{Bin: rexBin}), tabs) {
+		for _, l := range liveTabs {
 			fmt.Fprintln(out.stdout, bridge.FormatLiveBinding(l))
 		}
 	}

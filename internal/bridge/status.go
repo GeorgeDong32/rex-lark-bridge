@@ -197,36 +197,45 @@ func LiveBindings(ctx context.Context, cli RexCLI, bindings []db.Binding) []Live
 		go func(i int, b db.Binding) {
 			defer wg.Done()
 			blockID, sessionID := *b.BlockID, *b.SessionID
-			out[i] = LiveBinding{Kind: "gone", Who: fmt.Sprintf("%s · %s · 终端 %s", b.Profile, labelOr(b.Label, b.Path), rex.ShortID(blockID))}
-			info, err := cli.InspectBlock(ctx, blockID, sessionID)
-			if err != nil || info == nil {
-				if err != nil {
-					out[i] = LiveBinding{Kind: "failed", Who: out[i].Who, Message: err.Error()}
-				}
+			who := fmt.Sprintf("%s · %s · 终端 %s", b.Profile, labelOr(b.Label, b.Path), rex.ShortID(blockID))
+			out[i] = LiveBinding{Kind: "gone", Who: who}
+			var (
+				info       *rex.InspectResult
+				status     *rex.ProgramStatus
+				inspectErr error
+				statusErr  error
+				g          sync.WaitGroup
+			)
+			g.Add(2)
+			go func() { defer g.Done(); info, inspectErr = cli.InspectBlock(ctx, blockID, sessionID) }()
+			go func() { defer g.Done(); status, statusErr = cli.ProgramStatus(ctx, blockID, sessionID) }()
+			g.Wait()
+			if info == nil && inspectErr == nil {
 				return
 			}
-			var status *rex.ProgramStatus
-			var proc *rex.ProcessInfo
-			var errs = make([]error, 2)
-			var g sync.WaitGroup
-			g.Add(2)
-			go func() { defer g.Done(); status, errs[0] = cli.ProgramStatus(ctx, blockID, sessionID) }()
-			go func() { defer g.Done(); proc, errs[1] = cli.BlockProcess(ctx, blockID, sessionID) }()
-			g.Wait()
-			for _, e := range errs {
-				if e != nil {
-					out[i] = LiveBinding{Kind: "failed", Who: out[i].Who, Message: e.Error()}
-					return
-				}
+			if inspectErr != nil {
+				out[i] = LiveBinding{Kind: "failed", Who: who, Message: inspectErr.Error()}
+				return
 			}
-			live := LiveBinding{Kind: "live", Who: out[i].Who}
+			if statusErr != nil {
+				out[i] = LiveBinding{Kind: "failed", Who: who, Message: statusErr.Error()}
+				return
+			}
+			live := LiveBinding{Kind: "live", Who: who}
 			root := rex.RootRecord(status.Records)
 			if root != nil && root.App != "" {
 				live.App = root.App
-			} else if proc.Foreground != nil && proc.Foreground.Name != "" {
-				live.App = proc.Foreground.Name
 			} else {
-				live.App = "shell"
+				proc, err := cli.BlockProcess(ctx, blockID, sessionID)
+				if err != nil {
+					out[i] = LiveBinding{Kind: "failed", Who: who, Message: err.Error()}
+					return
+				}
+				if proc.Foreground != nil && proc.Foreground.Name != "" {
+					live.App = proc.Foreground.Name
+				} else {
+					live.App = "shell"
+				}
 			}
 			if root != nil {
 				live.State = root.State

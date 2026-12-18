@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -463,6 +464,58 @@ func TestCLIAgainstBridge(t *testing.T) {
 		help := cli(t, nil, "--help")
 		if help.code != 0 || !strings.Contains(help.outText(), "launchd.log") || strings.Contains(help.outText(), "Library/Logs") {
 			t.Fatalf("%d %q", help.code, help.out)
+		}
+	})
+	t.Run("Given a bridge whose status call takes a moment / When rex-lark status runs / Then live terminal checks start while the socket status is still in flight", func(t *testing.T) {
+		home, err := os.MkdirTemp("", "rlb-cli-status-overlap-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(home) })
+		t.Setenv("REX_LARK_HOME", home)
+		t.Setenv("REX_BIN_DIR", home)
+		t.Setenv("LARK_APP_ID", "")
+		t.Setenv("LARK_APP_SECRET", "")
+		marker := filepath.Join(home, "rex-started")
+		stub := "#!/bin/sh\n: > '" + marker + "'\n" + strings.TrimPrefix(rexStub, "#!/bin/sh\n")
+		if err := os.WriteFile(filepath.Join(home, "rex"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		store, err := db.Open(config.DBPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bound, err := store.Bind(context.Background(), tab(cChat)); err != nil || !bound.OK {
+			t.Fatalf("%+v %v", bound, err)
+		}
+		store.Close()
+
+		var overlapped atomic.Bool
+		srv, err := bridge.StartLocalServer(bridge.ServerOptions{
+			SockPath: config.SockPath(),
+			Status: func(ctx context.Context) bridge.StatusResponse {
+				deadline := time.Now().Add(500 * time.Millisecond)
+				for time.Now().Before(deadline) {
+					if _, err := os.Stat(marker); err == nil {
+						overlapped.Store(true)
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				return bridge.StatusResponse{StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Bindings: 1}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(srv.Stop)
+
+		r := cli(t, nil, "status")
+		if r.code != 0 || !strings.Contains(r.outText(), "终端现状：") {
+			t.Fatalf("%d %q %q", r.code, r.out, r.err)
+		}
+		if !overlapped.Load() {
+			t.Fatal("LiveBindings did not start while socket-status was in flight")
 		}
 	})
 	t.Run("Given a tab with two channels / When reply names --to / Then it reaches the bridge; a bad --to is the bridge's refusal, not 'bridge down'", func(t *testing.T) {

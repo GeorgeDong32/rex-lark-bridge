@@ -441,6 +441,80 @@ func TestLiveBindings(t *testing.T) {
 			t.Fatalf("%+v", live[0])
 		}
 	})
+	t.Run("Given a tab that reports its 7501 app / When asked what runs there / Then inspect and status run together and process is skipped", func(t *testing.T) {
+		store, err := db.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		bindForStatus(t, ctx, store, "rex", "oc_1", "111", "agent")
+		cli := newFakeRex()
+		var entered atomic.Int32
+		bothIn := make(chan struct{})
+		barrier := func() {
+			if entered.Add(1) == 2 {
+				close(bothIn)
+			}
+			select {
+			case <-bothIn:
+			case <-time.After(500 * time.Millisecond):
+				t.Errorf("only %d of inspect and status were in flight at once", entered.Load())
+			}
+		}
+		cli.inspect = func(b string) *rex.InspectResult {
+			barrier()
+			return &rex.InspectResult{SessionID: statusSession, Block: rex.BlockInfo{BlockID: b, Label: "pi", Flavor: "t", WindowID: "w"}}
+		}
+		cli.status = func(string) *rex.ProgramStatus {
+			barrier()
+			return &rex.ProgramStatus{Records: []rex.StatusRecord{{State: "done", UpdatedAt: "now", App: "pi"}}}
+		}
+		var procCalls atomic.Int32
+		cli.process = func(string) *rex.ProcessInfo {
+			procCalls.Add(1)
+			return &rex.ProcessInfo{Foreground: &rex.ProcInfo{PID: 1, Name: "zsh", Cwd: "/repo"}}
+		}
+		bindings, _ := store.ListBindings(ctx)
+		live := LiveBindings(ctx, cli, bindings)
+		if len(live) != 1 || live[0].Kind != "live" || LiveStateText(live[0]) != "pi · done · pi" {
+			t.Fatalf("%+v", live)
+		}
+		if got := procCalls.Load(); got != 0 {
+			t.Fatalf("BlockProcess called %d times when 7501 app was already present", got)
+		}
+	})
+	t.Run("Given a tab that is gone so status fails too / When asked what runs there / Then it is still reported gone, not failed", func(t *testing.T) {
+		store, err := db.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		bindForStatus(t, ctx, store, "rex", "oc_1", "111", "gone")
+		cli := newFakeRex()
+		cli.inspect = func(string) *rex.InspectResult { return nil }
+		cli.statusErr = func(string) error { return errors.New("block not found") }
+		bindings, _ := store.ListBindings(ctx)
+		live := LiveBindings(ctx, cli, bindings)
+		if len(live) != 1 || live[0].Kind != "gone" || LiveStateText(live[0]) != "终端已关闭" {
+			t.Fatalf("%+v", live)
+		}
+	})
+	t.Run("Given a live shell tab with no 7501 app whose process call fails / When asked what runs there / Then it is reported failed", func(t *testing.T) {
+		store, err := db.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		bindForStatus(t, ctx, store, "rex", "oc_1", "111", "shell")
+		cli := newFakeRex()
+		cli.status = func(string) *rex.ProgramStatus { return &rex.ProgramStatus{} }
+		cli.processErr = func(string) error { return errors.New("process 挂了") }
+		bindings, _ := store.ListBindings(ctx)
+		live := LiveBindings(ctx, cli, bindings)
+		if len(live) != 1 || live[0].Kind != "failed" || LiveStateText(live[0]) != "查询失败 process 挂了" {
+			t.Fatalf("%+v", live)
+		}
+	})
 }
 
 func TestStatusProfiles(t *testing.T) {
