@@ -231,16 +231,14 @@ func (t *Terminal) Inject(ctx context.Context, blockID, sessionID, text string) 
 		return InjectResult{Reason: "没有可注入的文字"}, nil
 	}
 	return t.serialize(blockID, func() (result InjectResult, err error) {
-		info, err := t.api.InspectBlock(ctx, blockID, sessionID)
+		// The three reads go out together: whether the tab is there, its root record, and its foreground
+		// process. A tab that is gone makes the other two fail too, and it is still reported gone, not failed.
+		info, status, proc, err := t.inspectStatusAndProcess(ctx, blockID, sessionID)
 		if err != nil {
 			return InjectResult{}, err
 		}
 		if info == nil {
 			return InjectResult{Reason: "终端已退出", Gone: true}, nil
-		}
-		status, proc, err := t.statusAndProcess(ctx, blockID, sessionID)
-		if err != nil {
-			return InjectResult{}, err
 		}
 		root := RootRecord(status.Records)
 		fg := proc.Foreground
@@ -293,33 +291,31 @@ func (t *Terminal) Inject(ctx context.Context, blockID, sessionID, text string) 
 	})
 }
 
-func (t *Terminal) statusAndProcess(ctx context.Context, blockID, sessionID string) (*ProgramStatus, *ProcessInfo, error) {
-	type result struct {
+// inspectStatusAndProcess asks for the tab, its root record and its foreground process at once. A tab
+// `rex` does not know makes the other two fail too; that answer is the batch's, as it was when the calls
+// came one after another. Among the rest, the first call's failure is the batch's.
+func (t *Terminal) inspectStatusAndProcess(ctx context.Context, blockID, sessionID string) (*InspectResult, *ProgramStatus, *ProcessInfo, error) {
+	var (
+		info   *InspectResult
 		status *ProgramStatus
 		proc   *ProcessInfo
-		err    error
-	}
-	done := make([]result, 2)
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		s, err := t.api.ProgramStatus(ctx, blockID, sessionID)
-		done[0] = result{status: s, err: err}
-	}()
-	go func() {
-		defer wg.Done()
-		p, err := t.api.BlockProcess(ctx, blockID, sessionID)
-		done[1] = result{proc: p, err: err}
-	}()
+		errs   [3]error
+		wg     sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() { defer wg.Done(); info, errs[0] = t.api.InspectBlock(ctx, blockID, sessionID) }()
+	go func() { defer wg.Done(); status, errs[1] = t.api.ProgramStatus(ctx, blockID, sessionID) }()
+	go func() { defer wg.Done(); proc, errs[2] = t.api.BlockProcess(ctx, blockID, sessionID) }()
 	wg.Wait()
-	if done[0].err != nil {
-		return nil, nil, done[0].err
+	if info == nil && errs[0] == nil {
+		return nil, nil, nil, nil
 	}
-	if done[1].err != nil {
-		return nil, nil, done[1].err
+	for _, err := range errs {
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	return done[0].status, done[1].proc, nil
+	return info, status, proc, nil
 }
 
 // submitted: did the Enter submit? Either the 7501 root state moved (idle -> working is the usual answer

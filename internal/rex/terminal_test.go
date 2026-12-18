@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,8 +29,14 @@ type fakeRexAPI struct {
 	onSend   func(string)
 	onKey    func(blockID, key string)
 	status   func(blockID string) *ProgramStatus
-	capture  func(blockID string) (string, error)
-	process  func() *ProcessInfo
+	// statusErr, processErr: what a tab that is gone makes the other two calls answer; inspectErr: `rex`
+	// itself failing to say whether the tab is there.
+	statusErr, processErr error
+	inspectErr            error
+	// onRead: called at the start of InspectBlock, ProgramStatus and BlockProcess.
+	onRead  func()
+	capture func(blockID string) (string, error)
+	process func() *ProcessInfo
 }
 
 func newFakeRexAPI() *fakeRexAPI {
@@ -40,6 +47,12 @@ func newFakeRexAPI() *fakeRexAPI {
 }
 
 func (f *fakeRexAPI) InspectBlock(context.Context, string, string) (*InspectResult, error) {
+	if f.onRead != nil {
+		f.onRead()
+	}
+	if f.inspectErr != nil {
+		return nil, f.inspectErr
+	}
 	if !f.alive {
 		return nil, nil
 	}
@@ -47,6 +60,12 @@ func (f *fakeRexAPI) InspectBlock(context.Context, string, string) (*InspectResu
 }
 
 func (f *fakeRexAPI) ProgramStatus(_ context.Context, blockID, _ string) (*ProgramStatus, error) {
+	if f.onRead != nil {
+		f.onRead()
+	}
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
 	if f.status != nil {
 		return f.status(blockID), nil
 	}
@@ -64,6 +83,12 @@ func (f *fakeRexAPI) ProgramStatus(_ context.Context, blockID, _ string) (*Progr
 }
 
 func (f *fakeRexAPI) BlockProcess(context.Context, string, string) (*ProcessInfo, error) {
+	if f.onRead != nil {
+		f.onRead()
+	}
+	if f.processErr != nil {
+		return nil, f.processErr
+	}
 	return f.process(), nil
 }
 
@@ -99,6 +124,7 @@ func (f *fakeRexAPI) sentTexts() []string {
 	defer f.mu.Unlock()
 	return append([]string(nil), f.sent...)
 }
+
 func (f *fakeRexAPI) pressed() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -199,6 +225,47 @@ func TestTerminalInject(t *testing.T) {
 		r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi")
 		if r.OK || !r.Gone || r.Reason != "终端已退出" {
 			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("Given a tab that is gone, so that its status and process cannot be read either / When injected / Then it is still reported gone, not failed", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.alive = false
+		f.statusErr = errors.New("block not found")
+		f.processErr = errors.New("block not found")
+		r, err := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi")
+		if err != nil || r.OK || !r.Gone || r.Reason != "终端已退出" {
+			t.Fatalf("%+v %v", r, err)
+		}
+	})
+	t.Run("Given a `rex` that cannot say whether the tab is there / When injected / Then it fails, and the tab is not reported gone", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.inspectErr = errors.New("rex 挂了")
+		r, err := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi")
+		if err == nil || err.Error() != "rex 挂了" || r.Gone || r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+	})
+	t.Run("Given an injection / When the pre-send checks run / Then all three reads are in flight at once", func(t *testing.T) {
+		f := newFakeRexAPI()
+		var entered atomic.Int32
+		allIn := make(chan struct{})
+		f.onRead = func() {
+			if entered.Add(1) == 3 {
+				close(allIn)
+			}
+			select {
+			case <-allIn:
+			case <-time.After(500 * time.Millisecond):
+				t.Errorf("only %d of the three reads were in flight at once", entered.Load())
+			}
+		}
+		term := newTestTerminal(f, 5000)
+		f.onKey = func(blockID, _ string) { term.NotifyState(blockID, "working") }
+		if r, err := term.Inject(context.Background(), fakeBlock, fakeSession, "hello"); err != nil || !r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if got := entered.Load(); got != 3 {
+			t.Fatalf("expected 3 reads, got %d", got)
 		}
 	})
 	t.Run("Given two injections into one tab at once / When they run / Then the second is typed only after the first was submitted", func(t *testing.T) {
