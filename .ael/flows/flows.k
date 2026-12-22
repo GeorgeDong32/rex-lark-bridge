@@ -7,9 +7,7 @@ ael.Flow("inbound_message_to_terminal") {
     mode = "pipeline"
     trigger = ref.component("lark_transport").operation("on_message")
     steps = [
-        ael.Step(ref.component("lark_transport").operation("on_message")) {
-            action = "按 message_id 去重；handler 未注册时先挂起，最多 50 条；取回线程里的子消息。"
-        }
+        "on_message 触发：按 message_id 去重；handler 未注册时先挂起，最多 50 条；取回线程里的子消息。"
         ael.Step(ref.component("lark_events").operation("to_inbound_message")) {
             action = "按 msg_type 转成 InboundMessage：@ 替换、富文本转 Markdown、收集附件引用。"
         }
@@ -37,9 +35,7 @@ ael.Flow("stream_listen") {
     mode = "pipeline"
     trigger = ref.component("cli").operation("listen_cmd")
     steps = [
-        ael.Step(ref.component("cli").operation("listen_cmd")) {
-            action = "解析 --chat 与 --profile，经 Client.Inbound 连 GET /v1/inbound。"
-        }
+        "listen_cmd 触发：解析 --chat 与 --profile，经 Client.Inbound 连 GET /v1/inbound。"
         "GET /v1/inbound 到达 server，路由把它交给 AttachListener，结果翻译成 HTTP 状态：200 才开始流式应答"
         ael.Step(ref.component("bridge_core").operation("attach_listener")) {
             action = "会话没有绑定回 404，是终端绑定回 400，已有监听者回 409；否则挂上 sink。"
@@ -83,9 +79,7 @@ ael.Flow("agent_reply_to_chat") {
     mode = "pipeline"
     trigger = ref.component("cli").operation("agent_send")
     steps = [
-        ael.Step(ref.component("cli").operation("agent_send")) {
-            action = "把文字、渠道与 --file 打包成 SendRequest，POST /v1/send；CLI 不访问 state.db。"
-        }
+        "agent_send 触发：把文字、渠道与 --file 打包成 SendRequest，POST /v1/send；CLI 不访问 state.db。"
         ael.Step(ref.component("bridge_server").operation("parse_send_request")) {
             action = "检查请求形状与大小；不对就经 refuse 回 OK=false。"
             on_error = ref.component("bridge_server").operation("refuse")
@@ -194,9 +188,7 @@ ael.Flow("bind_code_mint") {
     mode = "pipeline"
     trigger = ref.component("cli").operation("bind_request")
     steps = [
-        ael.Step(ref.component("cli").operation("bind_request")) {
-            action = "在目标终端里运行：定位 block 与 session，打开 state.db。"
-        }
+        "bind_request 触发：在目标终端里运行，定位 block 与 session，打开 state.db。"
         ael.Step(ref.component("bridge_core").operation("mint_bind_request")) {
             action = "RequestBind 先清理过期 bind 码，再记下终端、profile、模式与过期时间；--mode stream 走 RequestStreamBind。"
         }
@@ -220,9 +212,7 @@ ael.Flow("bind_code_redeem") {
     mode = "pipeline"
     trigger = ref.component("lark_transport").operation("on_message")
     steps = [
-        ael.Step(ref.component("lark_transport").operation("on_message")) {
-            action = "用户在群里对该 profile 的 bot 发 bind <id>，无需 @。"
-        }
+        "on_message 触发：用户在群里对该 profile 的 bot 发 bind <id>，无需 @。"
         ael.Step(ref.component("lark_events").operation("to_inbound_message")) {
             action = "转成 InboundMessage，第一个词是 bind。"
         }
@@ -250,9 +240,7 @@ ael.Flow("bridge_start") {
     mode = "pipeline"
     trigger = ref.component("bridge_server").operation("start")
     steps = [
-        ael.Step(ref.component("bridge_server").operation("start")) {
-            action = "StartBridge：读配置与凭据、定位 rex、打开 state.db、探测 socket；缺默认凭据或已有 bridge 都退出 1。"
-        }
+        "StartBridge 触发：读配置与凭据、定位 rex、打开 state.db、探测 socket；缺默认凭据或已有 bridge 都退出 1。"
         ael.Step(ref.component("lark_transport").operation("start")) {
             action = "每个 profile 一条飞书长连接；默认 profile 起不来算致命，第二身份只记日志。"
             on_error = ref.component("bridge_server").operation("fatal_exit")
@@ -306,9 +294,7 @@ ael.Flow("monitor_toggle") {
     mode = "pipeline"
     trigger = ref.component("cli").operation("monitor_cmd")
     steps = [
-        ael.Step(ref.component("cli").operation("monitor_cmd")) {
-            action = "monitor on、off 或 status；--all 对第二身份逐个切换。"
-        }
+        "monitor_cmd 触发：monitor on、off 或 status；--all 对第二身份逐个切换。"
         "POST /v1/monitor 到达 server，路由把它交给 SetMonitor"
         ael.Step(ref.component("bridge_core").operation("set_monitor")) {
             action = "MonitorSet 写 settings，重启后保留；返回每个绑定终端是否要收到离开提示。"
