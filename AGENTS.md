@@ -7,8 +7,8 @@
 - `cmd/rex-lark/main.go` 是入口。它先设 `umask 077`，再调用 `internal/cli.Main`。
 - `internal/cli` 是命令行：子命令、参数解析、打印。`launchd.go` 生成 env.sh、launchd.sh 和 plist。`listen.go` 是 stream 绑定接收端在命令行这一侧的实现。
 - `internal/bridge` 是 bridge 本体：编排、绑定、渠道、卡片、Unix socket 的 server 和 client。`serve.go` 里的 `StartBridge` 和 `Serve` 负责装配和退出。
-- `internal/rex` 是唯一执行 `rex` 命令行的包：事件流、注入配方、截屏。
-- `internal/lark` 是飞书这一侧。`rest.go` 是 REST 的唯一出口，app secret 只出现在这个包。其余文件负责长连接、事件转换、上传和附件下载。
+- `internal/rex` 是唯一执行 `rex` 命令行的包：事件流、注入配方、截屏。`os/exec` 另有三处用途，都不执行 `rex`：`internal/bridge` 用 `ps` 读内存、用 `exec.LookPath` 找 `rex`，`internal/cli` 调 `launchctl`，也用 `exec.LookPath` 找 `rex`。
+- `internal/lark` 是飞书这一侧。`rest.go` 是 REST 的唯一出口；拿 app secret 向飞书换 token、建长连接的代码只在这个包，其余包只是读取、保存和转交它。其余文件负责长连接、事件转换、上传和附件下载。应用注册是另一条路：`internal/cli` 的 `init` 直接 import SDK 的 `scene/registration`，不经过这个包。
 - `internal/db`、`internal/config`、`internal/profiles`、`internal/jstext` 分别是状态库、配置、第二身份和 JavaScript 的文本语义。
 - `assets.go` 把 `skill/SKILL.md` 编进二进制。仓库里只有这一份 skill。
 - `test/fixtures/` 是 golden 和跨版本夹具。`test/repo_test.go` 是公开仓库守卫。
