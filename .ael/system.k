@@ -6,9 +6,14 @@ import ael.ref
 
 ael.Component("feishu_sdk") {
     external = True
+    implements = [ref.interface("feishu_open_platform")]
     title = "飞书官方 SDK oapi-sdk-go"
-    statement = "oapi-sdk-go 提供飞书长连接、事件分发和应用注册（扫码建应用）流程。"
+    statement = "oapi-sdk-go 提供飞书长连接、事件分发和应用注册流程。"
     description = "仓库直接依赖的子包有 ws、event/dispatcher、core、service/im/v1 和 scene/registration。"
+}
+
+impl.Bind(ref.component("feishu_sdk")) {
+    packages = ["github.com/larksuite/oapi-sdk-go/v3"]
 }
 
 ael.Component("sqlite_driver") {
@@ -18,196 +23,256 @@ ael.Component("sqlite_driver") {
     description = "只有 internal/db 打开数据库，其他包不直接依赖该驱动。"
 }
 
+impl.Bind(ref.component("sqlite_driver")) {
+    packages = ["modernc.org/sqlite"]
+}
+
 ael.Component("qrterminal") {
     external = True
     title = "终端二维码库 qrterminal"
     statement = "qrterminal 在终端里渲染 rex-lark init 的扫码链接。"
-}
-
-# ---------- 内部包，按依赖从上到下 ----------
-
-ael.Component("entry") {
-    runtime = "同一二进制内的 main 包"
-    title = "入口包 cmd/rex-lark"
-    statement = "cmd/rex-lark 设置进程级 umask，再把 cli.Main 的返回值作为进程退出码。"
-    description = "只有两步：先 syscall.Umask(0077)，再 os.Exit(cli.Main(os.Args[1:], os.Stdout, os.Stderr))。"
-    uses = [ref.component("cli")]
-    forbids = [ref.component("bridge"), ref.component("lark"), ref.component("rex"), ref.component("db"), ref.component("feishu_sdk"), ref.component("sqlite_driver")]
-}
-
-ael.Component("cli") {
-    runtime = "同一二进制内的包；每个子命令是一次短命进程"
-    title = "CLI 包 internal/cli"
-    statement = "internal/cli 解析参数并打印结果；reply 和 notify 经本机 socket 交给运行中的 bridge。"
-    description = "子命令：init、skill install、bind、listen、start、status、monitor、bindings、profile、send、reply、notify、launchd。bind 和 bindings 直接读写 state.db；reply 和 notify 只走 socket。"
-    uses = [
-        ref.component("bridge"), ref.component("config"), ref.component("profiles"), ref.component("rex"), ref.component("db"),
-        ref.component("jstext"), ref.component("lark"), ref.component("assets"), ref.component("feishu_sdk"), ref.component("qrterminal"),
-    ]
-    forbids = [ref.component("sqlite_driver")]
-    consumes = [ref.interface("local_socket_v1")]
-    implements = [ref.interface("local_socket_v1")]
-}
-
-ael.Component("bridge") {
-    runtime = "常驻进程；每个 profile 一条飞书长连接"
-    satisfies = [ref.requirement("one_machine_many_identities"), ref.requirement("compatible_with_1x")]
-    title = "bridge 核心包 internal/bridge"
-    statement = "internal/bridge 负责入站路由、出站通知和绑定规则，并运行本机 socket server。"
-    description = "bridge.go 是编排；serve.go 负责装配与退出码；server.go 和 client.go 是本机 socket 的服务端与客户端；stream.go 是 stream 绑定的注册表。"
-    uses = [ref.component("rex"), ref.component("lark"), ref.component("db"), ref.component("config"), ref.component("jstext"), ref.component("profiles")]
-    forbids = [
-        ref.component("cli"),
-        ael.Forbid(ref.component("feishu_sdk")) { per = [ref.decision("feishu_sdk_enters_by_two_doors")] },
-        ref.component("sqlite_driver"),
-    ]
-    implements = [ref.interface("local_socket_v1")]
-}
-
-ael.Component("lark") {
-    runtime = "同一二进制内的包；由 bridge 装配"
-    title = "飞书适配层 internal/lark"
-    statement = "internal/lark 封装飞书长连接、事件到消息的转换、REST 调用、上传与附件下载。"
-    description = "rest.go 是 REST 的唯一出口，重试、tenant token 刷新和超时都在这里；transport.go 装配 oapi-sdk-go 的 ws；upload.go 和 resources.go 以流方式处理文件，不把文件读入内存。"
-    uses = [ref.component("feishu_sdk"), ref.component("jstext")]
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("rex"), ref.component("db"), ref.component("sqlite_driver")]
-}
-
-ael.Component("rex") {
-    runtime = "同一二进制内的包；以子进程调用 rex CLI"
-    title = "Rex CLI 适配层 internal/rex"
-    statement = "internal/rex 是唯一执行 rex 命令行的包，负责事件流、注入配方和截屏。"
-    description = "rex.go 启动 rex events 并在断线后重连；terminal.go 是注入配方；capture.go 清理截屏尾部。"
-    uses = [ref.component("jstext")]
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("lark"), ref.component("db"), ref.component("feishu_sdk"), ref.component("sqlite_driver")]
-    consumes = [ref.interface("rex_cli")]
-}
-
-ael.Component("db") {
-    runtime = "同一二进制内的包；单进程写入"
-    uses = [ref.component("sqlite_driver")]
-    title = "状态存储 Store internal/db"
-    statement = "internal/db 用一个 SQLite 文件保存绑定、待兑换的 bind 码、设置和待补发的卡片。"
-    description = "Store.Bind 是创建绑定的唯一入口。写操作在进程内串行，跨进程由 busy_timeout(5000) 排队。"
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("lark"), ref.component("rex"), ref.component("feishu_sdk")]
-    implements = [ref.interface("state_db_v4")]
-}
-
-ael.Component("profiles") {
-    runtime = "同一二进制内的包"
-    satisfies = [ref.requirement("one_machine_many_identities"), ref.requirement("compatible_with_1x")]
-    title = "profile 身份存储 internal/profiles"
-    statement = "internal/profiles 保存默认身份 rex 之外各 bot 的名称与凭据。"
-    description = "凭据文件是 ~/.config/rex-lark/profiles.json，权限 0600。"
-    uses = [ref.component("config")]
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("lark"), ref.component("rex"), ref.component("db"), ref.component("feishu_sdk"), ref.component("sqlite_driver")]
-}
-
-ael.Component("config") {
-    runtime = "同一二进制内的包"
-    title = "配置读写 internal/config"
-    statement = "internal/config 读写非敏感的 config.json，每个键都有默认值。"
-    description = "app secret 只从环境变量读取，不写入该文件。"
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("lark"), ref.component("rex"), ref.component("db"), ref.component("profiles"), ref.component("feishu_sdk"), ref.component("sqlite_driver")]
-}
-
-ael.Component("jstext") {
-    runtime = "同一二进制内的包"
-    title = "JS 空白与 trim 规则 internal/jstext"
-    statement = "internal/jstext 保存 1.x 从 JavaScript 继承的空白字符集与 trim 语义。"
-    description = "JavaScript 的 \\s 覆盖的空白字符多于 Go 的 RE2，要与 1.x 保持一致必须使用这里的字符集。"
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("lark"), ref.component("rex"), ref.component("db"), ref.component("profiles"), ref.component("config"), ref.component("feishu_sdk"), ref.component("sqlite_driver")]
-}
-
-ael.Component("assets") {
-    runtime = "同一二进制内的根包"
-    title = "embed 资源包 assets"
-    statement = "根目录的 assets 包通过 go:embed 在构建时把 skill/SKILL.md 嵌入二进制。"
-    description = "仓库里只有这一份 skill。"
-    forbids = [ref.component("bridge"), ref.component("cli"), ref.component("lark"), ref.component("rex"), ref.component("db"), ref.component("feishu_sdk"), ref.component("sqlite_driver")]
-}
-
-# ---------- 归属与外部包名 ----------
-
-impl.Bind(ref.component("entry")) {
-    owns = [impl.glob("cmd/**")]
-}
-
-impl.Bind(ref.component("cli")) {
-    owns = [impl.glob("internal/cli/**")]
-}
-
-impl.Bind(ref.component("bridge")) {
-    owns = [impl.glob("internal/bridge/**")]
-}
-
-impl.Bind(ref.component("lark")) {
-    owns = [impl.glob("internal/lark/**")]
-}
-
-impl.Bind(ref.component("rex")) {
-    owns = [impl.glob("internal/rex/**")]
-}
-
-impl.Bind(ref.component("db")) {
-    owns = [impl.glob("internal/db/**")]
-}
-
-impl.Bind(ref.component("profiles")) {
-    owns = [impl.glob("internal/profiles/**")]
-}
-
-impl.Bind(ref.component("config")) {
-    owns = [impl.glob("internal/config/**")]
-}
-
-impl.Bind(ref.component("jstext")) {
-    owns = [impl.glob("internal/jstext/**")]
-}
-
-impl.Bind(ref.component("assets")) {
-    owns = [impl.glob("assets.go")]
-}
-
-impl.Bind(ref.component("feishu_sdk")) {
-    packages = ["github.com/larksuite/oapi-sdk-go/v3"]
-}
-
-impl.Bind(ref.component("sqlite_driver")) {
-    packages = ["modernc.org/sqlite"]
+    description = "GenerateHalfBlock 直接写 stdout，不产生图片文件。"
 }
 
 impl.Bind(ref.component("qrterminal")) {
     packages = ["github.com/mdp/qrterminal/v3"]
 }
 
-# ---------- 接口 ----------
+# ---------- 顶层父组件 ----------
+
+ael.Component("bridge") {
+    runtime = "常驻进程；每个 profile 一条飞书长连接"
+    preserves = [ref.invariant("one_bridge_per_socket")]
+    satisfies = [ref.requirement("one_machine_many_identities"), ref.requirement("compatible_with_1x")]
+    forbids = [
+        ael.Forbid(ref.component("cli")) { reason = "CLI 经 socket 和少数导出函数使用 bridge，bridge 不 import 它。" }
+        ael.Forbid(ref.component("feishu_sdk")) { per = [ref.decision("feishu_sdk_enters_by_two_doors")] reason = "运行期的飞书调用只在 internal/lark。" }
+        ael.Forbid(ref.component("sqlite_driver")) { reason = "驱动只在 internal/db，bridge 经 internal/db 的 Store 访问 state.db。" }
+    ]
+    title = "bridge 进程 internal/bridge"
+    statement = "internal/bridge 是常驻的 bridge 进程：决定哪些话进哪个终端、哪些状态发到哪个会话，并运行本机 socket。"
+    description = "18 个文件按真实的文件级依赖分四层：bridge_kernel 是所有文件共用的端口、文本规则和计时；bridge_outbound 把终端状态变成卡片；bridge_core 是 Bridge 对象本身，管事件泵、入站路由、绑定、stream 和 send；bridge_server 负责装配、退出码和本机 socket 的两端。上层文件引用下层文件，没有反向引用。"
+}
+
+ael.Component("lark") {
+    runtime = "同一个二进制里的包；由 bridge 装配"
+    preserves = [ref.invariant("small_resident_heap")]
+    satisfies = [ref.requirement("compatible_with_1x")]
+    forbids = [
+        ael.Forbid(ref.component("cli")) { reason = "CLI 只调用 internal/lark 的少数导出函数，lark 不 import 它。" }
+        ael.Forbid(ref.component("bridge")) { reason = "bridge 装配 lark；lark 不知道 bridge 的类型，只实现它的端口。" }
+        ael.Forbid(ref.component("rex")) { reason = "跟 Rex 打交道是 bridge 的事。" }
+        ael.Forbid(ref.component("db")) { reason = "lark 不读写 state.db。" }
+        ael.Forbid(ref.component("sqlite_driver")) { reason = "驱动只在 internal/db。" }
+    ]
+    title = "飞书适配层 internal/lark"
+    statement = "internal/lark 封装飞书长连接、事件到消息的转换、REST 调用、上传与附件下载。"
+    description = "7 个文件分三层：lark_events 把飞书事件转成 InboundMessage 并定义卡片消息的形状；lark_rest 是唯一的 REST 出口，上传和下载都走流；lark_transport 的 Direct 维持一条长连接，实现 bridge 的 Transport 端口。rest.go 引用 events.go 的类型，transport.go 引用其余全部文件，所以只能这样分层。"
+}
+
+# ---------- 顶层叶子 ----------
+
+ael.Component("entry") {
+    runtime = "同一个二进制里的 main 包"
+    uses = [ael.Use(ref.component("cli")) { purpose = "main 只调用 cli.Main" }]
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "入口只认命令行，不 import 任何一个工作包。" } for c in ["bridge", "lark", "rex", "db", "profiles", "config", "jstext", "assets", "feishu_sdk", "sqlite_driver", "qrterminal"]
+    ]
+    title = "入口包 cmd/rex-lark"
+    statement = "cmd/rex-lark 设置进程级 umask，再把 cli.Main 的返回值作为进程退出码。"
+    description = "只有两步：先 syscall.Umask(0077)，再 os.Exit(cli.Main(os.Args[1:], os.Stdout, os.Stderr))。"
+}
+
+impl.Bind(ref.component("entry")) {
+    owns = [impl.glob("cmd/**")]
+}
+
+ael.Component("cli") {
+    runtime = "同一个二进制里的包；每个子命令是一次短命进程"
+    consumes = [ref.interface("local_socket_v1"), ref.interface("state_db_v4"), ref.interface("rex_api"), ref.interface("feishu_open_platform")]
+    preserves = [ref.invariant("files_owner_only"), ref.invariant("bind_code_redeems_once")]
+    satisfies = [ref.requirement("agent_replies_from_tab"), ref.requirement("processes_without_terminal"), ref.requirement("operations_are_observable"), ref.requirement("compatible_with_1x")]
+    uses = [
+        ael.Use(ref.component("bridge_server")) { purpose = "socket 的 Client、StatusResponse 的字段和 StartBridge" via = [ref.interface("local_socket_v1")] }
+        ael.Use(ref.component("bridge_core")) { purpose = "rex-lark bind 调 RequestBind 与 RequestStreamBind；reply 读 SendResponse，listen 读 InboundFrame" }
+        ael.Use(ref.component("bridge_outbound")) { purpose = "bridge 没在运行时 status 自己算：LocalStatus、LiveBindings、TracedCLI" }
+        ael.Use(ref.component("db")) { purpose = "bind 和 bindings 直接读写 state.db" via = [ref.interface("state_db_v4")] }
+        ael.Use(ref.component("rex")) { purpose = "定位 block 与 session、NewTerminal、ResolveRexBin" via = [ref.interface("rex_api")] }
+        ael.Use(ref.component("lark_rest")) { purpose = "bridge 没在运行时 bindings 用 NewRest 查会话名" }
+        ael.Use(ref.component("lark_transport")) { purpose = "status 打印 TransportHealth；ChatLabelFrom 解析会话名" }
+        ael.Use(ref.component("config")) { purpose = "config.json、凭据与各路径" }
+        ael.Use(ref.component("profiles")) { purpose = "profile ls、add、rm" }
+        ael.Use(ref.component("jstext")) { purpose = "与 1.x 一致的 trim" }
+        ael.Use(ref.component("assets")) { purpose = "skill install 写出内嵌的 SKILL.md" }
+        ael.Use(ref.component("feishu_sdk")) { purpose = "init 的应用注册：扫码建应用" via = [ref.interface("feishu_open_platform")] }
+        ael.Use(ref.component("qrterminal")) { purpose = "init 在终端里画二维码" }
+    ]
+    forbids = [
+        ael.Forbid(ref.component("sqlite_driver")) { reason = "CLI 只经 internal/db 碰 state.db。" }
+    ]
+    title = "CLI 包 internal/cli"
+    statement = "internal/cli 解析参数并打印结果；reply、notify 和 monitor 经本机 socket 交给运行中的 bridge。"
+    description = "cli.go、launchd.go 和 listen.go 互相引用：子命令函数在各自文件里，output、flag 和 usage 在 cli.go，文件级是一个强连通分量，所以不拆。子命令有 init、skill install、bind、listen、start、status、monitor、bindings、profile、send、reply、notify、launchd。bind、bindings 和 bridge 没在运行时的 monitor 直接读写 state.db，其余只走 socket。"
+}
+
+impl.Bind(ref.component("cli")) {
+    owns = [impl.glob("internal/cli/**")]
+}
+
+ael.Component("rex") {
+    runtime = "同一个二进制里的包；以子进程调用 rex CLI"
+    implements = [ref.interface("rex_api")]
+    preserves = [ref.invariant("chat_text_is_untrusted"), ref.invariant("injection_serial_per_terminal"), ref.invariant("injection_skips_foreign_foreground")]
+    satisfies = [ref.requirement("injection_is_safe")]
+    uses = [ael.Use(ref.component("jstext")) { purpose = "空白字符集与 trim 与 1.x 一致" }]
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "rex 是叶子：唯一执行 rex 命令行的包，不 import 任何上层。" } for c in ["bridge", "cli", "lark", "db", "profiles", "config", "assets", "feishu_sdk", "sqlite_driver", "qrterminal"]
+    ]
+    title = "Rex CLI 适配层 internal/rex"
+    statement = "internal/rex 是唯一执行 rex 命令行的包，负责事件流、注入配方和截屏。"
+    description = "rex.go 启动 rex events 并在断线后重连；terminal.go 是注入配方；capture.go 清理截屏尾部。rex.go 和 terminal.go 互相引用：Watch 的事件类型与 Terminal 的提交确认，文件级是一个强连通分量，所以不拆。"
+}
+
+impl.Bind(ref.component("rex")) {
+    owns = [impl.glob("internal/rex/**")]
+}
+
+ael.Component("db") {
+    runtime = "同一个二进制里的包；bridge 与 CLI 两个进程都会打开它"
+    implements = [ref.interface("state_db_v4")]
+    preserves = [ref.invariant("schema_v4_stays_readable"), ref.invariant("bind_code_redeems_once"), ref.invariant("files_owner_only")]
+    satisfies = [ref.requirement("compatible_with_1x")]
+    uses = [ael.Use(ref.component("sqlite_driver")) { purpose = "database/sql 的驱动" }]
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "db 是叶子：绑定和设置只在它之上被使用。" } for c in ["bridge", "cli", "lark", "rex", "profiles", "config", "feishu_sdk"]
+    ]
+    title = "状态存储 Store internal/db"
+    statement = "internal/db 用一个 SQLite 文件保存绑定、待兑换的 bind 码、设置、终端状态和待补发的卡片。"
+    description = "Store.Bind 是创建绑定的唯一入口。写操作在进程内串行，跨进程由 busy_timeout(5000) 排队；文件与目录仅本用户可读写。"
+}
+
+impl.Bind(ref.component("db")) {
+    owns = [impl.glob("internal/db/**")]
+}
+
+ael.Component("profiles") {
+    runtime = "同一个二进制里的包"
+    preserves = [ref.invariant("files_owner_only")]
+    satisfies = [ref.requirement("one_machine_many_identities")]
+    uses = [ael.Use(ref.component("config")) { purpose = "默认凭据和配置目录来自 config" }]
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "profiles 是叶子。" } for c in ["bridge", "cli", "lark", "rex", "db", "feishu_sdk", "sqlite_driver", "qrterminal"]
+    ]
+    title = "profile 身份存储 internal/profiles"
+    statement = "internal/profiles 保存默认身份 rex 之外各 bot 的名称与凭据。"
+    description = "凭据文件是 ~/.config/rex-lark/profiles.json，权限 0600。"
+}
+
+impl.Bind(ref.component("profiles")) {
+    owns = [impl.glob("internal/profiles/**")]
+}
+
+ael.Component("config") {
+    runtime = "同一个二进制里的包"
+    preserves = [ref.invariant("files_owner_only")]
+    satisfies = [ref.requirement("compatible_with_1x")]
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "config 被上面每一层 import，自己不 import 其中任何一个。" } for c in ["bridge", "cli", "lark", "rex", "db", "profiles", "jstext", "assets", "feishu_sdk", "sqlite_driver", "qrterminal"]
+    ]
+    title = "配置读写 internal/config"
+    statement = "internal/config 读写非敏感的 config.json，每个键都有默认值。"
+    description = "app secret 只从环境变量读取，不写入该文件。"
+}
+
+impl.Bind(ref.component("config")) {
+    owns = [impl.glob("internal/config/**")]
+}
+
+ael.Component("jstext") {
+    runtime = "同一个二进制里的包"
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "jstext 只有三个常量和两个函数，被 bridge、lark、rex 和 cli import。" } for c in ["bridge", "cli", "lark", "rex", "db", "profiles", "config", "assets", "feishu_sdk", "sqlite_driver", "qrterminal"]
+    ]
+    title = "JS 空白与 trim 规则 internal/jstext"
+    statement = "internal/jstext 保存 1.x 从 JavaScript 继承的空白字符集与 trim 语义。"
+    description = "JavaScript 的 \\s 覆盖的空白字符多于 Go 的 RE2，要与 1.x 保持一致必须使用这里的字符集。"
+}
+
+impl.Bind(ref.component("jstext")) {
+    owns = [impl.glob("internal/jstext/**")]
+}
+
+ael.Component("assets") {
+    runtime = "同一个二进制里的根包"
+    forbids = [
+        ael.Forbid(ref.component(c)) { reason = "assets 只有一个 go:embed 变量。" } for c in ["bridge", "cli", "lark", "rex", "db", "profiles", "config", "jstext", "feishu_sdk", "sqlite_driver", "qrterminal"]
+    ]
+    title = "embed 资源包 assets"
+    statement = "根目录的 assets 包通过 go:embed 在构建时把 skill/SKILL.md 嵌入二进制。"
+    description = "仓库里只有这一份 skill。"
+}
+
+impl.Bind(ref.component("assets")) {
+    owns = [impl.glob("assets.go")]
+}
+
+# ---------- 跨包接口 ----------
 
 ael.Interface("local_socket_v1") {
     mechanism = "api"
-    compatibility = "路由与 JSON 形状与 1.x 保持一致"
-    delivery = "本机 Unix socket；请求体上限 64 KiB"
+    compatibility = "路由与 JSON 形状与 1.x 相同；listen 的退出码 0、2、3 不变"
+    delivery = "本机 Unix socket；请求体上限 64 KiB（MaxBodyBytes）；socket 文件权限 0600"
+    preserves = [ref.invariant("one_bridge_per_socket"), ref.invariant("files_owner_only")]
     title = "本机 socket API v1"
     statement = "CLI 经本机 Unix socket 把 reply、notify 和 monitor 开关交给运行中的 bridge。"
-    description = "GET /v1/status、POST /v1/send、POST /v1/monitor、GET /v1/inbound（一行一帧的流）、POST /v1/unbind。socket 文件权限 0600。"
+    description = "GET /v1/status、POST /v1/send、POST /v1/monitor、GET /v1/inbound（一行一帧的流）、POST /v1/unbind。ParseSendRequest 是检查请求形状的唯一地方。"
 }
 
 ael.Interface("state_db_v4") {
     mechanism = "format"
-    compatibility = "schema v4；与 1.x 的 Bun 实现互相可读"
+    compatibility = "schema v4；与 1.x 的 Bun 实现互相可读，更高的 user_version 拒绝打开"
     delivery = "~/.config/rex-lark/state.db；WAL 模式"
+    preserves = [ref.invariant("schema_v4_stays_readable"), ref.invariant("bind_code_redeems_once")]
     title = "state.db schema v4"
-    statement = "state.db 用一个 SQLite 文件保存绑定、待兑换的 bind 码、设置和待补发的卡片。"
+    statement = "state.db 用一个 SQLite 文件保存绑定、待兑换的 bind 码、设置、终端状态和待补发的卡片。"
     description = "表：bindings、pending_binds、settings、block_state、outbox。schema 版本记录在 PRAGMA user_version。"
 }
 
-ael.Interface("rex_cli") {
+ael.Interface("rex_api") {
     mechanism = "api"
-    compatibility = "字段随 Rex 版本变化，以实测为准"
-    delivery = "子进程调用 rex CLI"
-    title = "rex CLI"
-    statement = "bridge 通过 rex CLI 读取终端状态、打字、回车和截屏。"
-    description = "rex events --all --json 输出 NDJSON 事件流。rex send 只打字；提交优先用 rex send --submit，旧版 rex 回退为等待后 send-key enter。rex capture 取截屏尾部。"
+    compatibility = "字段随 Rex 版本变化，以实测为准；旧版 rex 没有 send --submit 时自动回退"
+    delivery = "子进程调用 rex CLI；REXConcurrency 把并发限制在 5"
+    preserves = [ref.invariant("chat_text_is_untrusted")]
+    title = "Rex CLI 适配 API"
+    statement = "internal/rex 向 bridge 提供一组 Go 接口：事件流、状态查询、注入和截屏，背后都是 rex CLI。"
+    description = "terminal.go 的 RexAPI 与 Submitter 是 bridge 依赖的两个接口，rex.go 的 Cli 与 terminal.go 的 Terminal 是默认实现。rex events --all --json 是 NDJSON；rex send 只打字；rex capture 取截屏尾部。"
+}
+
+ael.Interface("chat_transport") {
+    mechanism = "api"
+    compatibility = "internal/bridge/transport.go 的端口；加方法要同时改 Direct 与 Console"
+    delivery = "进程内函数调用"
+    preserves = [ref.invariant("small_resident_heap")]
+    title = "会话传输端口"
+    statement = "bridge 只通过 Transport、ResourceFetcher、FilePoster、HealthReporter 和 Namer 这几个端口跟一个飞书身份对话。"
+    description = "lark_transport 的 Direct 是正式实现，bridge_server 的 Console 是 --dry-run 下打印到 stdout 的实现。上传与下载的参数带路径与 io.Reader，实现不得把文件读进内存。"
+}
+
+ael.Interface("chat_message_shapes") {
+    mechanism = "api"
+    compatibility = "InboundMessage 与 CardSpec 的字段是 bridge 与 lark 之间的契约，改字段两边一起改"
+    title = "InboundMessage 与 CardSpec"
+    statement = "lark_events 定义的 InboundMessage 和 CardSpec 是入站消息与出站卡片在两个包之间的形状。"
+    description = "ToInboundMessage 把飞书的 post、卡片、合并转发、视频和系统事件都转成 InboundMessage；CardMessage 把 CardSpec 变成飞书卡片消息。"
+}
+
+ael.Interface("feishu_open_platform") {
+    mechanism = "wire"
+    compatibility = "飞书开放平台：REST 与 WebSocket 长连接；oapi-sdk-go v3.14.0"
+    delivery = "handler 返回 error 时 SDK 回 500，是否重投由飞书决定"
+    title = "飞书开放平台"
+    statement = "飞书开放平台提供 REST API 与 WebSocket 长连接两条通道，飞书 SDK 把它们封装成 Go 调用。"
+    description = "一个应用的事件只投给一条长连接；REST 的 tenant_access_token 由 SDK 或 lark_rest 刷新。"
 }
 
 # ---------- 需求 ----------
@@ -233,11 +298,13 @@ ael.Requirement("agent_replies_from_tab") {
 ael.Requirement("processes_without_terminal") {
     title = "非终端进程的收发"
     statement = "守护进程和脚本可以通过 stream 绑定接收消息，并用 rex-lark reply --chat 回复。"
+    description = "stream 绑定不指向终端，由运行 rex-lark listen 的进程服务。"
 }
 
 ael.Requirement("one_machine_many_identities") {
     title = "单机多 profile"
     statement = "一台机器默认一个 bot；需要第二个身份时添加 profile，绑定按 profile 区分。"
+    description = "每个 profile 一条飞书长连接；默认身份起不来是致命错误，第二身份起不来只是不服务它。"
 }
 
 ael.Requirement("compatible_with_1x") {
@@ -246,502 +313,142 @@ ael.Requirement("compatible_with_1x") {
     description = "listen 的退出码是 0、2、3。发到飞书的内容由 golden 测试约束。"
 }
 
-# ---------- 操作：各个包的边界入口 ----------
-
-ael.Operation(ref.component("entry"), "main") {
-    title = "进程入口 main"
-    statement = "设置 umask 后调用 cli.Main，并把返回值作为进程退出码。"
-    description = "先 syscall.Umask(0077)，再 os.Exit(cli.Main(os.Args[1:], os.Stdout, os.Stderr))。"
+ael.Requirement("injection_is_safe") {
+    title = "注入不打断 agent"
+    statement = "注入的文字不会在终端里变成按键或命令：进终端前是一行可打印字符，前台不是上报的 agent 时不注入。"
+    description = "打字、回车和提交都走 rex；草稿还留在输入框时补一次回车，仍没有提交证据就照实回复。"
 }
 
-ael.Operation(ref.component("cli"), "bind") {
-    title = "生成 bind 码"
-    statement = "rex-lark bind 在目标终端内生成一次性 bind 码，群内用它完成绑定。"
-    description = "先清理过期 bind 码，再生成 6 位 bind 码，默认 10 分钟内有效，--ttl 可调。--home 表示兑换后把该会话设为主渠道；--mode stream --label 生成不指向终端的 bind 码。"
-    calls = [ref.component("db").operation("pending_bind_add")]
-    satisfies = [ref.requirement("chat_text_reaches_tab")]
+ael.Requirement("operations_are_observable") {
+    title = "运行状态可查看、可自愈"
+    statement = "rex-lark status 看得到每条连接、每个绑定和 outbox；长连接断了由 watchdog 发现并以退出码 1 让 launchd 重启。"
+    description = "launchd 子命令生成并安装 plist；REX_LARK_TIMING=1 打印每条等待路径的耗时。"
 }
 
-ael.Operation(ref.component("cli"), "reply") {
-    interface = ref.interface("local_socket_v1")
-    title = "reply 与 notify"
-    statement = "rex-lark reply 和 notify 把文字与文件经 socket 交给 bridge，CLI 自身不写 state.db。"
-    description = "在终端内运行时按 REX_BLOCK 定位绑定；stream 绑定用 --chat 指定。--to 指定渠道；缺省时 reply 回到最近一条入站消息所在的渠道。bridge 的拒绝原因原样输出，退出码 1。"
-    calls = [ref.component("bridge").operation("send_from_agent")]
-    satisfies = [ref.requirement("agent_replies_from_tab"), ref.requirement("compatible_with_1x")]
-}
-
-ael.Operation(ref.component("cli"), "listen") {
-    interface = ref.interface("local_socket_v1")
-    title = "listen 接收端"
-    statement = "rex-lark listen 把一个会话的消息按行输出到 stdout，每行一个 JSON。"
-    description = "bridge 重启时按退避重连：存活超过 10 秒的流断开后立即重连；10 秒内断开的从 1 秒起指数退避，上限 30 秒。"
-    calls = [ref.component("bridge").operation("stream_inbound")]
-    errors = {
-        "0": "绑定解除，收到 {\"type\":\"end\"} 帧",
-        "2": "会话不是 stream 绑定，或缺少 --chat",
-        "3": "该 stream 绑定已有其他监听者",
-    }
-    satisfies = [ref.requirement("processes_without_terminal"), ref.requirement("compatible_with_1x")]
-}
-
-ael.Operation(ref.component("bridge"), "inbound") {
-    title = "入站路由与注入"
-    statement = "bridge 把绑定会话的消息注入对应终端；命令与未绑定会话在此分流。"
-    description = "bot 自身发送的消息丢弃；消息 @ 的是本桥另一个 profile 的 bot 时忽略。第一个词是命令则按命令处理，未绑定的会话只应答 bind 和 help。附件先下载到 inbox，再与文字拼接为一行注入。成功后添加 OK reaction；失败时回复「注入失败」及原因；终端已退出则解除其绑定。"
-    calls = [ref.component("lark").operation("fetch_resources"), ref.component("rex").operation("inject")]
-    preserves = [ref.invariant("chat_text_is_untrusted")]
-    satisfies = [ref.requirement("chat_text_reaches_tab")]
-}
-
-ael.Operation(ref.component("bridge"), "stream_inbound") {
-    title = "stream 绑定入站分发"
-    statement = "bridge 把 stream 绑定的消息封装成帧推送给监听者；无监听者时先缓存。"
-    description = "文本保留换行，只去除 @ 与控制字符；附件下载到 inbox 后附上路径。缓存最近 50 条、保留 30 分钟，监听者上线后先补发。解除绑定时发送 end 帧。同一时刻只允许一个监听者。"
-    satisfies = [ref.requirement("processes_without_terminal")]
-}
-
-ael.Operation(ref.component("bridge"), "status_event") {
-    title = "状态事件与卡片通知"
-    statement = "bridge 只对被绑定终端的状态发送卡片，发送前做防抖与保持。"
-    description = "只处理绑定终端。进入 working 时记为轮次开始。对账（resync）得到的 done 不通知；已通知过的状态不重发。普通状态防抖 800 ms；blocked 需持续 30 秒才发送，期间恢复则取消。Done 只对飞书发起的轮次发送，monitor on 时也对本地轮次发送。卡片发送失败则进入 outbox。"
-    calls = [ref.component("db").operation("outbox_add")]
-    satisfies = [ref.requirement("tab_state_reaches_chat")]
-}
-
-ael.Operation(ref.component("bridge"), "flush_outbox") {
-    title = "outbox 补发"
-    statement = "bridge 每 15 秒补发一轮发送失败的卡片，超过 30 分钟的放弃。"
-    description = "补发前重新核对绑定：会话已换绑或解绑的卡片直接删除，旧截屏不会发到新绑定。"
-    calls = [ref.component("db").operation("outbox_remove"), ref.component("db").operation("outbox_drop_expired")]
-}
-
-ael.Operation(ref.component("bridge"), "send_from_agent") {
-    interface = ref.interface("local_socket_v1")
-    title = "处理 send 请求"
-    statement = "bridge 在 socket 上接收 reply 和 notify，按发起终端的绑定选择 profile 与渠道。"
-    description = "ParseSendRequest 是唯一校验请求结构的地方。--chat 只对 stream 绑定有效。reply 未带 --to 时发到 30 分钟内最近一条入站消息所在的渠道，否则发到主渠道；绑定了多个渠道且未设主渠道时直接拒绝。发送后 60 秒内不再发送 Done，并移除被回复消息上的 OK reaction。"
-    calls = [ref.component("lark").operation("upload")]
-    satisfies = [ref.requirement("agent_replies_from_tab"), ref.requirement("compatible_with_1x")]
-}
-
-ael.Operation(ref.component("bridge"), "redeem_bind") {
-    title = "bind 命令处理"
-    statement = "聊天中的 bind 命令把一次性 bind 码转换为绑定，失败时回复具体原因。"
-    description = "bind 码无效、过期或 profile 不匹配时直接回复。终端 bind 码对应的终端已退出时作废该 bind 码，会话原有绑定保持不变。"
-    calls = [ref.component("db").operation("bind"), ref.component("db").operation("pending_bind_void")]
-    preserves = [ref.invariant("bind_code_redeems_once")]
-    satisfies = [ref.requirement("chat_text_reaches_tab")]
-}
-
-ael.Operation(ref.component("lark"), "on_event") {
-    title = "长连接事件入口"
-    statement = "internal/lark 接收飞书推送的事件，每条消息只交给 bridge 一次。"
-    description = "bridge 的 handler 尚未注册时先挂起事件，最多 50 个，超出则返回错误让飞书重投。按 message_id 去重，保留最近 5000 个。bot 自身发送的消息丢弃。@ 替换与富文本转 Markdown 均在此完成。"
-}
-
-ael.Operation(ref.component("lark"), "run_connection") {
-    title = "长连接生命周期"
-    statement = "internal/lark 为每个 profile 维持一条飞书长连接，并把健康状态提供给 bridge 的 watchdog。"
-    description = "就绪之前的错误视为启动失败。就绪之后由 SDK 自行重连，次数不限。watchdog 每 60 秒检查一次：默认 profile 连续 3 次未就绪时，bridge 以退出码 1 退出，由 launchd 重启。"
-}
-
-ael.Operation(ref.component("lark"), "fetch_resources") {
-    title = "附件下载"
-    statement = "internal/lark 把消息中的图片和文件下载到 inbox，边写入边检查大小。"
-    description = "声明的 Content-Length 超过 20 MiB 时直接拒绝；未声明的经 io.LimitReader 在 20 MiB + 1 字节处截断并删除临时文件。文件权限 0600。inbox 保留 7 天、总量不超过 inboxMaxBytes，每天 03:00 清理一次，下载后也会触发清理。"
-    effects = ["io", "blocking"]
-    preserves = [ref.invariant("small_resident_heap")]
-}
-
-ael.Operation(ref.component("lark"), "upload") {
-    title = "流式上传"
-    statement = "internal/lark 以流方式把本地文件上传到飞书，再发送为图片或文件消息。"
-    description = "multipart 正文经 io.Pipe 边读边发送，文件在每次重试时重新打开。图片不超过 10 MiB，文件不超过 30 MiB，一次最多 4 个。"
-    effects = ["io", "blocking"]
-    preserves = [ref.invariant("small_resident_heap")]
-}
-
-ael.Operation(ref.component("rex"), "inject") {
-    interface = ref.interface("rex_cli")
-    title = "终端注入"
-    statement = "internal/rex 向终端输入一行可打印文本并确认已提交。"
-    description = "先去除控制字符、把制表符替换为空格、折叠为一行。同一终端的注入串行执行。输入前并发查询三项：终端是否存在、7501 根记录、前台进程；上报根记录的 agent 已不是前台进程时不注入，避免文字落入 shell。优先使用 rex send --submit，旧版 rex 回退为 rex send、等待 1200 ms、send-key enter。提交证据优先取自事件流，事件流无响应时才轮询，草稿仍在输入框时再补一次回车。"
-    effects = ["blocking", "io"]
-    preserves = [ref.invariant("chat_text_is_untrusted")]
-}
-
-ael.Operation(ref.component("db"), "pending_bind_add") {
-    title = "写入 bind 码"
-    statement = "internal/db 保存 bind 码及其 profile、投递模式、终端和过期时间。"
-    description = "过期时间默认为生成后 10 分钟。"
-    writes = [ref.component("db").state("bind_code")]
-}
-
-ael.Operation(ref.component("db"), "pending_bind_void") {
-    title = "删除 bind 码"
-    statement = "internal/db 删除单个 bind 码，或清理全部过期 bind 码。"
-    description = "生成 bind 码、群内发送 bind 命令、查询 status 时都会清理过期 bind 码。"
-    writes = [ref.component("db").state("bind_code")]
-}
-
-ael.Operation(ref.component("db"), "bind") {
-    title = "创建绑定"
-    statement = "internal/db 在一个写事务内校验 bind 码、创建绑定并作废该 bind 码。"
-    description = "校验内容包括 bind 码存在、profile 一致、未过期、生成时间与终端未变。绑定规则：同一 profile 下一个会话恰好一个绑定；更换投递模式须先 unbind；一个终端只属于一个 profile。换绑时清理该会话待补发的卡片。rex-lark bindings add 不带 bind 码，只执行绑定规则。"
-    writes = [ref.component("db").state("binding"), ref.component("db").state("bind_code"), ref.component("db").state("outbox_card")]
-    preserves = [ref.invariant("bind_code_redeems_once"), ref.invariant("schema_v4_stays_readable")]
-    satisfies = [ref.requirement("compatible_with_1x")]
-}
-
-ael.Operation(ref.component("db"), "outbox_add") {
-    title = "outbox 入队"
-    statement = "internal/db 只在绑定未变时把发送失败的卡片写入 outbox。"
-    description = "入队时校验会话仍绑定在卡片对应的那次绑定上。Done 卡片不补发，不入队。"
-    writes = [ref.component("db").state("outbox_card")]
-}
-
-ael.Operation(ref.component("db"), "outbox_remove") {
-    title = "outbox 出队"
-    statement = "internal/db 删除已发出或不再需要发送的卡片。"
-    writes = [ref.component("db").state("outbox_card")]
-}
-
-ael.Operation(ref.component("db"), "outbox_drop_expired") {
-    title = "清理过期 outbox"
-    statement = "internal/db 删除入队超过 30 分钟的卡片。"
-    writes = [ref.component("db").state("outbox_card")]
-}
-
-# ---------- 状态 ----------
-
-ael.State(ref.component("db"), "binding") {
-    form = "store"
-    persistence = "disk"
-    access = "owner_only"
-    concurrency = "mutex"
-    consistency = "写入在一个事务内完成；跨进程由 busy_timeout 排队"
-    title = "绑定关系"
-    statement = "bindings 表保存会话与终端或 stream 进程的对应关系，按 profile 区分。"
-    description = "inject 绑定指向一个 Rex 终端；stream 绑定不指向终端，由运行 rex-lark listen 的进程服务。只通过 internal/db 的 Store 方法读写，Store.Bind 是创建绑定的唯一入口。"
-    preserves = [ref.invariant("schema_v4_stays_readable")]
-}
-
-ael.State(ref.component("db"), "bind_code") {
-    form = "store"
-    persistence = "disk"
-    access = "owner_only"
-    concurrency = "mutex"
-    consistency = "校验、创建绑定、作废 bind 码在同一个写事务内完成"
-    phases = ["pending", "redeemed", "voided"]
-    transitions = [
-        ael.Transition {
-            from = "pending"
-            to = "redeemed"
-            via = [ref.component("db").operation("bind")]
-            condition = "bind 码存在、profile 一致、未过期，且绑定规则允许"
-        }
-        ael.Transition {
-            from = "pending"
-            to = "voided"
-            via = [ref.component("db").operation("pending_bind_void")]
-            condition = "发起 bind 的终端已退出，或 bind 码超过 10 分钟"
-        }
-    ]
-    title = "bind 码（pending_binds）"
-    statement = "pending_binds 表保存已生成、尚未兑换的一次性 bind 码。"
-    description = "6 位，默认 10 分钟内有效。兑换或作废后该行即删除，表中只有待兑换的 bind 码。"
-    preserves = [ref.invariant("bind_code_redeems_once")]
-}
-
-ael.State(ref.component("db"), "outbox_card") {
-    form = "store"
-    persistence = "disk"
-    access = "owner_only"
-    concurrency = "mutex"
-    consistency = "补发前核对绑定；绑定已变的卡片不再发送"
-    phases = ["queued", "sent", "dropped"]
-    transitions = [
-        ael.Transition {
-            from = "queued"
-            to = "sent"
-            via = [ref.component("db").operation("outbox_remove")]
-            condition = "补发成功，或会话的绑定已变更"
-        }
-        ael.Transition {
-            from = "queued"
-            to = "dropped"
-            via = [ref.component("db").operation("outbox_drop_expired")]
-            condition = "入队超过 30 分钟"
-        }
-    ]
-    title = "outbox 待发卡片"
-    statement = "outbox 表保存发送失败的 blocked 与 error 卡片，等待补发。"
-    description = "每 15 秒重试一次。Done 卡片不入队。"
-}
-
-ael.State(ref.component("lark"), "connection") {
-    form = "model"
-    persistence = "memory"
-    access = "owner_only"
-    concurrency = "single_owner"
-    phases = ["connecting", "ready", "reconnecting", "start_failed"]
-    transitions = [
-        ael.Transition {
-            from = "connecting"
-            to = "ready"
-            via = [ref.component("lark").operation("run_connection")]
-            condition = "SDK 回调 WithOnReady"
-        }
-        ael.Transition {
-            from = "ready"
-            to = "reconnecting"
-            via = [ref.component("lark").operation("run_connection")]
-            condition = "连接断开，SDK 回调 WithOnReconnecting"
-        }
-        ael.Transition {
-            from = "reconnecting"
-            to = "ready"
-            via = [ref.component("lark").operation("run_connection")]
-            condition = "SDK 回调 WithOnReconnected，重连计数加一"
-        }
-        ael.Transition {
-            from = "connecting"
-            to = "start_failed"
-            via = [ref.component("lark").operation("run_connection")]
-            condition = "就绪前出错，Start 返回错误"
-        }
-    ]
-    title = "长连接健康状态（TransportHealth）"
-    statement = "internal/lark 在内存中记录每条长连接的连接状态、重连次数和最近一次错误。"
-    description = "rex-lark status 的「连接」一行与 bridge 的 watchdog 读取的都是它。"
-}
-
-# ---------- 核心链路 ----------
-
-ael.Flow("inbound_to_terminal") {
-    mode = "pipeline"
-    trigger = ref.component("lark").operation("on_event")
-    title = "入站消息到终端注入"
-    statement = "飞书消息经过去重、路由和附件下载，最终作为一行文本注入绑定终端。"
-    steps = [
-        ael.Step(ref.component("lark").operation("on_event")) {
-            action = "按 message_id 去重；bridge 的 handler 未注册时先挂起事件，最多 50 个。"
-        }
-        "bot 自身发送的消息丢弃；消息 @ 的是本桥另一个 profile 的 bot 时忽略。"
-        ael.Step(ref.component("bridge").operation("inbound")) {
-            action = "第一个词是命令则按命令处理；未绑定的会话只应答 bind 和 help；stream 绑定转给监听者。"
-        }
-        ael.Step(ref.component("lark").operation("fetch_resources")) {
-            action = "图片和文件下载到 inbox，单个不超过 20 MiB，路径拼入文本。"
-        }
-        ael.Step(ref.component("rex").operation("inject")) {
-            action = "去除控制字符并折叠为一行，加上来源前缀后输入终端，并确认已提交。"
-        }
-        "注入成功后为该消息添加 OK reaction；失败时回复「注入失败」及原因；终端已退出则解除其绑定。"
-    ]
-    satisfies = [ref.requirement("chat_text_reaches_tab")]
-    preserves = [ref.invariant("chat_text_is_untrusted")]
-}
-
-ael.Flow("agent_reply_to_chat") {
-    mode = "pipeline"
-    trigger = ref.component("cli").operation("reply")
-    title = "agent reply 到会话"
-    statement = "agent 在终端内运行 rex-lark reply，文字和文件经本机 socket 由 bridge 发到绑定的会话。"
-    steps = [
-        ael.Step(ref.component("cli").operation("reply")) {
-            action = "把文字、渠道和文件路径封装为请求，POST /v1/send；CLI 不访问 state.db。"
-        }
-        ael.Step(ref.component("bridge").operation("send_from_agent")) {
-            action = "ParseSendRequest 校验请求结构，按终端定位绑定，再确定目标渠道。"
-        }
-        ael.Step(ref.component("lark").operation("upload")) {
-            action = "图片不超过 10 MiB、文件不超过 30 MiB、一次最多 4 个，边读边上传。"
-        }
-        "不带文件时，文字作为引用回复发送，引用对象是 30 分钟内最近一条入站消息；带文件或 notify 时作为顶层卡片发送。"
-        "发送后移除被回复消息上的 OK reaction，并抑制 60 秒内的 Done。"
-    ]
-    satisfies = [ref.requirement("agent_replies_from_tab")]
-    preserves = [ref.invariant("small_resident_heap")]
-}
-
-ael.Flow("bind_redeem") {
-    mode = "pipeline"
-    trigger = ref.component("cli").operation("bind")
-    title = "bind 码兑换"
-    statement = "目标终端内生成的 bind 码在群内兑换为绑定，同一个 bind 码只能兑换一次。"
-    steps = [
-        ael.Step(ref.component("cli").operation("bind")) {
-            action = "在目标终端内运行：清理过期 bind 码，生成 6 位 bind 码，默认 10 分钟内有效。"
-        }
-        "用户在群内对该 profile 的 bot 发送 bind <id>，无需 @。"
-        ael.Step(ref.component("bridge").operation("redeem_bind")) {
-            action = "查找该 bind 码：无效、过期或 profile 不符时直接回复原因；终端 bind 码对应的终端已退出时作废该 bind 码。"
-        }
-        ael.Step(ref.component("db").operation("bind")) {
-            action = "在同一个写事务内再次校验 bind 码，创建绑定，作废 bind 码，必要时设为主渠道。"
-        }
-        "回复「已绑定」；该终端的 blocked 卡片与 Done 从此发到此会话。"
-    ]
-    satisfies = [ref.requirement("chat_text_reaches_tab"), ref.requirement("compatible_with_1x")]
-    preserves = [ref.invariant("bind_code_redeems_once")]
-}
-
-ael.Flow("listen_stream") {
-    mode = "recovery"
-    trigger = ref.component("cli").operation("listen")
-    recovers = [ref.component("cli").operation("listen")]
-    title = "listen 接收与重连"
-    statement = "监听进程通过本机 socket 读取 stream 绑定的消息；bridge 重启时自动重连，绑定结束时以退出码 0 退出。"
-    steps = [
-        ael.Step(ref.component("cli").operation("listen")) {
-            action = "连接 GET /v1/inbound，先接收 hello 帧，再接收缓存的和实时的 message 帧，逐行写入 stdout。"
-        }
-        ael.Step(ref.component("bridge").operation("stream_inbound")) {
-            action = "有监听者时推帧；没有时缓存最近 50 条、保留 30 分钟；解除绑定时发送 end 帧。"
-        }
-        "bridge 不可达时按退避重连：存活超过 10 秒的流断开后立即重连；10 秒内断开的从 1 秒起指数退避，上限 30 秒。"
-        "收到 end 帧退出 0；会话不是 stream 绑定退出 2；该绑定已有其他监听者退出 3。"
-    ]
-    satisfies = [ref.requirement("processes_without_terminal"), ref.requirement("compatible_with_1x")]
+ael.Requirement("one_bridge_per_machine") {
+    title = "同机只有一个 bridge"
+    statement = "启动时先探测本机 socket，已经有 bridge 在应答就拒绝启动。"
+    description = "两个实例会分摊飞书事件并重复注入。"
 }
 
 # ---------- 不变量 ----------
 
 ael.Invariant("small_resident_heap") {
     category = "budget"
+    scope = [ref.component("lark_rest"), ref.component("lark_transport"), ref.component("bridge_core")]
     title = "常驻进程保持小堆"
     statement = "bridge 常驻时长期持有的堆只有几 MiB，上传和下载不占用这部分内存。"
     description = "启动路径之外不长期持有大对象，也不为每个事件保留无界缓存。internal/lark/stream_rss_test.go 检查 TotalAlloc 的增量。"
-    scope = [ref.component("lark"), ref.component("bridge")]
+}
+
+impl.Bind(ref.invariant("small_resident_heap")) {
+    unverified = [impl.Gap { reason = "由 internal/lark/stream_rss_test.go 的 TestStreamingMemory 按 TotalAlloc 增量覆盖；bridge 侧的缓存上限（50 条、5000 个）没有内存断言。" }]
 }
 
 ael.Invariant("schema_v4_stays_readable") {
     category = "consistency"
+    scope = [ref.component("db")]
     title = "state.db schema v4 兼容"
     statement = "1.x 的 Bun 实现写下的 state.db v4 可以原样打开，表结构不变。"
     description = "schema 版本记录在 PRAGMA user_version；高于 v4 的库拒绝打开。"
-    scope = [ref.component("db")]
+}
+
+impl.Bind(ref.invariant("schema_v4_stays_readable")) {
+    unverified = [impl.Gap { reason = "由 internal/db/db_test.go 的 TestSchema 打开 Bun 版写下的 v4 库来覆盖；零 pin 原型不绑定 verifier。" }]
 }
 
 ael.Invariant("bind_code_redeems_once") {
     category = "consistency"
+    scope = [ref.component("db"), ref.component("bridge_core")]
     title = "bind 码单次兑换"
     statement = "同一个 bind 码被并发兑换时最多产生一个绑定。"
-    scope = [ref.component("bridge"), ref.component("db")]
+    description = "核对、创建绑定和作废在 Store.Bind 的同一个写事务里完成。"
+}
+
+impl.Bind(ref.invariant("bind_code_redeems_once")) {
+    unverified = [impl.Gap { reason = "由 internal/bridge/bridge_test.go 的 TestBridgeBindFlow 和 internal/db/db_test.go 的 TestBindRules 覆盖；两个进程同时兑换同一个码没有用例。" }]
 }
 
 ael.Invariant("chat_text_is_untrusted") {
     category = "security"
+    scope = [ref.component("lark_events"), ref.component("bridge_kernel"), ref.component("bridge_core"), ref.component("rex")]
     title = "注入文本过滤控制字符"
     statement = "飞书发来的文字在进入终端前被处理成一行可打印字符。"
-    description = "终端把文字当作按键处理，一个 Ctrl-C、ESC 或换行都相当于一次按键。"
-    scope = [ref.component("lark"), ref.component("bridge"), ref.component("rex")]
+    description = "终端把文字当作按键处理，一个 Ctrl-C、ESC 或换行都相当于一次按键。StripControlChars 只在 internal/rex 的 Inject 里调用。"
 }
 
 impl.Bind(ref.invariant("chat_text_is_untrusted")) {
-    unverified = [impl.Gap { reason = "由 internal/rex/terminal_test.go 的注入测试覆盖；零 pin 原型不绑定 verifier。" }]
+    unverified = [impl.Gap { reason = "由 internal/rex/terminal_test.go 的 TestTerminalInject 覆盖注入主路径；零 pin 原型不绑定 verifier。" }]
 }
 
-impl.Bind(ref.invariant("small_resident_heap")) {
-    unverified = [impl.Gap { reason = "由 internal/lark/stream_rss_test.go 按 TotalAlloc 增量覆盖；零 pin 原型不绑定 verifier。" }]
+ael.Invariant("one_bridge_per_socket") {
+    category = "safety"
+    scope = [ref.component("bridge_server")]
+    title = "一个 socket 只有一个 bridge"
+    statement = "已有 bridge 在本机 socket 上应答时，第二个 bridge 拒绝启动，不会分摊飞书事件。"
+    description = "StartBridge 先 BridgeIsRunning 探测，StartLocalServer 再用 RefuseIfOwned 拒绝被占用的 socket；探测等待 ProbeMS（3 秒）。"
 }
 
-impl.Bind(ref.invariant("schema_v4_stays_readable")) {
-    unverified = [impl.Gap { reason = "由 internal/db/db_test.go 打开 Bun 版写下的 v4 库来覆盖；零 pin 原型不绑定 verifier。" }]
+impl.Bind(ref.invariant("one_bridge_per_socket")) {
+    unverified = [impl.Gap { reason = "由 internal/bridge/serve_test.go 的 TestServeSocketTaken 覆盖 socket 被占用的路径；「已有实例在应答」的探测分支没有用例。" }]
 }
 
-impl.Bind(ref.invariant("bind_code_redeems_once")) {
-    unverified = [impl.Gap { reason = "由 internal/bridge/bridge_test.go 的并发兑换用例覆盖；零 pin 原型不绑定 verifier。" }]
+ael.Invariant("injection_serial_per_terminal") {
+    category = "consistency"
+    scope = [ref.component("rex"), ref.component("bridge_core")]
+    title = "同一终端的注入串行"
+    statement = "同一个终端的注入按先后顺序一次执行一条，前一条确认提交后才开始下一条。"
+    description = "Terminal 为每个 block 维持一条串行链，Bridge 在发起注入前把它记为一轮的开始。"
 }
 
-# ---------- 决策 ----------
-
-ael.Decision("files_stream_not_buffer") {
-    title = "文件流式传输，不整块缓冲"
-    statement = "上传和下载都边读边传，不把整个文件读入内存。"
-    rationale = "常驻进程的堆只有几 MiB；20 到 30 MiB 的附件一旦进入内存，常驻内存的目标就无法保持。"
-    rejected_alternatives = {
-        "read_file_into_memory": "一个 30 MiB 的文件就意味着 30 MiB 的堆分配，internal/lark/stream_rss_test.go 按 TotalAlloc 增量的断言会失败。",
-    }
-    motivated_by = [ref.invariant("small_resident_heap")]
-    governs = [ref.component("lark").operation("upload"), ref.component("lark").operation("fetch_resources")]
+impl.Bind(ref.invariant("injection_serial_per_terminal")) {
+    unverified = [impl.Gap { reason = "internal/rex/terminal_test.go 用 Terminal.Queued 断言排队行为；两个 goroutine 同时注入同一终端的竞态没有专门用例。" }]
 }
 
-ael.Decision("inject_one_printable_line") {
-    title = "注入文本规范化为单行可打印字符"
-    statement = "输入终端的文字先去除控制字符并折叠为一行。"
-    rationale = "终端把文字当作按键处理。一个 Ctrl-C、ESC 或换行会打断 agent，或被当作命令执行。"
-    rejected_alternatives = {
-        "trust_chat_text": "飞书发来的文字不可信，控制字符会原样变成按键。",
-        "escape_in_bridge": "在 bridge 层再做一遍会产生两套规则，只有 internal/rex 这一个出口才约束得住。",
-    }
-    motivated_by = [ref.invariant("chat_text_is_untrusted")]
-    governs = [ref.component("rex").operation("inject"), ref.component("bridge").operation("inbound")]
+ael.Invariant("injection_skips_foreign_foreground") {
+    category = "safety"
+    scope = [ref.component("rex"), ref.component("bridge_core")]
+    title = "前台不是 agent 时不注入"
+    statement = "注入前并发查询终端、7501 根记录和前台进程；上报根记录的 agent 已不是前台进程时不注入。"
+    description = "否则文字会落入 shell 或别的程序。终端不存在时注入失败并照实回复。"
 }
 
-ael.Decision("redeem_bind_atomically") {
-    title = "bind 码原子兑换"
-    statement = "bind 码的校验、创建绑定和作废在同一个写事务内完成。"
-    rationale = "两个会话同时兑换同一个 bind 码时，先查询后删除的两步写法会让两边都通过校验。"
-    rejected_alternatives = {
-        "check_then_delete": "并发兑换会产生两个绑定，internal/bridge 的并发兑换测试复现过这条路径。",
-    }
-    motivated_by = [ref.invariant("bind_code_redeems_once")]
-    governs = [ref.component("db").operation("bind"), ref.component("db").state("bind_code"), ref.component("bridge").operation("redeem_bind")]
+impl.Bind(ref.invariant("injection_skips_foreign_foreground")) {
+    unverified = [impl.Gap { reason = "没有专门用例：internal/rex/terminal_test.go 的 TestTerminalInject 用固定的前台进程桩，不覆盖前台换成别的进程。" }]
 }
 
-ael.Decision("feishu_sdk_enters_by_two_doors") {
-    title = "飞书 SDK 的两个引入点"
-    statement = "运行期的飞书调用只在 internal/lark；应用注册流程例外，放在 internal/cli。"
-    rationale = "rex-lark init 负责创建应用并把凭据交给用户，此时还没有 app secret；把它放进 internal/lark，会让负责运行期的包同时承担交互流程。"
-    description = "internal/cli/cli.go 直接 import oapi-sdk-go/v3/scene/registration。长连接、事件分发和 REST 都在 internal/lark。其他包不得 import 该 SDK。"
-    rejected_alternatives = {
-        "wrap_registration_in_lark": "internal/lark 要为一个用不到 app secret 的流程再开一个出口，包的职责反而变得模糊。",
-        "cli_calls_raw_http": "注册流程的轮询、按租户切换域名和状态回调都需要重新实现。",
-    }
-    governs = [ref.component("cli"), ref.component("lark"), ref.component("bridge")]
+ael.Invariant("files_owner_only") {
+    category = "security"
+    scope = [ref.component("db"), ref.component("config"), ref.component("profiles"), ref.component("bridge_server"), ref.component("lark_rest")]
+    title = "状态文件仅本用户可读写"
+    statement = "state.db、config.json、profiles.json、socket 和 inbox 里的文件都只有本用户能读写。"
+    description = "入口先设 umask 0077；写文件的地方再把权限显式收紧到 0600。"
 }
 
-ael.Decision("os_exec_not_a_package_rule") {
-    title = "不以包级规则限制 os/exec"
-    statement = "不把 os/exec 限制在 internal/rex；其他包里以子进程调用外部命令的合法用途保持不变。"
-    rationale = "os/exec 在三个包的五个文件中都有用途：internal/rex 运行事件流和注入，internal/bridge 用 ps 读取内存并用 exec.LookPath 查找 rex，internal/cli 调用 launchctl。按包禁止会把它们一并禁掉。"
-    rejected_alternatives = {
-        "forbid_os_exec_outside_rex": "现有代码立即出现 5 处违禁，该规则只能依赖豁免维持。",
-    }
-    governs = [ref.component("rex"), ref.component("bridge"), ref.component("cli")]
+impl.Bind(ref.invariant("files_owner_only")) {
+    unverified = [impl.Gap { reason = "internal/db、config、profiles 和 internal/lark 的测试各自断言 0600；socket 文件的权限没有专门用例。" }]
 }
 
-ael.Decision("rest_has_one_exit") {
-    title = "REST 单一出口"
-    statement = "bridge 自身发起的飞书 REST 调用全部经 internal/lark/rest.go 发出。"
-    rationale = "重试、tenant token 刷新、超时和 multipart 流式正文集中在一处，调用阻塞时才能给出一致的结果。"
-    rejected_alternatives = {
-        "call_sdk_http_directly": "重试、tenant token 刷新和超时会出现多套实现，阻塞的调用没有一致的处理。",
-    }
-    governs = [ref.component("lark"), ref.component("lark").operation("upload")]
+ael.Invariant("bind_codes_stay_masked") {
+    category = "security"
+    scope = [ref.component("bridge_outbound"), ref.component("bridge_core")]
+    title = "卡片里的 bind 码打码"
+    statement = "发到飞书的卡片、状态文本和注入文字里，bind 码一律被打码，看到的人不能拿它去兑换绑定。"
+    description = "RedactCodes 在组卡片和渲染注入文字时调用，命令行里的 bind 命令本身除外。"
 }
 
-# ---------- 假设 ----------
-
-ael.Assumption("feishu_redelivers_failed_events") {
-    title = "处理失败的事件会被飞书重投"
-    statement = "handler 返回错误的事件，飞书会重新投递。"
-    description = "SDK 在 handler 返回 error 时回应 500；之后是否重投由飞书决定，本仓库未验证。"
-    if_broken = "启动期被挂起且溢出的事件会丢失，对应的消息不会进入终端。"
+impl.Bind(ref.invariant("bind_codes_stay_masked")) {
+    unverified = [impl.Gap { reason = "由 internal/bridge/text_test.go 的 TestRedactCodes 和 TestCards 覆盖；注入文字这一侧没有用例。" }]
 }
 
-ael.Assumption("root_state_moves_after_submit") {
-    title = "提交后 7501 根状态变化"
-    statement = "回车提交后终端的 7501 根状态会变化，事件流先于轮询给出提交证据。"
-    if_broken = "每次注入退化为每 600 ms 轮询 program_status 和 capture，一次注入多出几次 rex 调用。"
+ael.Invariant("done_once_per_turn") {
+    category = "consistency"
+    scope = [ref.component("bridge_outbound"), ref.component("bridge_core")]
+    title = "每个飞书发起的轮次一行 Done"
+    statement = "一个由飞书消息发起的轮次结束时，会话恰好收到一行 Done，agent 已回复过的轮次不再发。"
+    description = "Turns 记注入与 working 的时间关系，DoneSuppressAfterReplyMS 内 agent 发过回复就抑制 Done；对账得到的 done 不通知。"
 }
 
-ael.Assumption("events_go_to_one_connection") {
-    title = "事件只投递到单条长连接"
-    statement = "飞书把一个应用的事件只投递给一条长连接；同一台机器只允许一个 bridge。"
-    description = "启动时先探测 socket，已有 bridge 应答则拒绝启动。"
-    if_broken = "同机多实例或两机共用同一个 app 时事件被分摊，注入会重复或遗漏。"
+impl.Bind(ref.invariant("done_once_per_turn")) {
+    unverified = [impl.Gap { reason = "internal/bridge/parts_test.go 的 Turns 用例和 bridge_test.go 的 Done 抑制用例覆盖各分支；「恰好一行」没有端到端断言。" }]
 }
