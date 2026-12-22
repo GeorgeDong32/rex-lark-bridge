@@ -884,6 +884,121 @@ func readLine(t *testing.T, r *bufio.Reader) string {
 	return strings.TrimRight(line, "\n")
 }
 
+// openStream starts a server whose one inbound stream is the test's to write, and reads it up to its first
+// line: what is written next is the response still being written when Stop is called.
+func openStream(t *testing.T) (s *LocalServer, sockPath string, pw *io.PipeWriter, reader *bufio.Reader) {
+	t.Helper()
+	sockPath = tempSock(t)
+	pr, pipe := io.Pipe()
+	l := &Listener{reader: pr, writer: pipe, frames: make(chan []byte, listenerQueue), done: make(chan struct{})}
+	s, err := StartLocalServer(ServerOptions{
+		SockPath: sockPath,
+		Status:   func(context.Context) StatusResponse { return StatusResponse{StartedAt: "2026-11-26T00:00:00.000Z"} },
+		Send:     func(context.Context, SendRequest) SendResponse { return SendResponse{OK: true, ChatID: "oc"} },
+		Inbound:  func(context.Context, string, []string) (int, string, *Listener) { return 200, "", l },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, _, err := NewClient(sockPath, 0).Inbound(context.Background(), profiles.DefaultProfile, []string{"oc_a"})
+	if err != nil || status != 200 {
+		t.Fatalf("%d %v", status, err)
+	}
+	t.Cleanup(func() { body.Close() })
+	reader = bufio.NewReader(body)
+	go pipe.Write([]byte("first\n")) // io.Pipe: the write ends once the handler has taken it
+	if line := readLine(t, reader); line != "first" {
+		t.Fatalf("%q", line)
+	}
+	return s, sockPath, pipe, reader
+}
+
+type lineRead struct {
+	text string
+	err  error
+}
+
+// nextLine reads one line in the background: a stream that is still open leaves it waiting.
+func nextLine(reader *bufio.Reader) <-chan lineRead {
+	out := make(chan lineRead, 1)
+	go func() {
+		text, err := reader.ReadString('\n')
+		out <- lineRead{text, err}
+	}()
+	return out
+}
+
+func TestLocalServerStop(t *testing.T) {
+	t.Run("Given a stream response still being written / When the server stops / Then the response finishes first, before the connection is dropped", func(t *testing.T) {
+		s, sockPath, pw, reader := openStream(t)
+		stopped := make(chan struct{})
+		go func() {
+			s.Stop()
+			close(stopped)
+		}()
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			if c, err := net.Dial("unix", sockPath); err != nil {
+				break // the listener is gone: Stop is under way
+			} else {
+				c.Close()
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the server still takes connections")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		lines := nextLine(reader)
+		select {
+		case got := <-lines:
+			t.Fatalf("the stream ended while its response was still being written: %q %v", got.text, got.err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		go func() {
+			pw.Write([]byte("last\n"))
+			pw.Close()
+		}()
+		select {
+		case got := <-lines:
+			if got.text != "last\n" || got.err != nil {
+				t.Fatalf("%q %v", got.text, got.err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the stream never got the last line")
+		}
+		select {
+		case <-stopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Stop did not return once the response finished")
+		}
+	})
+	t.Run("Given a stream whose writer never finishes / When the server stops / Then the connection is dropped once the grace is up, not held for good", func(t *testing.T) {
+		s, _, _, reader := openStream(t)
+		lines := nextLine(reader)
+		started := time.Now()
+		stopped := make(chan struct{})
+		go func() {
+			s.Stop()
+			close(stopped)
+		}()
+		select {
+		case got := <-lines:
+			if got.err == nil {
+				t.Fatalf("%q", got.text)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the stalled stream was never dropped")
+		}
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Stop never returned")
+		}
+		if took := time.Since(started); took < shutdownGrace || took > shutdownGrace+3*time.Second {
+			t.Fatalf("Stop took %v", took)
+		}
+	})
+}
+
 func TestStreamRoutes(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Given a listener left idle / When the next frame comes 13 s later / Then it still gets it", func(t *testing.T) {

@@ -14,8 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // `rex-lark reply --file`: what a path is sent as, and that a large one travels as a stream, not as memory.
@@ -300,6 +303,75 @@ func TestUpload(t *testing.T) {
 		}
 		if reqs := f.take(); len(reqs) != 1 || reqs[0].Path != tokenPath {
 			t.Fatalf("%s", describe(reqs))
+		}
+	})
+
+	t.Run("Given a file whose open has not returned / When posted / Then Feishu is asked for nothing but the token until it does", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		d := NewDirect(Options{AppID: "cli_test", AppSecret: "sec", Domain: f.domain, UserName: "fake-bot", InboxDir: t.TempDir()})
+		// A FIFO opens for reading only once its write end is open: until the test opens that end, the
+		// uploader's open of the file has not returned.
+		fifo := filepath.Join(t.TempDir(), "pending.bin")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var tokens, uploads atomic.Int64 // seen as they arrive, before their bodies are read
+		f.handle = func(_ http.ResponseWriter, r *http.Request) bool {
+			switch r.URL.Path {
+			case tokenPath:
+				tokens.Add(1)
+			case "/open-apis/im/v1/files":
+				uploads.Add(1)
+			}
+			return false
+		}
+		posted := make(chan error, 1)
+		go func() {
+			_, err := d.PostFile(context.Background(), "oc_chat", fifo, &UploadMeta{Kind: "file", FileType: "stream", Name: "pending.bin"})
+			posted <- err
+		}()
+		deadline := time.Now().Add(10 * time.Second)
+		for tokens.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if tokens.Load() == 0 {
+			t.Fatal("the token was never asked for")
+		}
+		// The token is in hand, so the upload is the next request, if one is made before the file is open.
+		time.Sleep(500 * time.Millisecond)
+		if n := uploads.Load(); n != 0 {
+			t.Fatalf("%d upload request(s) reached Feishu while the file was still being opened", n)
+		}
+		// The open returns once the write end is there, and what it writes is what Feishu receives.
+		w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("pending")); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-posted:
+			if err != nil {
+				t.Fatalf("%v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the upload never finished")
+		}
+		reqs := f.take()
+		if count(reqs, "POST", "/open-apis/im/v1/files") != 1 {
+			t.Fatalf("%s", describe(reqs))
+		}
+		for _, r := range reqs {
+			if r.Path != "/open-apis/im/v1/files" {
+				continue
+			}
+			if body := Stringify(r.Body); !strings.Contains(body, `"name":"pending.bin"`) || !strings.Contains(body, `"size":7`) || !strings.Contains(body, `"text":"pending"`) {
+				t.Fatalf("Feishu received %s", body)
+			}
 		}
 	})
 

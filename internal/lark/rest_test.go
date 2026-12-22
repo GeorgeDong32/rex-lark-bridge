@@ -3,8 +3,10 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptrace"
@@ -46,6 +48,11 @@ const (
 
 func within(base, got time.Duration) bool {
 	return got >= time.Duration(float64(base)*0.8) && got <= time.Duration(float64(base)*1.2)
+}
+
+// form is a multipart body that has nothing to open first: its parts are written from memory.
+func form(write func(*multipart.Writer) error) func() (func(*multipart.Writer) error, func(), error) {
+	return func() (func(*multipart.Writer) error, func(), error) { return write, func() {}, nil }
 }
 
 func describe(reqs []recordedRequest) string {
@@ -280,6 +287,66 @@ func TestRest(t *testing.T) {
 		}
 	})
 
+	t.Run("Given a body whose file cannot be opened / When posted / Then no request goes out", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		var arrivals atomic.Int64 // counted as the request arrives, before anything of it is read
+		f.handle = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/open-apis/im/v1/files" {
+				arrivals.Add(1)
+			}
+			return false
+		}
+		r, _ := newRest(f, nil)
+		_, err := r.PostForm(context.Background(), "/open-apis/im/v1/files", func() (func(*multipart.Writer) error, func(), error) {
+			return nil, nil, fs.ErrNotExist
+		})
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%v", err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if reqs := f.take(); arrivals.Load() != 0 || len(reqs) != 1 || reqs[0].Path != tokenPath {
+			t.Fatalf("%d arrivals%s", arrivals.Load(), describe(reqs))
+		}
+	})
+
+	t.Run("Given a body whose open never returns / When posted / Then it fails on the upload's own bound, with no request", func(t *testing.T) {
+		f := startFakeFeishu(t)
+		var arrivals atomic.Int64 // counted as the request arrives, before anything of it is read
+		f.handle = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/open-apis/im/v1/files" {
+				arrivals.Add(1)
+			}
+			return false
+		}
+		r, _ := newRest(f, func(o *RestOptions) { o.UploadMS = 150 })
+		never := make(chan struct{})
+		type outcome struct {
+			err  error
+			took time.Duration
+		}
+		done := make(chan outcome, 1)
+		started := time.Now()
+		go func() {
+			_, err := r.PostForm(context.Background(), "/open-apis/im/v1/files", func() (func(*multipart.Writer) error, func(), error) {
+				<-never // a mount that has gone away, a FIFO no one writes to
+				return nil, nil, nil
+			})
+			done <- outcome{err, time.Since(started)}
+		}()
+		select {
+		case got := <-done:
+			if !errors.Is(got.err, context.DeadlineExceeded) || got.took < 150*time.Millisecond || got.took > 5*time.Second {
+				t.Fatalf("%v after %v", got.err, got.took)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the upload is held by an open that never returns")
+		}
+		time.Sleep(300 * time.Millisecond)
+		if reqs := f.take(); arrivals.Load() != 0 || len(reqs) != 1 || reqs[0].Path != tokenPath {
+			t.Fatalf("%d arrivals%s", arrivals.Load(), describe(reqs))
+		}
+	})
+
 	t.Run("Given an upload / When Feishu fails to answer it / Then it is the sender's decision: no second try", func(t *testing.T) {
 		f := startFakeFeishu(t)
 		var uploads atomic.Int64
@@ -291,7 +358,7 @@ func TestRest(t *testing.T) {
 			return 0, nil, false
 		}
 		r, sleeps := newRest(f, nil)
-		res, err := r.PostForm(context.Background(), "/open-apis/im/v1/files", func(w *multipart.Writer) error { return w.WriteField("file_type", "stream") })
+		res, err := r.PostForm(context.Background(), "/open-apis/im/v1/files", form(func(w *multipart.Writer) error { return w.WriteField("file_type", "stream") }))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +380,7 @@ func TestRest(t *testing.T) {
 		}
 		r, _ := newRest(f, func(o *RestOptions) { o.UploadMS = 150 })
 		started := time.Now()
-		_, err := r.PostForm(context.Background(), "/open-apis/im/v1/files", func(w *multipart.Writer) error {
+		_, err := r.PostForm(context.Background(), "/open-apis/im/v1/files", form(func(w *multipart.Writer) error {
 			if err := w.WriteField("file_type", "stream"); err != nil {
 				return err
 			}
@@ -323,7 +390,7 @@ func TestRest(t *testing.T) {
 			}
 			_, err = io.Copy(part, endlessReader{})
 			return err
-		})
+		}))
 		took := time.Since(started)
 		if err == nil {
 			t.Fatal("a stalled upload came back")

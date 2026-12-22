@@ -91,32 +91,35 @@ func contentType(name string) string {
 }
 
 func (u *Uploader) upload(ctx context.Context, path string, meta UploadMeta) (string, error) {
-	res, err := u.rest.PostForm(ctx, "/open-apis/im/v1/"+meta.Kind+"s", func(w *multipart.Writer) error {
-		// Opened per attempt: a token Feishu rejects means the body is built again, from the file's start.
+	res, err := u.rest.PostForm(ctx, "/open-apis/im/v1/"+meta.Kind+"s", func() (write func(*multipart.Writer) error, release func(), err error) {
+		// Opened per attempt, before any request: a token Feishu rejects means the body is built again from
+		// the file's start, and a file that will not open never reaches Feishu.
 		f, err := os.Open(path)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		defer f.Close()
-		if meta.Kind != "image" {
-			if err := w.WriteField("file_type", meta.FileType); err != nil {
+		write = func(w *multipart.Writer) error {
+			if meta.Kind != "image" {
+				if err := w.WriteField("file_type", meta.FileType); err != nil {
+					return err
+				}
+				if err := w.WriteField("file_name", meta.Name); err != nil {
+					return err
+				}
+			} else if err := w.WriteField("image_type", "message"); err != nil {
 				return err
 			}
-			if err := w.WriteField("file_name", meta.Name); err != nil {
+			h := textproto.MIMEHeader{}
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename=%q`, meta.Kind, meta.Name))
+			h.Set("Content-Type", contentType(meta.Name))
+			part, err := w.CreatePart(h)
+			if err != nil {
 				return err
 			}
-		} else if err := w.WriteField("image_type", "message"); err != nil {
+			_, err = io.Copy(part, f)
 			return err
 		}
-		h := textproto.MIMEHeader{}
-		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename=%q`, meta.Kind, meta.Name))
-		h.Set("Content-Type", contentType(meta.Name))
-		part, err := w.CreatePart(h)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(part, f)
-		return err
+		return write, func() { f.Close() }, nil
 	})
 	if err != nil {
 		return "", err

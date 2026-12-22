@@ -124,7 +124,14 @@ func StartLocalServer(o ServerOptions) (*LocalServer, error) {
 	return s, nil
 }
 
+// shutdownGrace bounds how long Stop waits for a stream response still being written, an `end` frame on its
+// way to a listener, before the connection is dropped.
+const shutdownGrace = 2 * time.Second
+
 func (s *LocalServer) Stop() {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	_ = s.srv.Shutdown(ctx)
 	_ = s.srv.Close()
 	_ = os.Remove(s.sockPath)
 }

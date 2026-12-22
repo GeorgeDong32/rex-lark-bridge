@@ -302,21 +302,56 @@ func (r *Rest) Get(ctx context.Context, path string, timeoutMS int64) (*http.Res
 	return r.send(ctx, http.MethodGet, path, staticBody("", ""), timeout, true, false)
 }
 
-// PostForm sends a multipart body that is written as the request goes out, not into memory first.
-func (r *Rest) PostForm(ctx context.Context, path string, form func(w *multipart.Writer) error) (*http.Response, error) {
+// PostForm sends a multipart body that is written as the request goes out, not into memory first. `open`
+// has the upload's own time to run, before each attempt's request: when it fails no request is made, and
+// what it opened is released once that attempt's body has been written.
+func (r *Rest) PostForm(ctx context.Context, path string, open func() (write func(w *multipart.Writer) error, release func(), err error)) (*http.Response, error) {
 	build := func() (io.Reader, string, error) {
+		write, release, err := openWithin(ctx, r.uploadMS, open)
+		if err != nil {
+			return nil, "", err
+		}
 		pr, pw := io.Pipe()
 		w := multipart.NewWriter(pw)
 		go func() {
-			err := form(w)
+			err := write(w)
 			if err == nil {
 				err = w.Close() // the ending boundary: without it Feishu reads a body that stops short
 			}
+			release()
 			pw.CloseWithError(err)
 		}()
 		return pr, w.FormDataContentType(), nil
 	}
 	return r.send(ctx, http.MethodPost, path, build, r.uploadMS, false, false)
+}
+
+// openWithin gives open as long as the upload may take: a file on a mount that has gone away, a FIFO no one
+// writes to, must not hold the upload for good. What open yields after that is released.
+func openWithin(ctx context.Context, wait time.Duration, open func() (write func(w *multipart.Writer) error, release func(), err error)) (func(w *multipart.Writer) error, func(), error) {
+	type outcome struct {
+		write   func(w *multipart.Writer) error
+		release func()
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		write, release, err := open()
+		done <- outcome{write, release, err}
+	}()
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	select {
+	case got := <-done:
+		return got.write, got.release, got.err
+	case <-bounded.Done():
+		go func() {
+			if got := <-done; got.release != nil {
+				got.release()
+			}
+		}()
+		return nil, nil, bounded.Err()
+	}
 }
 
 func (r *Rest) PostJSON(ctx context.Context, path string, body any) (*http.Response, error) {
