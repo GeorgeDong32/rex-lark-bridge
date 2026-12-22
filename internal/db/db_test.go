@@ -1,11 +1,14 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -775,6 +778,308 @@ func TestStateAndQueue(t *testing.T) {
 		mustBind(t, s, BindInput{Profile: "rex", ChatID: "oc_a", BlockID: "block:aaa", SessionID: session, Path: "/p"})
 		if v := scalar(t, s.DB, "PRAGMA user_version"); v != "4" {
 			t.Fatal("v" + v)
+		}
+	})
+}
+
+// pendingCode registers a bind code for one tab, the way `rex-lark bind` leaves it in the file.
+func pendingCode(t *testing.T, s *Store, code string) {
+	t.Helper()
+	block, sess := "block:redeem", session
+	p := PendingBind{Code: code, Profile: "rex", Mode: "inject", BlockID: &block, SessionID: &sess, Path: "/tmp/redeem", ExpiresAt: now() + 600_000}
+	if err := s.PendingBindAdd(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// redeem is what the chat's `bind` command does for one chat: read the code's row, then hand it to Bind.
+func redeem(s *Store, code, chatID string) (BindResult, error) {
+	p, err := s.PendingBindGet(context.Background(), code)
+	if err != nil {
+		return BindResult{}, err
+	}
+	if p == nil {
+		return BindResult{Reason: "gone before inspection"}, nil
+	}
+	return s.Bind(context.Background(), BindInput{Profile: p.Profile, ChatID: chatID, Pending: p})
+}
+
+// oneWinner checks what two redeemers of one code left behind: one binding, one refusal that says why, no code.
+func oneWinner(t *testing.T, s *Store, code string, results [2]BindResult, chats [2]string, bindings int) {
+	t.Helper()
+	bound := 0
+	for i, r := range results {
+		if r.OK {
+			bound++
+			if r.Binding == nil || r.Binding.ChatID != chats[i] {
+				t.Fatalf("%s bound %+v", chats[i], r.Binding)
+			}
+		} else if r.Reason == "" {
+			t.Fatalf("%s was refused without a reason: %+v", chats[i], r)
+		}
+	}
+	if bound != 1 {
+		t.Fatalf("%d of two redeemers bound: %+v", bound, results)
+	}
+	ctx := context.Background()
+	if p, err := s.PendingBindGet(ctx, code); err != nil || p != nil {
+		t.Fatalf("the code survived: %+v %v", p, err)
+	}
+	if bs, err := s.ListBindings(ctx); err != nil || len(bs) != bindings {
+		t.Fatalf("%d bindings where %d were expected: %v", len(bs), bindings, err)
+	}
+}
+
+func openAt(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestBindRedeemOnce(t *testing.T) {
+	t.Run("Given one bind code and two connections to the same file / When two chats redeem it at once / Then exactly one of them binds", func(t *testing.T) {
+		path := tmpPath(t)
+		stores := [2]*Store{openAt(t, path), openAt(t, path)}
+		var wins [2]int
+		const rounds = 100
+		for round := 0; round < rounds; round++ {
+			code := fmt.Sprintf("RACE%02d", round)
+			chats := [2]string{fmt.Sprintf("oc_%d_a", round), fmt.Sprintf("oc_%d_b", round)}
+			pendingCode(t, stores[0], code)
+			start := make(chan struct{})
+			var results [2]BindResult
+			var errs [2]error
+			var wg sync.WaitGroup
+			for i := range stores {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-start
+					results[i], errs[i] = redeem(stores[i], code, chats[i])
+				}(i)
+			}
+			close(start)
+			wg.Wait()
+			for i := range stores {
+				if errs[i] != nil {
+					t.Fatalf("round %d, %s: %v", round, chats[i], errs[i])
+				}
+				if results[i].OK {
+					wins[i]++
+				}
+			}
+			oneWinner(t, stores[1], code, results, chats, round+1)
+		}
+		t.Logf("%d codes redeemed by two connections at once: the first connection won %d, the second %d", rounds, wins[0], wins[1])
+	})
+}
+
+type redeemReport struct {
+	OK     bool
+	Reason string
+	Chat   string
+	Err    string
+}
+
+// redeemChild is the second process. `first` says who opens the redeeming transaction first: that side stops
+// inside its BEGIN IMMEDIATE, holding the write lock, until `resume` appears, so the other side has read the
+// same live code before either of them can delete it.
+func redeemChild(args []string) int {
+	path, code, chat, ready, goFile, result, holding, resume, inspected, first := args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9]
+	report := func(r BindResult, err error) int {
+		rep := redeemReport{OK: r.OK, Reason: r.Reason}
+		if r.Binding != nil {
+			rep.Chat = r.Binding.ChatID
+		}
+		if err != nil {
+			rep.Err = err.Error()
+		}
+		out, _ := json.Marshal(rep)
+		_ = os.WriteFile(result, out, 0o600)
+		return 0
+	}
+	fail := func(err error) int { return report(BindResult{}, err) }
+	s, err := Open(path)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	if first == "child" {
+		s.probe = func() {
+			_ = os.WriteFile(holding, nil, 0o600)
+			for deadline := time.Now().Add(30 * time.Second); ; {
+				if _, err := os.Stat(resume); err == nil {
+					return
+				}
+				if time.Now().After(deadline) {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	p, err := s.PendingBindGet(context.Background(), code)
+	if err != nil {
+		return fail(err)
+	}
+	if first == "child" {
+		if p == nil {
+			return fail(errors.New("the code was gone before the child looked"))
+		}
+		if err := os.WriteFile(ready, nil, 0o600); err != nil {
+			return fail(err)
+		}
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if _, err := os.Stat(goFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fail(errors.New("never told to go"))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if first == "parent" {
+		if p == nil {
+			return fail(errors.New("the code was gone before the child looked"))
+		}
+		if err := os.WriteFile(inspected, nil, 0o600); err != nil {
+			return fail(err)
+		}
+	}
+	if p == nil {
+		return report(BindResult{Reason: "gone before inspection"}, nil)
+	}
+	r, err := s.Bind(context.Background(), BindInput{Profile: p.Profile, ChatID: chat, Pending: p})
+	return report(r, err)
+}
+
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	var args []string
+	for i, a := range os.Args {
+		if a == "--" && i+1 < len(os.Args) {
+			args = os.Args[i+1:]
+		}
+	}
+	os.Exit(redeemChild(args))
+}
+
+func waitForFile(t *testing.T, what, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not appear", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func bindWith(t *testing.T, s *Store, p *PendingBind, chatID string) <-chan BindResult {
+	t.Helper()
+	done := make(chan BindResult, 1)
+	go func() {
+		r, err := s.Bind(context.Background(), BindInput{Profile: p.Profile, ChatID: chatID, Pending: p})
+		if err != nil {
+			t.Errorf("%s: %v", chatID, err)
+		}
+		done <- r
+	}()
+	return done
+}
+
+func TestBindRedeemAcrossProcesses(t *testing.T) {
+	chats := [2]string{"oc_parent", "oc_child"}
+	t.Run("Given two processes that have both read the same live bind code / When each redeems it in its own transaction / Then the one that opens the write lock second is refused", func(t *testing.T) {
+		for _, first := range []string{"child", "parent"} {
+			t.Run("first to open the write lock: "+first, func(t *testing.T) {
+				const rounds = 3
+				for round := 0; round < rounds; round++ {
+					path := tmpPath(t)
+					mine := openAt(t, path)
+					code := fmt.Sprintf("PROC%02d", round)
+					pendingCode(t, mine, code)
+					dir := t.TempDir()
+					ready, goFile, result := filepath.Join(dir, "ready"), filepath.Join(dir, "go"), filepath.Join(dir, "result")
+					holding, resume, inspected := filepath.Join(dir, "holding"), filepath.Join(dir, "resume"), filepath.Join(dir, "inspected")
+					cmd := osexec.Command(os.Args[0], "-test.run=^TestHelperProcess$", "--", path, code, chats[1], ready, goFile, result, holding, resume, inspected, first)
+					cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
+					var out bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &out, &out
+					if err := cmd.Start(); err != nil {
+						t.Fatal(err)
+					}
+					var mineResult BindResult
+					if first == "child" {
+						waitForFile(t, "the second process", ready)
+						if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						waitForFile(t, "the second process inside its transaction", holding)
+						p, err := mine.PendingBindGet(context.Background(), code)
+						if err != nil || p == nil {
+							t.Fatalf("this process read the code while the other held the write lock: %+v %v", p, err)
+						}
+						done := bindWith(t, mine, p, chats[0])
+						if err := os.WriteFile(resume, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						mineResult = <-done
+					} else {
+						mineHolding := filepath.Join(dir, "mine-holding")
+						mine.probe = func() {
+							_ = os.WriteFile(mineHolding, nil, 0o600)
+							waitForFile(t, "the go-ahead for this process", resume)
+						}
+						p, err := mine.PendingBindGet(context.Background(), code)
+						if err != nil || p == nil {
+							t.Fatalf("this process read the code: %+v %v", p, err)
+						}
+						done := bindWith(t, mine, p, chats[0])
+						waitForFile(t, "this process inside its transaction", mineHolding)
+						if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						waitForFile(t, "the second process to read the code", inspected)
+						if err := os.WriteFile(resume, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						mineResult = <-done
+					}
+					if err := cmd.Wait(); err != nil {
+						t.Fatalf("the second process: %v\n%s", err, out.String())
+					}
+					raw, err := os.ReadFile(result)
+					if err != nil {
+						t.Fatalf("the second process left no result: %v\n%s", err, out.String())
+					}
+					var theirs redeemReport
+					if err := json.Unmarshal(raw, &theirs); err != nil || theirs.Err != "" {
+						t.Fatalf("the second process: %v %q %s", err, raw, out.String())
+					}
+					results := [2]BindResult{mineResult, {OK: theirs.OK, Reason: theirs.Reason}}
+					if theirs.OK {
+						results[1].Binding = &Binding{ChatID: theirs.Chat}
+					}
+					oneWinner(t, mine, code, results, chats, 1)
+					want := 1
+					if first == "parent" {
+						want = 0
+					}
+					if !results[want].OK || results[1-want].OK {
+						t.Fatalf("the lock order did not decide: %+v", results)
+					}
+				}
+			})
 		}
 	})
 }

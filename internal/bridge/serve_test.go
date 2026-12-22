@@ -244,6 +244,22 @@ func TestServeSocketTaken(t *testing.T) {
 			t.Fatalf("the socket file is still there: %v", err)
 		}
 	})
+	t.Run("Given a free socket path / When the bridge is served / Then the socket file is a socket only its owner may read or write", func(t *testing.T) {
+		f := setup(t, setupOptions{})
+		sockPath := tempSock(t)
+		s, err := Serve(ctx, ServeDeps{DB: f.store, Config: f.cfg, CLI: f.cli, Transports: f.bridge.deps.Transports, Log: f.h.log, SockPath: sockPath, Timers: f.timers.timers()}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Stop()
+		info, err := os.Stat(sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode(); mode&os.ModeSocket == 0 || mode.Perm()&0o777 != 0o600 {
+			t.Fatalf("socket file mode %v", mode)
+		}
+	})
 }
 
 // ---- status ----
@@ -819,6 +835,17 @@ func TestLocalServer(t *testing.T) {
 		}
 		if status, _ := call(t, sockPath, http.MethodPost, RouteUnbind, `{"chatId":"oc"}`); status != 404 {
 			t.Fatalf("unbind %d", status)
+		}
+	})
+	t.Run("Given a fresh path / When the local server starts / Then the socket file is already 0600 before the first request", func(t *testing.T) {
+		sockPath := tempSock(t)
+		start(t, opts(sockPath))
+		info, err := os.Stat(sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode(); mode&os.ModeSocket == 0 || mode.Perm()&0o777 != 0o600 {
+			t.Fatalf("socket file mode %v", mode)
 		}
 	})
 }

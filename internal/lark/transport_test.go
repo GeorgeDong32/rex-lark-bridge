@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -162,6 +163,42 @@ func TestDirect(t *testing.T) {
 		d.OnMessage(c.onMessage)
 		if err := d.onEvent(context.Background(), event); err != nil || c.count() != 1 {
 			t.Fatalf("redelivery: %d, %v", c.count(), err)
+		}
+	})
+	t.Run("Given no handler yet / When more than the 50 events startup admits arrive / Then the 51st is refused for redelivery, and the 50 admitted are delivered once", func(t *testing.T) {
+		d := NewDirect(Options{})
+		d.mu.Lock()
+		d.bot = botInfo{}
+		d.mu.Unlock()
+		ctx := context.Background()
+		var refused atomic.Int32
+		var wg sync.WaitGroup
+		for i := 0; i < 50; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				raw := []byte(Stringify(textEvent(fmt.Sprintf("om_%d", i), "early")))
+				if err := d.onEvent(ctx, raw); err != nil {
+					refused.Add(1)
+				}
+			}(i)
+		}
+		eventually(t, "the 50 startup admissions to fill up", func() bool {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.waiting == 50
+		})
+		late, cancelLate := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancelLate()
+		err := d.onEvent(late, []byte(Stringify(textEvent("om_late", "late"))))
+		if err == nil || !strings.Contains(err.Error(), "已满") {
+			t.Fatalf("the 51st event: %v", err)
+		}
+		c := &collector{}
+		d.OnMessage(c.onMessage)
+		wg.Wait()
+		if refused.Load() != 0 || c.count() != 50 {
+			t.Fatalf("refused %d, delivered %d", refused.Load(), c.count())
 		}
 	})
 	t.Run("Given a connection that is up / When asked how it is / Then it says so, and when Feishu last spoke to it", func(t *testing.T) {

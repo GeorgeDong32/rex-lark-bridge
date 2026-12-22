@@ -482,6 +482,17 @@ func TestStreamRegistry(t *testing.T) {
 			}
 		}
 	})
+	t.Run("Given the 50 messages a slot may keep / When 51 wait for a listener / Then the oldest is dropped and counted", func(t *testing.T) {
+		r := NewStreamRegistry()
+		for i := 0; i < 51; i++ {
+			if r.Push("rex", "oc_a", msg(i, time.Now().UnixMilli())) {
+				t.Fatal("delivered without a listener")
+			}
+		}
+		if s := r.Stats("rex", "oc_a"); s != (StreamStats{false, 50, 1}) {
+			t.Fatalf("%+v", s)
+		}
+	})
 }
 
 func TestInbox(t *testing.T) {

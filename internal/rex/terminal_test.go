@@ -3,8 +3,10 @@ package rex
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -307,6 +309,111 @@ func TestTerminalInject(t *testing.T) {
 		r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hi")
 		if r.OK || !r.Gone {
 			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("Given sixteen injections into one tab at once / While each sits inside `rex send` until released / Then never two are inside rex together, and every Enter follows its own send", func(t *testing.T) {
+		const total = 16
+		f := newFakeRexAPI()
+		term := newTestTerminal(f, 5000)
+		gates := make(chan chan struct{}, total)
+		var mu sync.Mutex
+		var order []string
+		var spans [][2]int64
+		var clock, inside, peak int64
+		f.onSend = func(text string) {
+			mu.Lock()
+			clock++
+			spans = append(spans, [2]int64{clock, 0})
+			inside++
+			if inside > peak {
+				peak = inside
+			}
+			order = append(order, "send")
+			mu.Unlock()
+			gate := make(chan struct{})
+			gates <- gate
+			<-gate
+			mu.Lock()
+			clock++
+			spans[len(spans)-1][1] = clock
+			inside--
+			mu.Unlock()
+		}
+		f.onKey = func(blockID, _ string) {
+			mu.Lock()
+			order = append(order, "enter")
+			mu.Unlock()
+			term.NotifyState(blockID, "working")
+		}
+		var wg sync.WaitGroup
+		texts := make([]string, total)
+		for i := range texts {
+			texts[i] = fmt.Sprintf("message %d", i)
+		}
+		for _, text := range texts {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if r, _ := term.Inject(context.Background(), fakeBlock, fakeSession, text); !r.OK {
+					t.Errorf("%s: %+v", text, r)
+				}
+			}()
+		}
+		for released := 0; released < total; released++ {
+			var gate chan struct{}
+			select {
+			case gate = <-gates:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("only %d of %d injections reached rex", released, total)
+			}
+			mu.Lock()
+			insideNow := inside
+			mu.Unlock()
+			if insideNow != 1 {
+				t.Fatalf("with injection %d inside rex, %d are inside: %v", released+1, insideNow, spans)
+			}
+			close(gate)
+		}
+		wg.Wait()
+		slices.SortFunc(spans, func(a, b [2]int64) int { return int(a[0] - b[0]) })
+		for i, span := range spans {
+			if span[1] <= span[0] {
+				t.Fatalf("injection %d never left rex: %v", i, spans)
+			}
+			if i > 0 && span[0] < spans[i-1][1] {
+				t.Fatalf("injections %d and %d were inside rex together: %v", i-1, i, spans)
+			}
+		}
+		if peak != 1 {
+			t.Fatalf("%d injections inside rex at once", peak)
+		}
+		if len(order) != 2*total {
+			t.Fatalf("%d steps for %d injections: %v", len(order), total, order)
+		}
+		for i, step := range order {
+			want := "send"
+			if i%2 == 1 {
+				want = "enter"
+			}
+			if step != want {
+				t.Fatalf("step %d is %s, not %s: %v", i, step, want, order)
+			}
+		}
+		if term.Queued() != 0 || len(f.sentTexts()) != total || len(f.pressed()) != total {
+			t.Fatalf("queued %d, sent %d, pressed %d", term.Queued(), len(f.sentTexts()), len(f.pressed()))
+		}
+	})
+	t.Run("Given a tab whose foreground is now a shell / When injected / Then nothing is typed or submitted, and the tab is not reported gone", func(t *testing.T) {
+		f := newFakeRexAPI()
+		f.process = func() *ProcessInfo { return &ProcessInfo{Foreground: &ProcInfo{PID: 1, Name: "zsh"}} }
+		var drafts int
+		term := NewTerminal(f, TerminalOptions{BeforeSubmit: func(string) func(bool) { drafts++; return func(bool) {} }, Log: func(string) {}})
+		r, err := term.Inject(context.Background(), fakeBlock, fakeSession, "hi")
+		if err != nil || r.OK || r.Gone || r.Reason != "agent 已退出，未注入" {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if len(f.sentTexts()) != 0 || len(f.pressed()) != 0 || drafts != 0 {
+			t.Fatalf("sent %v, pressed %v, drafts %d", f.sentTexts(), f.pressed(), drafts)
 		}
 	})
 }
