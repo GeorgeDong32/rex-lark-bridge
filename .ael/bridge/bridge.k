@@ -584,7 +584,7 @@ ael.Operation(ref.component("bridge_server"), "serve_loop") {
     calls = [ref.component("bridge_server").operation("fatal_exit")]
     title = "运行到停止"
     statement = "Serve 装配完成后 Run 等到 SIGTERM、SIGINT 或致命错误，Wait 收尾，Stop 逐项停掉 socket、事件流和每条连接。"
-    description = "runUntilStopped 把停止原因翻译成退出码：正常停止 0，致命 1。"
+    description = "runUntilStopped 把停止原因翻译成退出码：正常停止 0，致命 1。停 socket 时最多等 shutdownGrace（2 秒）让监听者的 end 帧写完，再断开连接。"
     effects = ["blocking"]
 }
 

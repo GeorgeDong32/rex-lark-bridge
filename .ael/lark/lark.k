@@ -98,7 +98,7 @@ ael.Operation(ref.component("lark_rest"), "upload") {
     preserves = [ref.invariant("small_resident_heap")]
     title = "流式上传"
     statement = "Uploader.Send 先用 ClassifyUpload 判断图片还是文件并检查大小，再以 multipart 经 PostForm 边读边传。"
-    description = "文件在每次重试时重新打开；图片不超过 10 MiB，文件不超过 30 MiB。"
+    description = "文件在每次尝试发请求之前打开，打不开就不发上传请求，句柄在正文写完后关闭；图片不超过 10 MiB，文件不超过 30 MiB。"
     effects = ["blocking", "io", "allocates"]
 }
 

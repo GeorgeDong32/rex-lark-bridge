@@ -130,7 +130,8 @@ rex-lark listen ◄──(unix sock, ndjson)── LocalServer ◄── bridge 
 
 ### Go 1.26 / net/http（实测）
 
-- `io.Pipe` 是同步的：写端写多少、读端才读多少。流式上传的 body 由一个 goroutine 写进 pipe，Feishu 读多快文件就读多快；body 每次重试都重建（否则换 token 重发时文件已在末尾），multipart writer 必须显式 `Close` 才有结束边界。
+- `io.Pipe` 是同步的：写端写多少、读端才读多少。流式上传的 body 由一个 goroutine 写进 pipe，Feishu 读多快文件就读多快；body 每次重试都重建（否则换 token 重发时文件已在末尾），multipart writer 必须显式 `Close` 才有结束边界。请求头不等 body 的第一个字节：到写 body 时才发现文件打不开，上传请求已经出去了，所以文件要在发请求之前打开。
+- `http.Server.Close` 立刻断开所有连接，正在写的流式应答会被截断（监听者的 `end` 帧就是这样丢的）；`Shutdown` 等活跃请求返回，要带超时，之后再 `Close`。
 - handler 返回时它的请求 context 就被取消：在 handler 里起的后台工作要用自己的 context（`context.WithoutCancel`）。
 - 响应体读到 EOF，连接在那一刻就回连接池，不调 `Close` 也能复用；没读完就 `Close` 才需要真正的 Close 把连接放掉——包装响应体的 Reader 必须把 Close 传给被包装的那个。
 - 请求体超限（413）要先读完（至多 `BodyDrainBytes`）再拒绝，否则客户端看到的是 broken pipe 而不是 413。
