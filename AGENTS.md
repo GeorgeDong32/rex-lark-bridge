@@ -29,6 +29,8 @@ go vet ./...
 go test -race -count=1 ./...
 ```
 
+开发中的快速回路用 `sh scripts/check.sh --fast`（gofmt + vet + `-short` 全量）；完整门禁用 `sh scripts/check.sh`。
+
 修 bug 或加行为时，先写一个会失败的测试，再改实现，最后把实现还原一次，确认测试确实失败。
 
 ## 测试

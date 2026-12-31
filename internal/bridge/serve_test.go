@@ -738,6 +738,9 @@ func TestLocalServer(t *testing.T) {
 		}
 	})
 	t.Run("Given a socket something holds without answering / When a bridge starts / Then it is refused: a stuck bridge may own it", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("the ownership probe waits out the real 3000 ms silence")
+		}
 		sockPath := tempSockPath()
 		defer os.RemoveAll(filepath.Dir(sockPath))
 		mute, err := net.Listen("unix", sockPath)
@@ -972,6 +975,9 @@ func TestLocalServerStop(t *testing.T) {
 		}
 	})
 	t.Run("Given a stream whose writer never finishes / When the server stops / Then the connection is dropped once the grace is up, not held for good", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("Stop holds the stalled stream for the real 2 s shutdownGrace")
+		}
 		s, _, _, reader := openStream(t)
 		lines := nextLine(reader)
 		started := time.Now()

@@ -494,7 +494,8 @@ func TestCLIAgainstBridge(t *testing.T) {
 		srv, err := bridge.StartLocalServer(bridge.ServerOptions{
 			SockPath: config.SockPath(),
 			Status: func(ctx context.Context) bridge.StatusResponse {
-				deadline := time.Now().Add(500 * time.Millisecond)
+				// Long enough that a slow spawn still lands while socket-status is in flight; returns as soon as the marker shows.
+				deadline := time.Now().Add(2 * time.Second)
 				for time.Now().Before(deadline) {
 					if _, err := os.Stat(marker); err == nil {
 						overlapped.Store(true)

@@ -321,6 +321,9 @@ func TestDirect(t *testing.T) {
 	})
 
 	t.Run("Given a start abandoned before the long connection is up / When Start returns / Then its ask for a connection is given up at once and not renewed, and a later Stop is harmless", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("the no-renewal check waits past the SDK's re-ask interval (1.3 s)")
+		}
 		f := startFakeFeishu(t)
 		f.pingMS = 120_000
 		var asks atomic.Int64

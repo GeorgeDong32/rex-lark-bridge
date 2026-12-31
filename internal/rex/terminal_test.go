@@ -187,7 +187,7 @@ func TestTerminalInject(t *testing.T) {
 				}
 			}
 		}
-		if r, _ := newTestTerminal(f, 5000).Inject(context.Background(), fakeBlock, fakeSession, "hello stuck"); !r.OK {
+		if r, _ := newTestTerminal(f, 30).Inject(context.Background(), fakeBlock, fakeSession, "hello stuck"); !r.OK {
 			t.Fatalf("%+v", r)
 		}
 		if keys := f.pressed(); joinItems(keys) != "enter, enter" {
@@ -651,7 +651,7 @@ func TestTerminalSubmitVerification(t *testing.T) {
 			}{PID: owner}}}}
 		}
 		f.capture = func(string) (string, error) { captures++; return f.screen(), nil }
-		if r, _ := newTestTerminal(f, 5000).Inject(context.Background(), fakeBlock, fakeSession, "hello"); !r.OK {
+		if r, _ := newTestTerminal(f, 1000).Inject(context.Background(), fakeBlock, fakeSession, "hello"); !r.OK {
 			t.Fatalf("%+v", r)
 		}
 		if statuses != 3 || captures != 1 { // before typing, on the first poll, on the second; the second poll never got as far as the screen

@@ -121,6 +121,9 @@ func TestListenEndSemantics(t *testing.T) {
 		}
 	})
 	t.Run("Given a stream that ends as soon as it opens / When listen retries / Then the wait grows; Ctrl-C during a wait ends it at once", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("the listener waits out the real 1 s and 2 s backoff steps")
+		}
 		var calls atomic.Int64
 		serveInbound(t, func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1) // a hello, then the socket goes: as when the bridge is killed under the listener
@@ -299,10 +302,16 @@ func TestStatusSelfAndNames(t *testing.T) {
 		h.rec.chatLabels["oc_named"] = "Research"
 		h.rec.mu.Unlock()
 		cli(t, nil, "status") // asks the bridge to learn the names in the background
-		time.Sleep(30 * time.Millisecond)
-		second := cli(t, nil, "status")
-		if !strings.Contains(second.outText(), "Research（oc_named） → tab") || !strings.Contains(second.outText(), "oc_unnamed → tab") {
-			t.Fatalf("%q", second.out)
+		var second result
+		for deadline := time.Now().Add(2 * time.Second); ; {
+			second = cli(t, nil, "status")
+			if strings.Contains(second.outText(), "Research（oc_named） → tab") && strings.Contains(second.outText(), "oc_unnamed → tab") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%q", second.out)
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	})
 	t.Run("Given no bridge / When status runs / Then it says so first, and still lists what is bound", func(t *testing.T) {
