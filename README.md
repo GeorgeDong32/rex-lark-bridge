@@ -111,6 +111,17 @@ rex-lark bind --profile assistant                                     # 在要�
 
 4. 监听者不在线时，bridge 缓存最近 50 条消息，保留 30 分钟，上线后先补发。stream 绑定没有状态卡、blocked 和 Done，那些属于 Rex 终端。要汇报进展就自己用 `reply` 或 `notify`。同一个 workspace 里，终端 agent 和进程 agent 各绑各的会话，互不干扰。绑定按会话，不按目录。
 
+### 把 stream 消息转给 Orca 终端
+
+安装 Orca CLI 后，可单独构建适配器。先按上面的步骤绑定群，再用适配器代替手动运行的 `listen`。把示例中的群 ID 和 Orca 会话 ID 换成实际值，后者可从 `orca agent list --json` 查看。
+
+```sh
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/rex-lark-orca ./cmd/rex-lark-orca
+bin/rex-lark-orca --chat oc_test --transport orchestration --terminal orca_session_id:example
+```
+
+Orca 内部邮件需要发件终端。可以用 `--from` 指定专用终端的 handle。省略时，适配器优先使用在线可写且没有运行 agent 的全局浮动终端。找不到时，它会在目标工作区创建并复用名为 `rex-lark sender` 的普通终端。请把这个名称留给适配器。关掉该标签页后，下一条消息到达时会按需重建。`--dry-run` 不会创建终端或投递邮件，但仍会消费 stream 消息。
+
 ## 配置
 
 `~/.config/rex-lark/config.json` 是非敏感配置。密钥只放在环境变量 `LARK_APP_ID` / `LARK_APP_SECRET`。`launchd install` 会把它们写进 `env.sh`，权限 600。常用项：
