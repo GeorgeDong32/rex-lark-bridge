@@ -16,9 +16,10 @@ import (
 // once, so the server and the client cannot drift apart.
 
 const (
-	RouteStatus  = "/v1/status"
-	RouteSend    = "/v1/send"
-	RouteMonitor = "/v1/monitor"
+	RouteStatus       = "/v1/status"
+	RoutePendingReply = "/v1/pending-reply"
+	RouteSend         = "/v1/send"
+	RouteMonitor      = "/v1/monitor"
 	// RouteInbound is `rex-lark listen`: a long-lived response of newline-delimited frames for stream bindings.
 	RouteInbound = "/v1/inbound"
 	// RouteUnbind is `rex-lark bindings rm` with the bridge up: the same path as the chat's `unbind`.
@@ -27,17 +28,18 @@ const (
 
 // SendRequest is `rex-lark reply | notify [--file]` as the CLI hands it over: a target and its content.
 type SendRequest struct {
-	BlockID string   `json:"blockId,omitempty"`
-	To      string   `json:"to,omitempty"`
-	ChatID  string   `json:"chatId,omitempty"`
-	Profile string   `json:"profile,omitempty"`
-	Kind    string   `json:"kind"`
-	Text    string   `json:"text"`
-	Files   []string `json:"files,omitempty"`
+	PendingID string   `json:"pendingId,omitempty"`
+	BlockID   string   `json:"blockId,omitempty"`
+	To        string   `json:"to,omitempty"`
+	ChatID    string   `json:"chatId,omitempty"`
+	Profile   string   `json:"profile,omitempty"`
+	Kind      string   `json:"kind"`
+	Text      string   `json:"text"`
+	Files     []string `json:"files,omitempty"`
 }
 
 func (r SendRequest) target() SendTarget {
-	return SendTarget{BlockID: r.BlockID, To: r.To, ChatID: r.ChatID, Profile: r.Profile}
+	return SendTarget{PendingID: r.PendingID, BlockID: r.BlockID, To: r.To, ChatID: r.ChatID, Profile: r.Profile}
 }
 
 // ParseSendRequest: the socket's JSON as a `SendRequest`, or the reason it is not one; the only place the
@@ -105,7 +107,11 @@ func ParseSendRequest(body []byte) (SendRequest, string) {
 	if k, isKind, _ := member("kind"); isKind && k == "notify" {
 		kind = "notify"
 	}
-	return SendRequest{BlockID: blockID, To: to, ChatID: chatID, Profile: profile, Kind: kind, Text: text, Files: files}, ""
+	pending, valid, provided := member("pendingId")
+	if provided && (!valid || pending == "" || len(pending) > 256 || !byChat || kind != "reply" || len(files) > 0) {
+		return refuse("pendingId requires a stream text reply")
+	}
+	return SendRequest{PendingID: pending, BlockID: blockID, To: to, ChatID: chatID, Profile: profile, Kind: kind, Text: text, Files: files}, ""
 }
 
 func isArray(raw json.RawMessage) bool {

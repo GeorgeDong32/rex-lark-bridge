@@ -77,7 +77,11 @@ func (c *Client) probeStatus(ctx context.Context) (*StatusResponse, error) {
 
 // Send returns an error when nothing answers; a refusal from the bridge comes back as `ok: false`.
 func (c *Client) Send(ctx context.Context, req SendRequest) (SendResponse, error) {
-	res, err := c.do(ctx, http.MethodPost, RouteSend, mustJSON(req), 0)
+	route := RouteSend
+	if req.PendingID != "" {
+		route = RoutePendingReply
+	}
+	res, err := c.do(ctx, http.MethodPost, route, mustJSON(req), 0)
 	if err != nil {
 		return SendResponse{}, err
 	}

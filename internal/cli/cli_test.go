@@ -705,3 +705,52 @@ func serveInbound(t *testing.T, handler http.HandlerFunc) *socketServer {
 	t.Cleanup(srv.Close)
 	return &socketServer{srv: srv, home: home}
 }
+
+func TestGivenOrcaListenerWhenReplyHasNoChatThenUseOnlyTheCurrentTerminal(t *testing.T) {
+	h := startHarness(t, harnessOptions{bindings: []db.BindInput{{ChatID: cChat, Profile: "rex", Mode: "stream", Label: strp("alt")}, {ChatID: otherChat, Profile: "rex", Mode: "stream", Label: strp("other")}}})
+	ctx := t.Context()
+	_, _, l := h.served.Bridge.AttachListener(ctx, "rex", []string{cChat, otherChat})
+	defer l.Close()
+	client := bridge.NewClient(config.SockPath(), time.Second)
+	register := func(chat, terminal string) {
+		if _, err := client.OrcaRoute(ctx, bridge.OrcaRoute{ChatID: chat, Profile: "rex", Terminal: terminal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register(cChat, "term_here")
+	register(otherChat, "term_elsewhere")
+	env := map[string]string{"ORCA_TERMINAL_HANDLE": "term_here"}
+	if r := cli(t, env, "reply", "答复"); r.code != 0 || h.rec.lastCard().chatID != cChat {
+		t.Fatalf("%+v", r)
+	}
+	if r := cli(t, env, "reply", "答复", "--to", otherChat); r.code == 0 {
+		t.Fatal("crossed terminals")
+	}
+	register(otherChat, "term_here")
+	if r := cli(t, env, "reply", "答复"); r.code == 0 {
+		t.Fatal("guessed a recipient")
+	}
+	if r := cli(t, env, "reply", "答复", "--to", otherChat); r.code != 0 || h.rec.lastCard().chatID != otherChat {
+		t.Fatalf("%+v", r)
+	}
+	if err := h.rec.emit(inbound("问", func(m *lark.InboundMessage) { m.ChatID = otherChat; m.MessageID = "om_new" })); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := client.OrcaRoute(ctx, bridge.OrcaRoute{Terminal: "term_here", Profile: "rex", ChatID: otherChat, MessageID: "om_new", Tag: "receipt"})
+	if err != nil || rt.Count != 2 {
+		t.Fatalf("%+v %v", rt, err)
+	}
+	if r := cli(t, env, "reply", "--receipt"); r.code != 0 || r.outText() != "receipt" {
+		t.Fatalf("%+v", r)
+	}
+	if r := cli(t, env, "reply", "答复"); r.code != 0 || h.rec.lastCard().chatID != otherChat || h.rec.lastCard().replyTo != "om_new" {
+		t.Fatalf("%+v %+v", r, h.rec.lastCard())
+	}
+	if r := cli(t, env, "reply", "--receipt"); r.code == 0 {
+		t.Fatal("returned a spent receipt")
+	}
+	l.Close()
+	if r := cli(t, env, "reply", "答复"); r.code == 0 {
+		t.Fatal("used a closed listener")
+	}
+}
