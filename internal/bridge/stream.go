@@ -77,6 +77,7 @@ const (
 
 // Sink receives a listener's frames; one listener, one sink, so a sink is its listener's identity.
 type Sink struct {
+	orca OrcaRoute
 	send func(frame InboundFrame)
 }
 

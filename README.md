@@ -120,7 +120,19 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/rex-lark-orca ./cmd/rex
 bin/rex-lark-orca --chat oc_test --transport orchestration --terminal orca_session_id:example
 ```
 
+如果要像 Rex 一样直接向自己管理的 Codex 终端输入问题，可将上面的参数改为 `--transport terminal --terminal orca_session_id:example --agent codex`。每次投递前核实本机会话和终端的 agent 身份，把回复提示、正文和附件路径整理成一行，使用 `orca terminal send` 提交。Orca 只确认接收输入时不会再次提交。直接输入可能与未提交的草稿混在一起，建议使用专用终端。此模式不需要发件终端，也不读取 Orca 邮箱。正文默认由 agent 执行 `rex-lark reply` 回群，额外指定 `--auto-reply` 时可用带标记的最终答复补回。
+
+终端模式只显示简短提示。一个终端监听一个群时显示 `【rex-lark 飞书投递】（默认用 rex-lark reply 回复）进展如何`。同一终端监听多个群时显示 `【rex-lark 飞书投递·群名】（默认用 rex-lark reply 回复）进展如何`，群名由 `--chat-label` 提供。请同步更新 bridge、命令行和适配器，确保终端能找到 `rex-lark`。
+
+`rex-lark reply "答复"` 通过当前终端的 `ORCA_TERMINAL_HANDLE` 查找在线监听，引用最近的待回复消息。多群时可用 `--to 群名` 或 `--to 群ID`，没有明确来源时拒绝猜测。监听断开后登记自动失效。开启 `--auto-reply` 后，可用 `rex-lark reply --receipt` 单独获取回执码，不会向飞书发送内容。
+
 Orca 内部邮件需要发件终端。可以用 `--from` 指定专用终端的 handle。省略时，适配器优先使用在线可写且没有运行 agent 的全局浮动终端。找不到时，它会在目标工作区创建并复用名为 `rex-lark sender` 的普通终端。请把这个名称留给适配器。关掉该标签页后，下一条消息到达时会按需重建。`--dry-run` 不会创建终端或投递邮件，但仍会消费 stream 消息。
+
+使用 `--terminal orca_session_id:example` 时，可另加 `--auto-reply`。需同时更新并重启 bridge。适配器通过 `orca agent read` 查看目标会话最近 50 条记录，只把带本次随机回执码和结束标记的答复发回原群。普通终端输出、其他会话和未完成的回答不会发送。原消息已收到普通文字引用回复时，自动回复会跳过。
+
+仅内部邮件模式可选的 `--codex-transcript <会话 JSONL 路径>` 会扩大自动发送范围。只在确认允许把该会话对应轮次的最终回答发给原群时开启。缺少标记时，它从投递前的文件末尾开始读取，核对单条 Orca 通知、收件终端、发件终端、邮件 ID、回执码和同轮结束事件。混入其他提问、匹配失败或最终回答包含 `【不回群】` 时不补发。切换 Codex 会话后需更新路径。
+
+每群最多保留 50 条待回复记录，有效期 30 分钟。记录仅在内存中，重启后不会补发旧答案。连接异常、发送结果未知时不自动重发，避免重复发到群里。
 
 ## 配置
 

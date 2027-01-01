@@ -98,13 +98,11 @@ func Serve(ctx context.Context, deps ServeDeps, watch bool) (*Served, error) {
 		},
 		Monitor: func(ctx context.Context, on bool) (*MonitorBroadcast, error) { return bridge.SetMonitor(ctx, on) },
 		Send: func(ctx context.Context, r SendRequest) SendResponse {
-			if r.ChatID != "" {
-				return bridge.SendFromAgent(ctx, SendTarget{ChatID: r.ChatID, Profile: r.Profile}, r.Text, r.Kind, r.Files)
-			}
-			return bridge.SendFromAgent(ctx, SendTarget{BlockID: r.BlockID, To: r.To}, r.Text, r.Kind, r.Files)
+			return bridge.SendFromAgent(ctx, r.target(), r.Text, r.Kind, r.Files)
 		},
-		Inbound: bridge.AttachListener,
-		Unbind:  bridge.ReleaseChat,
+		OrcaRoute: bridge.orcaRoute,
+		Inbound:   bridge.AttachListener,
+		Unbind:    bridge.ReleaseChat,
 	})
 	if err == nil {
 		if err = bridge.BindInbound(ctx); err != nil {

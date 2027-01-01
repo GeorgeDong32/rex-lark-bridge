@@ -33,6 +33,7 @@ func runTestAdapter(t *testing.T, opts Options) (int, string) {
 
 func TestAdapterAgainstFakeCommands(t *testing.T) {
 	t.Run("Given a stream message and a fixed terminal / When the adapter runs / Then the message reaches orca terminal send", func(t *testing.T) {
+		startRouteServer(t)
 		dir := t.TempDir()
 		rex := filepath.Join(dir, "rex-lark")
 		orca := filepath.Join(dir, "orca")
@@ -51,6 +52,7 @@ exit 0
   printf '%s\n' '--call--'
   for a in "$@"; do printf '%s\n' "$a"; done
 } >> "$FAKE_ORCA_LOG"
+echo '{"ok":true,"result":{"send":{"accepted":true,"prompt":{"stages":["input_accepted","turn_started"]}}}}'
 exit 0
 `)
 		t.Setenv("FAKE_ORCA_LOG", orcaLog)
@@ -66,7 +68,7 @@ exit 0
 			t.Fatal(err)
 		}
 		logText := string(data)
-		for _, want := range []string{"terminal", "send", "--terminal", "term_target", "--enter", "hello from feishu", rex + ` reply "<回答>" --chat oc_orca`} {
+		for _, want := range []string{"terminal", "send", "--terminal", "term_target", "--enter", "hello from feishu", "【rex-lark 飞书投递】（默认用 rex-lark reply 回复）"} {
 			if !strings.Contains(logText, want) {
 				t.Fatalf("missing %q in orca log:\n%s", want, logText)
 			}
@@ -99,7 +101,7 @@ case "$1 $2" in
 "agent show") echo '{"result":{"places":[{"worktreeId":"repo::/tmp/project","terminalHandle":"term_target"}]}}' ;;
 "terminal list")
   if test -f "$CALLS.live"; then
-    echo '{"result":{"terminals":[{"worktreeId":"repo::/tmp/project","handle":"term_sender","title":"rex-lark sender","connected":true,"writable":true}]}}'
+    echo '{"result":{"terminals":[{"worktreeId":"repo::/tmp/project","handle":"term_target","agentIdentity":"codex"},{"worktreeId":"repo::/tmp/project","handle":"term_sender","title":"rex-lark sender","connected":true,"writable":true}]}}'
   else
     echo '{"result":{"terminals":[{"worktreeId":"repo::/tmp/project","handle":"term_target","agentIdentity":"codex","title":"rex-lark sender"},{"worktreeId":"global-floating-terminal","handle":"term_agent","agentIdentity":"codex","connected":true}]}}'
   fi ;;
@@ -109,7 +111,7 @@ case "$1 $2" in
 *) exit 1 ;;
 esac
 `)
-	opts := Options{Orca: orca, Terminal: "orca_session_id:test", Transport: "orchestration"}
+	opts := Options{Orca: orca, Terminal: "term_target", Transport: "orchestration"}
 	t.Run("Given no floating shell / When previewing delivery / Then no terminal is created", func(t *testing.T) {
 		preview := opts
 		preview.DryRun = true
@@ -143,4 +145,27 @@ esac
 			t.Fatalf("%q %v", got, err)
 		}
 	})
+}
+
+func TestGivenOrcaSessionWhenSendingMailThenAddressTheCurrentTerminal(t *testing.T) {
+	dir := t.TempDir()
+	orca := filepath.Join(dir, "orca")
+	log := filepath.Join(dir, "target")
+	t.Setenv("TARGET_LOG", log)
+	writeExecutable(t, orca, `#!/bin/sh
+case "$1 $2" in
+"agent show") printf '{"result":{"kind":"terminal","places":[{"terminalHandle":"%s"}]}}' "$LIVE_HANDLE" ;;
+"orchestration send") test "$3" = --to && echo "$4" >> "$TARGET_LOG" ;;
+*) exit 1 ;;
+esac
+`)
+	a := adapter{opts: Options{Orca: orca, Terminal: "orca_session_id:test", Transport: "orchestration", From: "term_sender"}}
+	for _, handle := range []string{"term_first", "term_second"} {
+		t.Setenv("LIVE_HANDLE", handle)
+		a.handleFrame(t.Context(), `{"type":"message","text":"test"}`)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil || string(data) != "term_first\nterm_second\n" {
+		t.Fatalf("recipients %q, error %v", data, err)
+	}
 }

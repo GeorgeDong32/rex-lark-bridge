@@ -24,7 +24,8 @@ const MaxBodyBytes = 64 * 1024
 const ProbeMS = 3000
 
 type ServerOptions struct {
-	SockPath string
+	OrcaRoute func(OrcaRoute) OrcaRoute
+	SockPath  string
 	// Status is served on GET status so `rex-lark status` can tell whether a bridge owns the socket.
 	Status func(ctx context.Context) StatusResponse
 	// Monitor: `rex-lark monitor on` arrives here so the broadcast and its Done suppression run in-process; nil when unsupported.
@@ -138,6 +139,19 @@ func (s *LocalServer) Stop() {
 
 func serve(o ServerOptions, w http.ResponseWriter, r *http.Request) {
 	url := r.URL
+	if url.Path == routeOrca && r.Method == http.MethodPost && o.OrcaRoute != nil {
+		raw, ok := readJSONBody(w, r)
+		if !ok {
+			return
+		}
+		var req OrcaRoute
+		if json.Unmarshal(raw, &req) != nil {
+			refusal(w, 400, "invalid route")
+			return
+		}
+		writeJSON(w, 200, o.OrcaRoute(req))
+		return
+	}
 	if url.Path == RouteStatus && r.Method == http.MethodGet {
 		status := o.Status(r.Context())
 		status.OK, status.PID = true, os.Getpid()
@@ -256,7 +270,7 @@ func serve(o ServerOptions, w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, o.Unbind(r.Context(), profile, *b.ChatID))
 		return
 	}
-	if url.Path != RouteSend {
+	if url.Path != RouteSend && url.Path != RoutePendingReply {
 		http.Error(w, "not found\n", http.StatusNotFound)
 		return
 	}
@@ -271,6 +285,10 @@ func serve(o ServerOptions, w http.ResponseWriter, r *http.Request) {
 	req, reason := ParseSendRequest(raw)
 	if reason != "" {
 		refusal(w, 400, reason)
+		return
+	}
+	if (url.Path == RoutePendingReply) != (req.PendingID != "") {
+		refusal(w, 400, "pendingId and route must match")
 		return
 	}
 	result := o.Send(r.Context(), req)

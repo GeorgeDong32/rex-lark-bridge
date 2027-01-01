@@ -91,17 +91,18 @@ type Bridge struct {
 	timers   Timers
 	bots     map[string]string // open id → profile of every bot this bridge serves
 
-	mu           sync.Mutex
-	lastInbound  map[string]inboundMark
-	downChecks   map[string]int64
-	givenUp      map[string]bool
-	lastLookAt   *int64
-	rexEventsUp  bool
-	tabNames     map[string]tabNameEntry
-	chatNames    map[string]string
-	watchdog     any
-	outboxTimer  any
-	watchdogHalt bool
+	mu             sync.Mutex
+	pendingReplies map[string][]inboundMark
+	lastInbound    map[string]inboundMark
+	downChecks     map[string]int64
+	givenUp        map[string]bool
+	lastLookAt     *int64
+	rexEventsUp    bool
+	tabNames       map[string]tabNameEntry
+	chatNames      map[string]string
+	watchdog       any
+	outboxTimer    any
+	watchdogHalt   bool
 }
 
 func New(deps Deps) *Bridge {
@@ -114,18 +115,19 @@ func New(deps Deps) *Bridge {
 	timers := deps.Timers.orBackground()
 	turns := NewTurns(TurnOptions{RemoteTurnWindowMS: deps.Config.RemoteTurnWindowMS, DoneSuppressAfterReplyMS: deps.Config.DoneSuppressAfterReplyMS, Now: deps.Now})
 	b := &Bridge{
-		deps:        deps,
-		terminal:    rex.NewTerminal(TracedCLI(deps.CLI), rex.TerminalOptions{SubmitDelayMS: deps.Config.SubmitDelayMS, SubmitVerifyMS: deps.Config.SubmitVerifyMS, BeforeSubmit: turns.Injected, Log: deps.Log}),
-		turns:       turns,
-		streams:     NewStreamRegistry(),
-		now:         deps.Now,
-		timers:      timers,
-		bots:        map[string]string{},
-		lastInbound: map[string]inboundMark{},
-		downChecks:  map[string]int64{},
-		givenUp:     map[string]bool{},
-		tabNames:    map[string]tabNameEntry{},
-		chatNames:   map[string]string{},
+		deps:           deps,
+		terminal:       rex.NewTerminal(TracedCLI(deps.CLI), rex.TerminalOptions{SubmitDelayMS: deps.Config.SubmitDelayMS, SubmitVerifyMS: deps.Config.SubmitVerifyMS, BeforeSubmit: turns.Injected, Log: deps.Log}),
+		turns:          turns,
+		streams:        NewStreamRegistry(),
+		now:            deps.Now,
+		timers:         timers,
+		bots:           map[string]string{},
+		pendingReplies: map[string][]inboundMark{},
+		lastInbound:    map[string]inboundMark{},
+		downChecks:     map[string]int64{},
+		givenUp:        map[string]bool{},
+		tabNames:       map[string]tabNameEntry{},
+		chatNames:      map[string]string{},
 	}
 	b.queue = NewNotifyQueue(deps.Config.DebounceMS, deps.Config.BlockedHoldMS, b.deliver, deps.Log, timers)
 	ctx := context.Background()
@@ -631,10 +633,11 @@ func (b *Bridge) flushOutbox() {
 // SendTarget is where a send goes: the sender's tab (with an optional channel), or the chat a stream
 // binding serves — never both.
 type SendTarget struct {
-	BlockID string
-	To      string
-	ChatID  string
-	Profile string
+	PendingID string
+	BlockID   string
+	To        string
+	ChatID    string
+	Profile   string
 }
 
 type SendFiles struct {
@@ -745,7 +748,14 @@ func (b *Bridge) SendFromAgent(ctx context.Context, target SendTarget, text, kin
 	if trimmed != "" {
 		var replyTo string
 		if kind == "reply" && len(valid) == 0 {
-			if mark, ok := b.mark(profileKey(binding.Profile, chatID)); ok && b.now()-mark.at < ReplyTargetTTLMS {
+			key := profileKey(binding.Profile, chatID)
+			if binding.IsStream() {
+				var ok bool
+				replyTo, ok = b.claimStreamReply(key, target.PendingID)
+				if !ok {
+					return refuse("原消息已回复、已过期或不属于该群")
+				}
+			} else if mark, ok := b.mark(key); ok && b.now()-mark.at < ReplyTargetTTLMS {
 				replyTo = mark.messageID
 			}
 		}
@@ -770,7 +780,9 @@ func (b *Bridge) SendFromAgent(ctx context.Context, target SendTarget, text, kin
 		b.deps.Log(fmt.Sprintf("agent %s → %s/%s%s（%s）", kind, binding.Profile, picked.Label, suffix, rex.ShortID(blockID)))
 		if replyTo != "" {
 			_ = transport.RemoveReact(ctx, chatID, replyTo, DeliveredReaction)
-			b.clearMark(profileKey(binding.Profile, chatID))
+			if !binding.IsStream() {
+				b.clearMark(profileKey(binding.Profile, chatID))
+			}
 		}
 	}
 	if len(valid) > 0 {
@@ -962,7 +974,7 @@ func (b *Bridge) onStreamInbound(ctx context.Context, profile string, binding db
 	if text == "" && len(refs) == 0 {
 		return nil
 	}
-	b.setMark(profileKey(profile, msg.ChatID), inboundMark{messageID: msg.MessageID, at: b.now()})
+	b.trackStreamReply(profileKey(profile, msg.ChatID), msg.MessageID)
 	files := b.fetchFiles(ctx, profile, msg, refs)
 	resources := make([]StreamResource, len(refs))
 	for i, ref := range refs {
@@ -1188,6 +1200,11 @@ func (b *Bridge) releaseAny(ctx context.Context, binding db.Binding) error {
 	if !binding.IsStream() {
 		return b.releaseBinding(ctx, binding)
 	}
+	key := profileKey(binding.Profile, binding.ChatID)
+	b.mu.Lock()
+	delete(b.pendingReplies, key)
+	delete(b.lastInbound, key)
+	b.mu.Unlock()
 	b.streams.End(binding.Profile, binding.ChatID, "unbind")
 	_, err := b.deps.DB.RemoveBinding(ctx, binding.Profile, binding.ChatID)
 	return err
@@ -1521,4 +1538,42 @@ func (b *Bridge) Stop() {
 	}
 	b.streams.EndAll("bridge 停止")
 	b.queue.Dispose()
+}
+
+func (b *Bridge) trackStreamReply(key, id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m := inboundMark{messageID: id, at: b.now()}
+	pending := b.pendingReplies[key]
+	for _, prev := range pending {
+		if prev.messageID == id {
+			return
+		}
+	}
+	b.lastInbound[key] = m
+	if len(pending) >= StreamBufferMax {
+		pending = pending[1:]
+	}
+	b.pendingReplies[key] = append(pending, m)
+}
+
+func (b *Bridge) claimStreamReply(key, expected string) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	id := expected
+	if id == "" {
+		id = b.lastInbound[key].messageID
+	}
+	pending := b.pendingReplies[key]
+	for i, m := range pending {
+		if m.messageID != id || b.now()-m.at >= ReplyTargetTTLMS {
+			continue
+		}
+		b.pendingReplies[key] = append(pending[:i], pending[i+1:]...)
+		if b.lastInbound[key].messageID == id {
+			delete(b.lastInbound, key)
+		}
+		return id, true
+	}
+	return "", expected == ""
 }

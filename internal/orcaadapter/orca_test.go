@@ -19,10 +19,9 @@ func TestFormatOrcaBody(t *testing.T) {
 			At:         1,
 		}, FormatOptions{Chat: "oc_orca", ChatLabel: "alt", RexLark: "/home/user/.local/bin/rex-lark", Transport: "terminal"})
 		for _, want := range []string{
-			"【rex-lark 飞书投递·alt】user：请看一下状态",
+			"【rex-lark 飞书投递·alt】（默认用", "user：请看一下状态",
 			"report.pdf → /tmp/report.pdf",
-			`/home/user/.local/bin/rex-lark reply "<回答>" --chat oc_orca`,
-			"必须在终端实际执行",
+			"（默认用 rex-lark reply 回复）",
 		} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("missing %q in:\n%s", want, body)
@@ -102,4 +101,23 @@ func TestTerminalMatching(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 	})
+}
+
+func TestGivenAutoReplyWhenFormattingThenOnlyTheTaggedAnswerIsRequested(t *testing.T) {
+	opts, ok := ParseArgs([]string{"--chat", "oc_test", "--transport", "orchestration", "--terminal", "orca_session_id:test", "--auto-reply"})
+	if !ok || !opts.AutoReply || !strings.Contains(FormatOrcaBody(Frame{Text: "question"}, FormatOptions{Transport: opts.Transport, Chat: opts.Chat, ReplyTag: "xyz"}), "【飞书回复 xyz】") {
+		t.Fatal("missing reply tag")
+	}
+}
+
+func TestGivenSingleOrMultipleChatsWhenFormattingTerminalInputThenOnlySharedTerminalsNameTheChat(t *testing.T) {
+	for _, tc := range []struct{ label, want string }{
+		{"", "【rex-lark 飞书投递】（默认用 rex-lark reply 回复）进展如何"},
+		{"alt", "【rex-lark 飞书投递·alt】（默认用 rex-lark reply 回复）进展如何"},
+	} {
+		got := FormatOrcaBody(Frame{Text: "进展如何"}, FormatOptions{Chat: "oc_test", ChatLabel: tc.label, ReplyTag: "private", Transport: "terminal", RexLark: "/tmp/bin/rex-lark"})
+		if got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
 }

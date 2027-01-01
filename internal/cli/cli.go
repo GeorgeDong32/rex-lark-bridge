@@ -112,6 +112,7 @@ func usage() string {
                                       不带 --to 发主渠道，--to 填 chat_id（rex-lark status 列出「渠道名（chat_id）」）或 home；
                                       --file 后面紧跟图片/文件消息（图片 ≤10 MiB，文件 ≤30 MiB，一次 ≤4 个）
                                       stream 绑定的进程：把 --block 换成 --chat <chat_id> [--profile <名字>]（身份按绑定，没有 --to）
+  rex-lark reply --receipt           Orca 终端模式下查看最近待回复消息的回执码，不发消息。reply 默认按当前终端的来源群回复，多群可用 --to 指定群名或 ID
   rex-lark launchd install | uninstall | restart | status
                                       装成 launchd 用户代理：登录即起、崩溃自动拉起，日志在 ~/.config/rex-lark/launchd.log
                                       install 把当前 shell 里的 LARK_APP_ID / LARK_APP_SECRET 写进 ~/.config/rex-lark/env.sh（600）
@@ -731,12 +732,32 @@ func cmdAgentSend(ctx context.Context, kind string, args []string, out *output) 
 			text = append(text, a)
 		}
 	}
+	pendingID := ""
+	if handle := os.Getenv("ORCA_TERMINAL_HANDLE"); handle != "" && blockID == "" && chatID == "" {
+		rt, err := bridge.NewClient(config.SockPath(), 0).OrcaRoute(ctx, bridge.OrcaRoute{Terminal: handle, To: to})
+		if err != nil {
+			fmt.Fprintln(out.stderr, "未发送：", err)
+			return 1
+		}
+		chatID, profile, to = rt.ChatID, rt.Profile, ""
+		if kind == "reply" && len(files) == 0 {
+			pendingID = rt.MessageID
+			if len(args) == 1 && args[0] == "--receipt" {
+				if rt.Tag == "" {
+					fmt.Fprintln(out.stderr, "没有待回复的飞书消息")
+					return 1
+				}
+				fmt.Fprintln(out.stdout, rt.Tag)
+				return 0
+			}
+		}
+	}
 	if (blockID == "" && chatID == "") || (strings.Join(text, " ") == "" && len(files) == 0) {
 		fmt.Fprintln(out.stdout, usage())
 		return 1
 	}
 	body, err := bridge.NewClient(config.SockPath(), 0).Send(ctx, bridge.SendRequest{
-		BlockID: blockID, ChatID: chatID, Profile: profile, To: to, Kind: kind, Text: jstext.Trim(strings.Join(text, " ")), Files: files,
+		PendingID: pendingID, BlockID: blockID, ChatID: chatID, Profile: profile, To: to, Kind: kind, Text: jstext.Trim(strings.Join(text, " ")), Files: files,
 	})
 	if err != nil {
 		fmt.Fprintf(out.stderr, "bridge 未运行或不可达（先 rex-lark start）：%v\n", err)

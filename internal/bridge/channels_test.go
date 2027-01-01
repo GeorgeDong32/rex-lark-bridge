@@ -1068,3 +1068,41 @@ func TestBridgeConcurrency(t *testing.T) {
 		}
 	})
 }
+
+func TestGivenPendingStreamMessagesWhenRepliesRaceThenEachTargetsItsOwnMessageOnce(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t, setupOptions{unbound: true, profiles: []string{altName}})
+	seed(t, ctx, f.store, db.BindInput{Profile: altName, ChatID: testChat, Mode: "stream", Label: strPtr("daemon")})
+	_, _, l := f.bridge.AttachListener(ctx, altName, []string{testChat})
+	frames := pump(t, l)
+	for i, id := range []string{"om_a", "om_b"} {
+		f.emitAs(altName, "问", func(m *lark.InboundMessage) { m.MessageID = id })
+		eventually(t, "stream question", func() bool { return len(frames()) >= i+2 })
+	}
+	send := func(id string) bool {
+		data, _ := json.Marshal(map[string]string{"chatId": testChat, "profile": altName, "text": "答", "kind": "reply", "pendingId": id})
+		req, why := ParseSendRequest(data)
+		if why != "" {
+			return false
+		}
+		return f.bridge.SendFromAgent(ctx, req.target(), req.Text, req.Kind, nil).OK
+	}
+	if send("om_foreign") {
+		t.Fatal("sent an unrelated reply")
+	}
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { results <- send("om_a") }()
+	}
+	if (<-results) == (<-results) {
+		t.Fatal("expected one successful reply")
+	}
+	mustOK(t, f.bridge.SendFromAgent(ctx, SendTarget{ChatID: testChat, Profile: altName}, "答", "reply", nil))
+	if send("om_b") {
+		t.Fatal("duplicated manual reply")
+	}
+	cards := f.h.cardsOf(altName)
+	if len(cards) != 2 || cards[0].replyTo != "om_a" || cards[1].replyTo != "om_b" {
+		t.Fatalf("cards %+v", cards)
+	}
+}
